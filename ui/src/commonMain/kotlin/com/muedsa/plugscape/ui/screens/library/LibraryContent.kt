@@ -83,6 +83,7 @@ internal fun LibraryContent(
                     )
                 }
             }
+
             LibraryPage.HISTORY -> watchStore?.history(sourceId)?.map { records ->
                 records.map { record ->
                     LibraryEntry(record.asSummary(), record.episode)
@@ -127,17 +128,20 @@ internal fun LibraryContent(
             snapshot == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
+
             snapshot.isFailure -> Text(
                 text = "读取${page.title}失败，请切换页签后重试",
                 color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.padding(top = 16.dp),
             )
+
             entries.isEmpty() -> Text(
                 text = page.emptyMessage,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 16.dp),
             )
+
             else -> BoxWithConstraints(
                 modifier = Modifier.fillMaxWidth().weight(1f),
             ) {

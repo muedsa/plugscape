@@ -4,6 +4,7 @@ import com.muedsa.plugscape.plugin.api.PlaybackDescriptor
 import com.muedsa.plugscape.plugin.api.StreamKind
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import org.w3c.dom.Element
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.InetSocketAddress
@@ -12,7 +13,7 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Duration
-import java.util.UUID
+import java.util.*
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -22,7 +23,6 @@ import javax.xml.parsers.DocumentBuilderFactory
 import javax.xml.transform.TransformerFactory
 import javax.xml.transform.dom.DOMSource
 import javax.xml.transform.stream.StreamResult
-import org.w3c.dom.Element
 
 /**
  * VLC 的 HTTP 选项只支持少数头。其余请求头由本次播放独占的回环服务转发，
@@ -199,6 +199,7 @@ internal class VlcHttpRelay(descriptor: PlaybackDescriptor) : AutoCloseable {
                         "URI=\"$url\""
                     }
                 }
+
                 line.isBlank() -> line
                 else -> rewriteUrl(base, line.trim(), StreamKind.HLS.takeIf { nextIsPlaylist }).also {
                     nextIsPlaylist = false
@@ -235,6 +236,7 @@ internal class VlcHttpRelay(descriptor: PlaybackDescriptor) : AutoCloseable {
                 }
             }
         }
+
         val root = document.documentElement
         rewrite(root, upstream)
         if ((0 until root.childNodes.length).none { root.childNodes.item(it).localName == "BaseURL" }) {
@@ -296,7 +298,8 @@ internal class VlcHttpRelay(descriptor: PlaybackDescriptor) : AutoCloseable {
         val credentials = setOf("authorization", "cookie")
         val rangeHeaders = setOf("range", "if-range")
         val forwardedRequestHeaders = listOf("If-None-Match", "If-Modified-Since")
-        val forwardedResponseHeaders = listOf("Content-Type", "Content-Range", "Accept-Ranges", "Content-Encoding", "ETag", "Last-Modified")
+        val forwardedResponseHeaders =
+            listOf("Content-Type", "Content-Range", "Accept-Ranges", "Content-Encoding", "ETag", "Last-Modified")
         val hlsUri = Regex("\\bURI=\"([^\"]+)\"")
         val dashUrlAttributes = listOf("media", "index", "initialization", "sourceURL")
     }
