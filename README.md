@@ -62,7 +62,9 @@ bash ./gradlew :desktopApp:run
 bash ./gradlew :androidApp:assembleDebug
 ~~~
 
-调试 APK 位于 `androidApp/build/outputs/apk/debug/androidApp-debug.apk`。Windows 可用以下命令生成桌面分发目录。首次下载 WiX 时使用该参数关闭 Gradle 配置缓存。
+调试 APK 位于 `androidApp/build/outputs/apk/debug/`，文件名为 `plugscape-<版本号>-debug.apk`。调试密钥由 Android Gradle Plugin 管理。构建 Release 时，在仓库根目录的 `keystore.properties` 中填写 `muedsa.signingConfig.` 前缀下的 `storeFile`、`storePassword`、`keyAlias` 和 `keyPassword`。`storeFile` 的相对路径以 `androidApp/` 为基准。
+
+Windows 可用以下命令生成桌面分发目录。首次下载 WiX 时使用该参数关闭 Gradle 配置缓存。
 
 ~~~powershell
 .\gradlew.bat :desktopApp:createDistributable --no-configuration-cache

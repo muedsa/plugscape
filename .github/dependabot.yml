@@ -1,0 +1,32 @@
+version: 2
+
+updates:
+  - package-ecosystem: github-actions
+    directory: '/'
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ['*']
+
+  # 从根目录读取 pnpm 锁文件，SDK 和测试工具使用同一组工作区依赖。
+  - package-ecosystem: npm
+    directory: '/'
+    schedule:
+      interval: weekly
+    groups:
+      js-minor-patch:
+        patterns: ['*']
+        update-types: [minor, patch]
+
+  - package-ecosystem: gradle
+    directory: '/'
+    schedule:
+      interval: weekly
+    ignore:
+      # 当前使用 SNAPSHOT，升级时统一核对引擎、宿主模块和 App 的 API 兼容性。
+      - dependency-name: 'com.muedsa.js:vibe-js-*'
+    groups:
+      gradle-minor-patch:
+        patterns: ['*']
+        update-types: [minor, patch]

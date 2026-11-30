@@ -1,0 +1,110 @@
+name: SDK 测试与发布
+
+on:
+  push:
+    branches: ['**']
+    # GitHub 在标签推送时不检查 paths，因此只改文档的提交也可以作为 SDK 发布点。
+    tags: ['sdk-v*']
+    paths:
+      - 'sdk/**'
+      - 'testing/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'LICENSE'
+      - '.github/workflows/sdk.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: SDK 构建与测试
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: 校验 SDK 发布标签
+        if: github.ref_type == 'tag'
+        run: |
+          version="$(node -p 'require("./sdk/package.json").version')"
+          stable_version='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          if [[ ! "$version" =~ $stable_version || "$GITHUB_REF_NAME" != "sdk-v$version" ]]; then
+            echo "::error file=sdk/package.json::请使用与稳定版本一致的 sdk-vX.Y.Z 标签，当前 SDK 版本为 $version"
+            exit 1
+          fi
+
+      - uses: pnpm/action-setup@v6
+        with:
+          cache: true
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 构建 SDK 与测试工具
+        run: pnpm run build
+
+      - name: 检查 TypeScript 类型
+        run: pnpm run typecheck
+
+      - name: 运行 SDK 与宿主模拟测试
+        run: pnpm run test
+
+      - name: 打包通过测试的 SDK
+        if: github.ref_type == 'tag'
+        run: |
+          package_dir="$RUNNER_TEMP/plugscape-sdk"
+          artifact_dir="$RUNNER_TEMP/sdk-package"
+          mkdir -p "$package_dir" "$artifact_dir"
+          cp -R sdk/dist sdk/package.json LICENSE "$package_dir/"
+          cd "$package_dir"
+
+          # GitHub Packages 的 npm scope 使用仓库所有者，插件运行时仍解析 @plugscape/sdk。
+          npm pkg set \
+            "name=@${GITHUB_REPOSITORY_OWNER,,}/plugscape-sdk" \
+            "license=GPL-3.0-only" \
+            "repository.type=git" \
+            "repository.url=git+$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" \
+            "repository.directory=sdk" \
+            "publishConfig.registry=https://npm.pkg.github.com"
+          npm pack --pack-destination "$artifact_dir"
+
+      - name: 保存待发布的 SDK
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@v7
+        with:
+          name: sdk-package
+          path: ${{ runner.temp }}/sdk-package/*.tgz
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    name: 发布 SDK 到 GitHub Packages
+    if: github.ref_type == 'tag'
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          registry-url: https://npm.pkg.github.com
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: sdk-package
+          path: ${{ runner.temp }}/sdk-package
+
+      - name: 上传 npm 包
+        run: npm publish "$RUNNER_TEMP/sdk-package/"*.tgz --tag latest
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -24,3 +24,5 @@ testing/dist/
 !/examples/hello/
 /examples/hello/dist/
 /examples/hello/*.zip
+keystore.properties
+MUEDSA.jks
