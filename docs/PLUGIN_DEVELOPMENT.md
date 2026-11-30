@@ -196,7 +196,29 @@ Compress-Archive -LiteralPath 'examples/my-source/plugin.json','examples/my-sour
 
 macOS 或 Linux 可以用 `zip -j examples/my-source/dist/my-source.zip examples/my-source/plugin.json examples/my-source/dist/main.js`。随后在应用的「插件源 → 安装插件」中导入 ZIP，点击「进入」打开插件首页，选择视频和正片。若要在应用首页看到该列表，在「管理渠道」中订阅「演示视频」。 [文件与 URL 安装步骤](PLUGIN_INSTALL.md)
 
-独立开发仓库也可使用同一套构建方式。在 Plugscape 的 `sdk/` 目录构建后执行 `pnpm pack`，然后在自己的插件工程中通过 `pnpm add /path/to/plugscape-sdk-1.0.0.tgz` 安装这份 SDK。保留构建配置中的 `--external:@plugscape/sdk`。
+## 在独立仓库开发插件
+
+独立仓库可以沿用上面的构建配置。Plugscape 使用同一个 `sdk-vX.Y.Z` 标签将 SDK 和测试工具发布到 GitHub Packages。
+
+在插件仓库根目录创建 `.npmrc`。
+
+~~~ini
+@muedsa:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
+~~~
+
+通过环境变量 `NODE_AUTH_TOKEN` 提供具有 `read:packages` 权限、且可读取这两个包的 GitHub 经典个人访问令牌。在 GitHub Actions 中，如果插件仓库已有这两个包的访问权限，也可以将具有 `packages: read` 权限的 `GITHUB_TOKEN` 传给该环境变量。 [GitHub Packages 的 npm 认证说明](https://docs.github.com/packages/working-with-a-github-packages-registry/working-with-the-npm-registry#authenticating-to-github-packages)
+
+如果从上面的示例复制了 `package.json`，先移除两条 `workspace:*` 依赖。然后在插件仓库根目录安装同一版本的两个包。以下命令以 `1.0.0` 为例。
+
+~~~sh
+pnpm add '@plugscape/sdk@npm:@muedsa/plugscape-sdk@1.0.0'
+pnpm add -D '@plugscape/testing@npm:@muedsa/plugscape-testing@1.0.0'
+~~~
+
+通过 npm 别名，插件代码继续从 `@plugscape/sdk` 导入，Node.js 测试从 `@plugscape/testing` 导入。保留构建配置中的 `--external:@plugscape/sdk`，由应用在运行时提供 SDK。
+
+本地验证尚未发布的 SDK 时，也可以构建后在 Plugscape 的 `sdk/` 目录执行 `pnpm pack`，然后在自己的插件工程中通过 `pnpm add /path/to/plugscape-sdk-1.0.0.tgz` 安装。
 
 ## 清单与会话
 

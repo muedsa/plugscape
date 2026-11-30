@@ -34,12 +34,14 @@ jobs:
       - name: 校验 SDK 发布标签
         if: github.ref_type == 'tag'
         run: |
-          version="$(node -p 'require("./sdk/package.json").version')"
           stable_version='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
-          if [[ ! "$version" =~ $stable_version || "$GITHUB_REF_NAME" != "sdk-v$version" ]]; then
-            echo "::error file=sdk/package.json::请使用与稳定版本一致的 sdk-vX.Y.Z 标签，当前 SDK 版本为 $version"
-            exit 1
-          fi
+          for module in sdk testing; do
+            version="$(node -p "require('./$module/package.json').version")"
+            if [[ ! "$version" =~ $stable_version || "$GITHUB_REF_NAME" != "sdk-v$version" ]]; then
+              echo "::error file=$module/package.json::请使用与 $module 稳定版本一致的 sdk-vX.Y.Z 标签，当前版本为 $version"
+              exit 1
+            fi
+          done
 
       - uses: pnpm/action-setup@v6
         with:
@@ -57,24 +59,34 @@ jobs:
       - name: 运行 SDK 与宿主模拟测试
         run: pnpm run test
 
-      - name: 打包通过测试的 SDK
+      - name: 打包通过测试的 SDK 与测试工具
         if: github.ref_type == 'tag'
         run: |
-          package_dir="$RUNNER_TEMP/plugscape-sdk"
-          artifact_dir="$RUNNER_TEMP/sdk-package"
-          mkdir -p "$package_dir" "$artifact_dir"
-          cp -R sdk/dist sdk/package.json LICENSE "$package_dir/"
-          cd "$package_dir"
+          npm_scope="@${GITHUB_REPOSITORY_OWNER,,}"
+          sdk_version="${GITHUB_REF_NAME#sdk-v}"
+          for module in sdk testing; do
+            package_dir="$RUNNER_TEMP/plugscape-$module"
+            artifact_dir="$RUNNER_TEMP/$module-package"
+            mkdir -p "$package_dir" "$artifact_dir"
+            cp -R "$module/dist" "$module/package.json" LICENSE "$package_dir/"
 
-          # GitHub Packages 的 npm scope 使用仓库所有者，插件运行时仍解析 @plugscape/sdk。
-          npm pkg set \
-            "name=@${GITHUB_REPOSITORY_OWNER,,}/plugscape-sdk" \
-            "license=GPL-3.0-only" \
-            "repository.type=git" \
-            "repository.url=git+$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" \
-            "repository.directory=sdk" \
-            "publishConfig.registry=https://npm.pkg.github.com"
-          npm pack --pack-destination "$artifact_dir"
+            # GitHub Packages 的 npm scope 使用仓库所有者，插件运行时仍解析 @plugscape/sdk。
+            npm pkg set --prefix "$package_dir" \
+              "name=$npm_scope/plugscape-$module" \
+              "license=GPL-3.0-only" \
+              "repository.type=git" \
+              "repository.url=git+$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" \
+              "repository.directory=$module" \
+              "publishConfig.registry=https://npm.pkg.github.com"
+
+            if [[ "$module" == testing ]]; then
+              # 测试工具的类型声明仍引用 @plugscape/sdk，通过 npm 别名安装同版 SDK。
+              npm pkg set --prefix "$package_dir" \
+                "dependencies.@plugscape/sdk=npm:$npm_scope/plugscape-sdk@$sdk_version"
+            fi
+
+            npm pack "$package_dir" --pack-destination "$artifact_dir"
+          done
 
       - name: 保存待发布的 SDK
         if: github.ref_type == 'tag'
@@ -85,7 +97,16 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  publish:
+      - name: 保存待发布的测试工具
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@v7
+        with:
+          name: testing-package
+          path: ${{ runner.temp }}/testing-package/*.tgz
+          if-no-files-found: error
+          overwrite: true
+
+  publish-sdk:
     name: 发布 SDK 到 GitHub Packages
     if: github.ref_type == 'tag'
     needs: test
@@ -106,5 +127,29 @@ jobs:
 
       - name: 上传 npm 包
         run: npm publish "$RUNNER_TEMP/sdk-package/"*.tgz --tag latest
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  publish-testing:
+    name: 发布测试工具到 GitHub Packages
+    if: github.ref_type == 'tag'
+    needs: publish-sdk
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          registry-url: https://npm.pkg.github.com
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: testing-package
+          path: ${{ runner.temp }}/testing-package
+
+      - name: 上传 npm 包
+        run: npm publish "$RUNNER_TEMP/testing-package/"*.tgz --tag latest
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
