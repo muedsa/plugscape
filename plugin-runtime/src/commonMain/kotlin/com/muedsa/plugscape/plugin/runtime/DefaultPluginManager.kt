@@ -1,0 +1,172 @@
+package com.muedsa.plugscape.plugin.runtime
+
+import com.muedsa.plugscape.core.InstalledPlugin
+import com.muedsa.plugscape.core.PluginManager
+import com.muedsa.plugscape.core.SourceHealth
+import com.muedsa.plugscape.core.runCatchingCancellable
+import com.muedsa.plugscape.plugin.api.PluginError
+import com.muedsa.plugscape.plugin.api.PluginManifest
+import com.muedsa.plugscape.plugin.runtime.install.FilePluginVersionStore
+import com.muedsa.plugscape.plugin.runtime.install.InstallErrorCode
+import com.muedsa.plugscape.plugin.runtime.install.InstallException
+import com.muedsa.plugscape.plugin.runtime.install.InstallOutcome
+import com.muedsa.plugscape.plugin.runtime.install.PluginInstaller
+import com.muedsa.plugscape.plugin.runtime.install.PluginManifestValidator
+import com.muedsa.plugscape.plugin.runtime.install.PluginVersionRecord
+import com.muedsa.plugscape.plugin.runtime.install.PluginVersionStore
+import com.muedsa.plugscape.plugin.runtime.install.VersionStatus
+import com.muedsa.plugscape.plugin.runtime.install.checkPackagePath
+import com.muedsa.plugscape.plugin.runtime.storage.FilePluginDataStore
+import kotlinx.serialization.json.Json
+import okio.FileSystem
+import okio.Path
+import okio.Path.Companion.toPath
+
+/**
+ * 从版本仓库读取已激活的插件，按清单加载入口脚本，并委托安装器管理版本。
+ * Android 和桌面宿主注入 SQLDelight 仓库。独立使用管理器时默认以 JSON 文件保存版本记录。
+ * 启用状态按插件 ID 持久化，重新安装或切换版本后仍沿用用户设置。
+ */
+class DefaultPluginManager(
+    dataDir: String,
+    private val json: Json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+    },
+    private val fileSystem: FileSystem = FileSystem.SYSTEM,
+    private val store: PluginVersionStore = FilePluginVersionStore(
+        file = dataDir.toPath() / "plugin-versions.json",
+        fileSystem = fileSystem,
+    ),
+) : PluginManager {
+
+    private val pluginState = FilePluginDataStore(dataDir.toPath() / "plugin-state", fileSystem = fileSystem)
+    private val installer = PluginInstaller(
+        dataDir = dataDir,
+        store = store,
+        fileSystem = fileSystem,
+        json = json,
+        verify = { record -> verify(record) },
+    )
+
+    override fun installed(): List<InstalledPlugin> = store.all()
+        .filter { it.status == VersionStatus.ACTIVE }
+        .mapNotNull { record -> runCatching { toInstalled(record) }.getOrNull() }
+
+    override fun installed(pluginId: String): InstalledPlugin? =
+        activeRecord(pluginId)?.let { record -> runCatching { toInstalled(record) }.getOrNull() }
+
+    suspend fun installFromDirectory(sourceDir: String): InstalledPlugin {
+        val outcome = installer.installDirectory(sourceDir)
+        return outcome.unwrap()
+    }
+
+    suspend fun installFromZip(
+        zipPath: String,
+        expectedSha256: String? = null,
+        sourceUrl: String? = null,
+    ): InstalledPlugin {
+        val outcome = installer.installZip(
+            zipPath = zipPath,
+            expectedSha256 = expectedSha256,
+            sourceUrl = sourceUrl,
+        )
+        return outcome.unwrap()
+    }
+
+    override fun entrySource(pluginId: String): String {
+        val plugin = installed(pluginId)
+            ?: error("plugin '$pluginId' is not installed")
+        return entrySource(plugin)
+    }
+
+    override fun entrySource(plugin: InstalledPlugin): String {
+        val directory = installer.installedDirectory(plugin.manifest.id, plugin.installPath)
+        val entry = PluginManifestValidator.entryFile(plugin.manifest, directory, fileSystem)
+        return fileSystem.read(entry) { readUtf8() }
+    }
+
+    fun installer(): PluginInstaller = installer
+
+    override suspend fun setEnabled(pluginId: String, enabled: Boolean) {
+        pluginState.update(pluginId) { state ->
+            if (enabled) state - "disabled" else state + ("disabled" to "true")
+        }
+    }
+
+    override suspend fun setGlobalSearch(pluginId: String, enabled: Boolean) {
+        // 预留给设置层，当前插件列表继续使用 InstalledPlugin 的全局搜索默认值。
+    }
+
+    override suspend fun reload(pluginId: String) {
+        // 读取时就能取得仓库中的当前版本，重载入口保留给后续有缓存的管理器实现。
+    }
+
+    private fun activeRecord(pluginId: String): PluginVersionRecord? = store.all()
+        .firstOrNull { it.pluginId == pluginId && it.status == VersionStatus.ACTIVE }
+
+    private fun toInstalled(record: PluginVersionRecord): InstalledPlugin {
+        val directory = installer.installedDirectory(record.pluginId, record.installPath)
+        val manifest = readManifest(directory)
+        check(manifest.id == record.pluginId) { "安装记录与插件清单 ID 不一致" }
+        // 升级宿主后，版本仓库里可能还有早期 API 的记录。加载前再验证清单版本。
+        check(PluginApiVersion.supports(manifest.apiVersion)) { "不支持插件 API ${manifest.apiVersion}" }
+        val enabled = pluginState.readSnapshot(record.pluginId)["disabled"] != "true"
+        return InstalledPlugin(
+            manifest = manifest,
+            enabled = enabled,
+            health = if (enabled) SourceHealth.OK else SourceHealth.DISABLED,
+            installPath = directory.toString(),
+            sourceUrl = record.sourceUrl,
+            sourceRef = record.sourceRef,
+        )
+    }
+
+    /** 从新版本目录启动独立会话，确认入口模块能加载且默认导出符合会话契约。 */
+    private suspend fun verify(record: PluginVersionRecord): Boolean = runCatchingCancellable {
+        val directory = installer.installedDirectory(record.pluginId, record.installPath)
+        val manifest = readManifest(directory)
+        val entry = PluginManifestValidator.entryFile(manifest, directory, fileSystem)
+        val source = fileSystem.read(entry) { readUtf8() }
+        val session = PluginSession(
+            pluginId = record.pluginId,
+            entrySource = source,
+            entryName = manifest.entry,
+            permissions = manifest.permissions,
+        )
+        try {
+            session.initialize()
+            if ((manifest.capabilities.search || manifest.capabilities.globalSearch) && !session.hasMethod("search")) {
+                throw InstallException(InstallErrorCode.VERIFY_FAILED, "清单启用搜索时必须导出 search 方法")
+            }
+            if (manifest.channels.isNotEmpty() && !session.hasMethod("getChannel")) {
+                throw InstallException(InstallErrorCode.VERIFY_FAILED, "清单声明渠道时必须导出 getChannel 方法")
+            }
+            true
+        } finally {
+            session.close()
+        }
+    }.getOrElse { error ->
+        if (error is InstallException) throw error
+        if (error is PluginError.Timeout) {
+            throw InstallException(InstallErrorCode.VERIFY_FAILED, error.message.orEmpty(), error)
+        }
+        false
+    }
+
+    private fun readManifest(directory: Path): PluginManifest {
+        val path = directory / MANIFEST_NAME
+        fileSystem.checkPackagePath(path)
+        val text = fileSystem.read(path) { readUtf8() }
+        return json.decodeFromString(PluginManifest.serializer(), text)
+    }
+
+    private fun InstallOutcome.unwrap(): InstalledPlugin = when (this) {
+        is InstallOutcome.Success -> toInstalled(record)
+        is InstallOutcome.Failure -> throw InstallException(code, message)
+    }
+
+    private companion object {
+        const val MANIFEST_NAME = "plugin.json"
+    }
+}

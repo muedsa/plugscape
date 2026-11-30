@@ -1,0 +1,303 @@
+package com.muedsa.plugscape.player
+
+import com.muedsa.plugscape.plugin.api.PlaybackDescriptor
+import com.muedsa.plugscape.plugin.api.StreamKind
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.InetSocketAddress
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.time.Duration
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.GZIPInputStream
+import javax.xml.XMLConstants
+import javax.xml.parsers.DocumentBuilderFactory
+import javax.xml.transform.TransformerFactory
+import javax.xml.transform.dom.DOMSource
+import javax.xml.transform.stream.StreamResult
+import org.w3c.dom.Element
+
+/**
+ * VLC 的 HTTP 选项只支持少数头。其余请求头由本次播放独占的回环服务转发，
+ * 播放器仍负责解复用、缓冲和跳转。媒体正文直接传输，仅 HLS/DASH 清单需要改写子资源地址。
+ */
+internal class VlcHttpRelay(descriptor: PlaybackDescriptor) : AutoCloseable {
+    private val root = URI(descriptor.url).also { require(it.isHttp()) }
+    private val headers = descriptor.headers.mapKeys { (name, _) ->
+        name.lowercase().let { if (it == "referrer") "referer" else it }
+    }
+    private val rootOrigin = root.origin()
+    private val prefix = "/${UUID.randomUUID()}/"
+    private val origins = mutableListOf<URI>()
+    private val hints = ConcurrentHashMap<URI, StreamKind>()
+    private val openBodies = ConcurrentHashMap.newKeySet<InputStream>()
+    private val executor = Executors.newCachedThreadPool { task ->
+        Thread(task, "Plugscape media HTTP").apply { isDaemon = true }
+    }
+    private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    private val local = "http://127.0.0.1:${server.address.port}"
+
+    private val closed = AtomicBoolean()
+    val url: String = relayUrl(root, descriptor.kind)
+
+    init {
+        server.executor = executor
+        server.createContext(prefix, ::serve)
+        server.start()
+    }
+
+    private fun serve(exchange: HttpExchange) {
+        try {
+            val method = exchange.requestMethod
+            if (method != "GET" && method != "HEAD") {
+                exchange.sendResponseHeaders(405, -1)
+                return
+            }
+            val upstream = upstreamUrl(exchange.requestURI)
+            if (upstream == null || closed.get()) {
+                exchange.sendResponseHeaders(404, -1)
+                return
+            }
+            val first = fetch(exchange, upstream)
+            val manifest = manifestKind(upstream, first.header("Content-Type").orEmpty())
+            if (manifest != null) hints[upstream] = manifest
+            val response = if (first.statusCode() == 206 && manifest != null) {
+                // 无后缀地址可能要收到响应后才知道是清单，丢弃局部内容并重新读取完整正文。
+                first.body().close()
+                fetch(exchange, upstream)
+            } else first
+            response.body().use { input ->
+                openBodies += input
+                try {
+                    if (!closed.get()) respond(exchange, response, upstream, manifest)
+                } finally {
+                    openBodies -= input
+                }
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } catch (_: Exception) {
+            if (!closed.get() && exchange.responseCode < 0) runCatching { exchange.sendResponseHeaders(502, -1) }
+        } finally {
+            exchange.close()
+        }
+    }
+
+    private fun fetch(exchange: HttpExchange, upstream: URI): HttpResponse<InputStream> {
+        val request = HttpRequest.newBuilder(upstream)
+            .timeout(Duration.ofSeconds(20))
+            .method(exchange.requestMethod, HttpRequest.BodyPublishers.noBody())
+        val sameOrigin = upstream.origin() == rootOrigin
+        val isManifest = manifestKind(upstream) != null
+        headers.forEach { (name, value) ->
+            // 跨域重定向和 CDN 子资源不继承原站登录凭据。
+            if (name !in managedHeaders && (sameOrigin || name !in credentials) &&
+                (!isManifest || name !in rangeHeaders)
+            ) {
+                request.setHeader(name, value)
+            }
+        }
+        request.setHeader("Accept-Encoding", "identity")
+        forwardedRequestHeaders.forEach { name ->
+            exchange.requestHeaders.getFirst(name)?.let { request.setHeader(name, it) }
+        }
+        // 改写后的清单偏移量和原文件不同。已知的清单总是读完整正文。
+        if (!isManifest) {
+            for (name in rangeHeaders) {
+                exchange.requestHeaders.getFirst(name)?.let { request.setHeader(name, it) }
+            }
+        }
+        return httpClient.send(request.build(), HttpResponse.BodyHandlers.ofInputStream())
+    }
+
+    private fun respond(
+        exchange: HttpExchange,
+        response: HttpResponse<InputStream>,
+        upstream: URI,
+        manifest: StreamKind?,
+    ) {
+        val status = response.statusCode()
+        val location = response.header("Location")
+        if (status in redirectStatuses && location != null) {
+            val destination = upstream.resolve(location)
+            require(destination.isHttp())
+            exchange.responseHeaders.set("Location", relayUrl(destination, manifest))
+            exchange.sendResponseHeaders(status, -1)
+            return
+        }
+        for (name in forwardedResponseHeaders) {
+            response.header(name)?.let { exchange.responseHeaders.set(name, it) }
+        }
+        val manifestMime = when (manifest) {
+            StreamKind.HLS -> "application/vnd.apple.mpegurl"
+            StreamKind.DASH -> "application/dash+xml"
+            else -> null
+        }
+        if (manifestMime != null && status == 200) {
+            exchange.responseHeaders.set("Content-Type", manifestMime)
+            exchange.responseHeaders.remove("Accept-Ranges")
+        }
+        if (exchange.requestMethod == "HEAD" && manifest == null) {
+            response.header("Content-Length")?.let { exchange.responseHeaders.set("Content-Length", it) }
+        }
+        if (exchange.requestMethod == "HEAD" || status == 204 || status == 304) {
+            exchange.sendResponseHeaders(status, -1)
+            return
+        }
+        val input = response.body()
+        if (status == 200 && manifest != null) {
+            val bytes = if (response.header("Content-Encoding").equals("gzip", ignoreCase = true)) {
+                GZIPInputStream(input).use { it.readNBytes(maxManifestBytes + 1) }
+            } else {
+                input.readNBytes(maxManifestBytes + 1)
+            }
+            require(bytes.size <= maxManifestBytes) { "播放清单过大" }
+            val rewritten = if (manifest == StreamKind.HLS) {
+                rewriteHls(bytes.decodeToString(), upstream).encodeToByteArray()
+            } else {
+                rewriteDash(bytes, upstream)
+            }
+            exchange.responseHeaders.remove("Content-Encoding")
+            exchange.sendResponseHeaders(status, rewritten.size.toLong())
+            exchange.responseBody.write(rewritten)
+        } else {
+            val length = response.header("Content-Length")?.toLongOrNull() ?: -1L
+            // 206、Content-Range 和原始长度遵循上游响应，供 VLC 正常定位。
+            exchange.sendResponseHeaders(status, if (length == 0L) -1 else length.coerceAtLeast(0))
+            if (length != 0L) input.copyTo(exchange.responseBody)
+        }
+    }
+
+    private fun HttpResponse<*>.header(name: String): String? = headers().firstValue(name).orElse(null)
+
+    private fun manifestKind(uri: URI, contentType: String = ""): StreamKind? {
+        hints[uri]?.let { return it }
+        val mime = contentType.substringBefore(';').trim().lowercase()
+        return when {
+            "mpegurl" in mime || uri.path.endsWith(".m3u8", ignoreCase = true) -> StreamKind.HLS
+            mime == "application/dash+xml" || uri.path.endsWith(".mpd", ignoreCase = true) -> StreamKind.DASH
+            else -> null
+        }
+    }
+
+    private fun rewriteHls(text: String, base: URI): String {
+        var nextIsPlaylist = false
+        return text.lineSequence().joinToString("\n") { line ->
+            when {
+                line.startsWith('#') -> {
+                    if (line.startsWith("#EXT-X-STREAM-INF:")) nextIsPlaylist = true
+                    val playlist = line.startsWith("#EXT-X-MEDIA:") || line.startsWith("#EXT-X-I-FRAME-STREAM-INF:")
+                    hlsUri.replace(line) { match ->
+                        val url = rewriteUrl(base, match.groupValues[1], StreamKind.HLS.takeIf { playlist })
+                        "URI=\"$url\""
+                    }
+                }
+                line.isBlank() -> line
+                else -> rewriteUrl(base, line.trim(), StreamKind.HLS.takeIf { nextIsPlaylist }).also {
+                    nextIsPlaylist = false
+                }
+            }
+        }
+    }
+
+    private fun rewriteDash(bytes: ByteArray, upstream: URI): ByteArray {
+        val factory = DocumentBuilderFactory.newInstance().apply {
+            isNamespaceAware = true
+            setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
+            setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "")
+            setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "")
+        }
+        val document = factory.newDocumentBuilder().parse(bytes.inputStream())
+        fun rewrite(element: Element, parentBase: URI) {
+            val children = (0 until element.childNodes.length).mapNotNull { element.childNodes.item(it) as? Element }
+            val baseUrls = children.filter { it.localName == "BaseURL" }
+            val base = baseUrls.firstOrNull()?.textContent?.trim()?.let(parentBase::resolve) ?: parentBase
+            baseUrls.forEach { it.textContent = rewriteUrl(parentBase, it.textContent.trim()) }
+            for (name in dashUrlAttributes) {
+                val value = element.getAttribute(name)
+                // 相对模板由 VLC 相对于改写后的 BaseURL 解析，保留 $Number$ 等占位符。
+                if (value.startsWith('/') || value.startsWith("http:", true) || value.startsWith("https:", true)) {
+                    element.setAttribute(name, rewriteUrl(base, value))
+                }
+            }
+            for (child in children) {
+                when (child.localName) {
+                    "BaseURL" -> Unit
+                    "Location" -> child.textContent = rewriteUrl(upstream, child.textContent.trim(), StreamKind.DASH)
+                    else -> rewrite(child, base)
+                }
+            }
+        }
+        val root = document.documentElement
+        rewrite(root, upstream)
+        if ((0 until root.childNodes.length).none { root.childNodes.item(it).localName == "BaseURL" }) {
+            // VLC 可能沿用重定向前的地址解析相对模板。显式指定有效清单的目录。
+            val base = document.createElementNS(root.namespaceURI, "BaseURL")
+            base.textContent = relayUrl(upstream.resolve("."), null)
+            root.insertBefore(base, root.firstChild)
+        }
+        return ByteArrayOutputStream().use {
+            TransformerFactory.newInstance().newTransformer().transform(DOMSource(document), StreamResult(it))
+            it.toByteArray()
+        }
+    }
+
+    private fun rewriteUrl(base: URI, reference: String, kind: StreamKind? = null): String {
+        val resolved = runCatching { base.resolve(reference) }.getOrNull() ?: return reference
+        return if (resolved.isHttp()) relayUrl(resolved, kind) else reference
+    }
+
+    @Synchronized
+    private fun relayUrl(uri: URI, kind: StreamKind?): String {
+        // 按来源保留原 URL 的层级和模板，VLC 可以继续按相对路径解析 DASH 分片。
+        val origin = uri.origin()
+        val index = origins.indexOf(origin).takeIf { it >= 0 } ?: origins.size.also { origins += origin }
+        if (kind == StreamKind.HLS || kind == StreamKind.DASH) hints[uri] = kind
+        val path = uri.rawPath.ifEmpty { "/" }
+        return "$local$prefix$index$path" + (uri.rawQuery?.let { "?$it" } ?: "")
+    }
+
+    @Synchronized
+    private fun upstreamUrl(request: URI): URI? {
+        val path = request.rawPath.removePrefix(prefix)
+        val index = path.substringBefore('/').toIntOrNull() ?: return null
+        val origin = origins.getOrNull(index) ?: return null
+        return URI("$origin/${path.substringAfter('/', "")}" + (request.rawQuery?.let { "?$it" } ?: ""))
+    }
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        server.stop(0)
+        executor.shutdownNow()
+        openBodies.forEach { runCatching { it.close() } }
+    }
+
+    private fun URI.isHttp(): Boolean = (scheme.equals("http", true) || scheme.equals("https", true)) && host != null
+    private fun URI.origin(): URI {
+        val protocol = scheme.lowercase()
+        val defaultPort = if (protocol == "https") 443 else 80
+        return URI(protocol, null, host.lowercase(), port.takeUnless { it == defaultPort } ?: -1, null, null, null)
+    }
+
+    private companion object {
+        const val maxManifestBytes = 4 * 1024 * 1024
+        val httpClient: HttpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build()
+        val redirectStatuses = setOf(301, 302, 303, 307, 308)
+        val managedHeaders = setOf(
+            "host", "connection", "content-length", "transfer-encoding", "upgrade", "expect", "proxy-authorization",
+        )
+        val credentials = setOf("authorization", "cookie")
+        val rangeHeaders = setOf("range", "if-range")
+        val forwardedRequestHeaders = listOf("If-None-Match", "If-Modified-Since")
+        val forwardedResponseHeaders = listOf("Content-Type", "Content-Range", "Accept-Ranges", "Content-Encoding", "ETag", "Last-Modified")
+        val hlsUri = Regex("\\bURI=\"([^\"]+)\"")
+        val dashUrlAttributes = listOf("media", "index", "initialization", "sourceURL")
+    }
+}

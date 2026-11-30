@@ -1,0 +1,33 @@
+selectRecent:
+SELECT *
+FROM watch_progress AS progress
+WHERE progress.progress_key = (
+  SELECT latest.progress_key
+  FROM watch_progress AS latest
+  WHERE latest.source_id = progress.source_id AND latest.media_id = progress.media_id
+  ORDER BY latest.last_played_at DESC, latest.episode_id DESC, latest.progress_key DESC
+  LIMIT 1
+)
+ORDER BY progress.last_played_at DESC, progress.source_id, progress.media_id
+LIMIT :max_count;
+
+selectHistory:
+SELECT * FROM watch_progress
+ORDER BY last_played_at DESC, source_id, media_id, episode_id DESC, progress_key DESC;
+
+selectHistoryForSource:
+SELECT * FROM watch_progress WHERE source_id = :source_id
+ORDER BY last_played_at DESC, media_id, episode_id DESC, progress_key DESC;
+
+selectForMedia:
+SELECT * FROM watch_progress WHERE source_id = :source_id AND media_id = :media_id;
+
+deleteEpisode:
+DELETE FROM watch_progress
+WHERE source_id = :source_id AND media_id = :media_id AND progress_key = :progress_key;
+
+upsert:
+INSERT OR REPLACE INTO watch_progress (
+  source_id, media_id, progress_key, episode_id, line_id, canonical_episode_id, source_name, media_title, cover_url, subtitle,
+  episode_title, position_ms, duration_ms, completed, last_played_at, cover_aspect, backdrop_url, cover_headers, backdrop_headers
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);

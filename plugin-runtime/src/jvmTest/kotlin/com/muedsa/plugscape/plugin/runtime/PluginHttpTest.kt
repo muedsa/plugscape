@@ -1,0 +1,314 @@
+package com.muedsa.plugscape.plugin.runtime
+
+import com.muedsa.plugscape.plugin.api.PluginError
+import com.muedsa.plugscape.plugin.api.PluginPermission
+import com.muedsa.plugscape.plugin.runtime.storage.AesGcmPluginDataProtection
+import com.muedsa.plugscape.plugin.runtime.storage.PluginDataStores
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.OutgoingContent
+import io.ktor.http.headersOf
+import io.ktor.utils.io.ByteChannel
+import io.ktor.utils.io.writeFully
+import java.nio.file.Files
+import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.time.Duration.Companion.seconds
+
+class PluginHttpTest {
+
+    @Test
+    fun rejectsOversizedResponseBeforeTheServerEndsTheBody() = runBlocking {
+        val body = ByteChannel(autoFlush = true)
+        val engine = MockEngine { respond(body) }
+        val client = PluginHttpClient(HttpClient(engine))
+        val sender = launch {
+            val chunk = ByteArray(8 * 1024)
+            repeat(1024) { body.writeFully(chunk) }
+            body.writeFully(byteArrayOf(0))
+            // 保持响应打开，以区分流式上限和完整缓冲之后的大小检查。
+            awaitCancellation()
+        }
+        try {
+            val raw = withTimeout(5.seconds) { client.execute("https://example.test/stream") }
+            val error = Json.parseToJsonElement(raw).jsonObject
+            assertEquals("PARSE", error.getValue("code").jsonPrimitive.content)
+            assertEquals("response body exceeds 8388608 bytes", error.getValue("message").jsonPrimitive.content)
+        } finally {
+            sender.cancelAndJoin()
+            client.close()
+            engine.close()
+        }
+    }
+
+    @Test
+    fun httpFetchResolvesThroughHostPromise() = runBlocking {
+        val engine = MockEngine { request ->
+            assertEquals("https://example.com/api?q=1", request.url.toString())
+            respond(
+                content = """{"title":"来自 mock 的数据"}""",
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+            )
+        }
+        val client = HttpClient(engine)
+
+        val plugin = """
+            import { defineSource, http } from "@plugscape/sdk";
+
+            export default defineSource({
+              async search(query) {
+                const response = await http.fetch("https://example.com/api?q=1", {
+                  responseType: "json",
+                });
+                return {
+                  items: [{ id: "1", title: response.json.title }],
+                };
+              },
+            });
+        """.trimIndent()
+
+        val session = PluginSession(
+            pluginId = "http-test",
+            entrySource = plugin,
+            httpClientFactory = { client },
+            permissions = setOf(PluginPermission.NETWORK),
+        )
+        try {
+            session.initialize()
+            val result = session.call("search", """["test"]""")
+            val items = Json.parseToJsonElement(result).jsonObject["items"]!!.jsonArray
+            assertEquals("来自 mock 的数据", items[0].jsonObject["title"]!!.jsonPrimitive.content)
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
+    fun httpReturnsOnlyTheRequestedBodyType(): Unit = runBlocking {
+        val text = """{"title":"示例视频"}"""
+        val bytes = byteArrayOf(0, -1, 127)
+        val engine = MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/json" -> respond(text)
+                "/bytes" -> {
+                    assertEquals("POST", request.method.value)
+                    assertContentEquals(bytes, (request.body as OutgoingContent.ByteArrayContent).bytes())
+                    respond(bytes)
+                }
+                "/empty" -> respond("")
+                "/null" -> respond("null")
+                "/invalid" -> respond("""{"title":undefined}""")
+                else -> error("未知的模拟请求：${request.url}")
+            }
+        }
+        val session = PluginSession(
+            pluginId = "http-modes",
+            entrySource = """
+                import { defineSource, http } from "@plugscape/sdk";
+
+                export default defineSource({
+                  async search(path, responseType) {
+                    const init = { responseType };
+                    if (path === "/bytes") {
+                      init.method = "POST";
+                      init.body = new Uint8Array([0, 255, 127]);
+                    }
+                    const response = await http.fetch("https://example.test" + path, init);
+                    return {
+                      ...response,
+                      bytes: response.bytes === undefined ? undefined : Array.from(response.bytes),
+                    };
+                  },
+                });
+            """.trimIndent(),
+            httpClientFactory = { HttpClient(engine) },
+            permissions = setOf(PluginPermission.NETWORK),
+        )
+        try {
+            session.initialize()
+            suspend fun fetch(vararg args: String) =
+                Json.parseToJsonElement(session.call("search", Json.encodeToString(args.toList()))).jsonObject
+
+            val metadata = setOf("status", "headers", "finalUrl")
+            val textResponse = fetch("/json")
+            assertEquals(metadata + "text", textResponse.keys)
+            assertEquals(text, textResponse.getValue("text").jsonPrimitive.content)
+
+            val jsonResponse = fetch("/json", "json")
+            assertEquals(metadata + "json", jsonResponse.keys)
+            assertEquals(Json.parseToJsonElement(text), jsonResponse["json"])
+            assertEquals(JsonNull, fetch("/null", "json")["json"])
+
+            val bytesResponse = fetch("/bytes", "bytes")
+            assertEquals(metadata + "bytes", bytesResponse.keys)
+            assertEquals(listOf(0, 255, 127), bytesResponse.getValue("bytes").jsonArray.map { it.jsonPrimitive.int })
+            assertEquals(emptyList(), fetch("/empty", "bytes").getValue("bytes").jsonArray)
+            assertFailsWith<PluginError.Parse> { fetch("/empty", "json") }
+            assertFailsWith<PluginError.Parse> { fetch("/invalid", "json") }
+        } finally {
+            session.close()
+            engine.close()
+        }
+    }
+
+    @Test
+    fun manualRedirectReturnsFirstResponseAndSharesCookiesWithFollowRequests() = runBlocking {
+        val origin = "https://redirect.test"
+        val location = "/target?from=start"
+        val cookie = "session=verified; Path=/; Secure; HttpOnly"
+        val engine = MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/start" -> respond(
+                    content = "redirect body",
+                    status = HttpStatusCode.Found,
+                    headers = headersOf(HttpHeaders.Location to listOf(location), HttpHeaders.SetCookie to listOf(cookie)),
+                )
+
+                "/target" -> respond(request.headers[HttpHeaders.Cookie].orEmpty())
+                else -> error("未知的模拟请求：${request.url}")
+            }
+        }
+        val session = PluginSession(
+            pluginId = "http-redirect",
+            entrySource = """
+                import { defineSource, http } from "@plugscape/sdk";
+
+                export default defineSource({
+                  async search(path, redirect) {
+                    return await http.fetch("$origin" + path, { redirect });
+                  },
+                });
+            """.trimIndent(),
+            httpClientFactory = { HttpClient(engine) },
+            permissions = setOf(PluginPermission.NETWORK),
+        )
+        try {
+            session.initialize()
+            suspend fun fetch(vararg args: String) =
+                Json.parseToJsonElement(session.call("search", Json.encodeToString(args.toList()))).jsonObject
+
+            val manual = fetch("/start", "manual")
+            assertEquals(302, manual.getValue("status").jsonPrimitive.int)
+            assertEquals("$origin/start", manual.getValue("finalUrl").jsonPrimitive.content)
+            assertEquals("redirect body", manual.getValue("text").jsonPrimitive.content)
+            val headers = manual.getValue("headers").jsonObject.entries.associate { it.key.lowercase() to it.value }
+            assertEquals(location, headers.getValue("location").jsonPrimitive.content)
+            assertEquals(cookie, headers.getValue("set-cookie").jsonPrimitive.content)
+            assertEquals(listOf("$origin/start"), engine.requestHistory.map { it.url.toString() })
+
+            // 首跳写入的 Cookie 可在同一会话中通过默认请求读取。
+            assertEquals("session=verified", fetch(location).getValue("text").jsonPrimitive.content)
+            for (args in listOf(arrayOf("/start", "follow"), arrayOf("/start"))) {
+                val followed = fetch(*args)
+                assertEquals(200, followed.getValue("status").jsonPrimitive.int)
+                assertEquals(origin + location, followed.getValue("finalUrl").jsonPrimitive.content)
+                assertEquals("session=verified", followed.getValue("text").jsonPrimitive.content)
+            }
+        } finally {
+            session.close()
+            engine.close()
+        }
+    }
+
+    @Test
+    fun responseCookiesSurviveRecreatedHostAndExplicitHeadersStayOnTheirRequest() = runBlocking {
+        val directory = Files.createTempDirectory("plugscape-cookies-test").toFile()
+        val protection = AesGcmPluginDataProtection { SecretKeySpec(ByteArray(32) { 7 }, "AES") }
+        val credential = "mock%2Faccount%3Dvalue"
+        val engine = MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/login" -> respond(
+                    content = "",
+                    status = HttpStatusCode.Found,
+                    headers = headersOf(
+                        HttpHeaders.Location to listOf("https://example.test/echo"),
+                        HttpHeaders.SetCookie to listOf(
+                            "session=$credential; Path=/; Secure; HttpOnly",
+                            "locale=zh; Path=/",
+                        ),
+                    ),
+                )
+
+                "/logout" -> respond(
+                    content = "",
+                    headers = headersOf(HttpHeaders.SetCookie, "session=; Max-Age=0; Path=/; Secure"),
+                )
+
+                "/redirect" -> respond(
+                    content = "",
+                    status = HttpStatusCode.Found,
+                    headers = headersOf(HttpHeaders.Location, "https://elsewhere.test/echo"),
+                )
+
+                "/echo" -> respond(request.headers[HttpHeaders.Cookie].orEmpty())
+                else -> error("未知的模拟请求：${request.url}")
+            }
+        }
+        val plugin = """
+            import { defineSource, http } from "@plugscape/sdk";
+
+            export default defineSource({
+              async search(path, cookie) {
+                const headers = cookie ? { cookie } : {};
+                const response = await http.fetch("https://example.test" + path, { headers });
+                return response.text;
+              },
+            });
+        """.trimIndent()
+
+        suspend fun request(path: String, cookie: String? = null, pluginId: String = "cookie-test"): String {
+            val session = PluginSession(
+                pluginId = pluginId,
+                entrySource = plugin,
+                httpClientFactory = { HttpClient(engine) },
+                data = PluginDataStores.persistent(directory.absolutePath, protection),
+                permissions = setOf(PluginPermission.NETWORK),
+            )
+            try {
+                session.initialize()
+                return Json.decodeFromString(session.call("search", Json.encodeToString(listOf(path, cookie))))
+            } finally {
+                session.close()
+            }
+        }
+
+        try {
+            val stored = "session=$credential; locale=zh"
+            assertEquals(stored, request("/login"))
+            val cookieFile = directory.resolve("plugin-data/cookies").listFiles().orEmpty().single()
+            assertFalse(cookieFile.readBytes().decodeToString().contains(credential))
+            assertEquals(stored, request("/echo"))
+            assertEquals("", request("/echo", pluginId = "other-plugin"))
+
+            assertEquals("session=override; locale=zh", request("/echo", "session=override"))
+            assertEquals("", request("/redirect", "session=override"))
+            assertEquals(stored, request("/echo"))
+
+            request("/logout")
+            assertEquals("locale=zh", request("/echo"))
+        } finally {
+            engine.close()
+            directory.deleteRecursively()
+        }
+    }
+}

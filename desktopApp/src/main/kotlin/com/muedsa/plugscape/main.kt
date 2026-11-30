@@ -1,0 +1,384 @@
+package com.muedsa.plugscape
+
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.application
+import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.muedsa.plugscape.core.AppSettings
+import com.muedsa.plugscape.core.runCatchingCancellable
+import com.muedsa.plugscape.plugin.runtime.AcceleratorSettings
+import com.muedsa.plugscape.plugin.runtime.DefaultPluginManager
+import com.muedsa.plugscape.plugin.runtime.DownloadUrlResolver
+import com.muedsa.plugscape.plugin.runtime.PluginRuntimeSmoke
+import com.muedsa.plugscape.plugin.runtime.content.PluginContentService
+import com.muedsa.plugscape.plugin.runtime.content.SearchCoordinator
+import com.muedsa.plugscape.plugin.runtime.db.PluginDatabase
+import com.muedsa.plugscape.plugin.runtime.db.SqlFavoriteStore
+import com.muedsa.plugscape.plugin.runtime.db.SqlWatchStore
+import com.muedsa.plugscape.plugin.runtime.install.GitPluginInstallService
+import com.muedsa.plugscape.plugin.runtime.install.GitUpdateChecker
+import com.muedsa.plugscape.plugin.runtime.install.InstallErrorCode
+import com.muedsa.plugscape.plugin.runtime.install.InstallOutcome
+import com.muedsa.plugscape.plugin.runtime.install.NpmPluginInstallService
+import com.muedsa.plugscape.plugin.runtime.install.NpmRegistryClient
+import com.muedsa.plugscape.plugin.runtime.install.NpmUpdateChecker
+import com.muedsa.plugscape.plugin.runtime.install.PluginPackageDownloader
+import com.muedsa.plugscape.plugin.runtime.install.PackageDownloadResult
+import com.muedsa.plugscape.plugin.runtime.install.PluginUpdateTarget
+import com.muedsa.plugscape.plugin.runtime.install.SqlPluginVersionStore
+import com.muedsa.plugscape.plugin.runtime.storage.PluginDataStores
+import com.muedsa.plugscape.plugin.runtime.update.CoroutineUpdateScheduler
+import com.muedsa.plugscape.plugin.runtime.update.PluginUpdateCoordinator
+import com.muedsa.plugscape.plugin.runtime.update.SqlPluginUpdateStore
+import com.muedsa.plugscape.ui.App
+import java.awt.FileDialog
+import java.awt.Frame
+import java.io.File
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
+
+/** 桌面宿主入口。初始化本机数据目录和插件服务，在 Compose 窗口中把平台能力交给共享 UI。 */
+fun main() {
+    val status = runBlockingSmoke()
+    println("[plugscape] $status")
+
+    val dataDir = defaultDataDir()
+    File(dataDir).mkdirs()
+    val driver = JdbcSqliteDriver("jdbc:sqlite:${File(dataDir, "plugscape.db").absolutePath}")
+    val database = PluginDatabase(driver)
+    initializeSchema(driver, database)
+    val protection = desktopPluginDataProtection(dataDir)
+    val watchStore = SqlWatchStore(database, imageProtection = protection)
+    val favoriteStore = SqlFavoriteStore(database, imageProtection = protection)
+
+    val manager = DefaultPluginManager(
+        dataDir = dataDir,
+        store = SqlPluginVersionStore(database),
+    )
+    val settingsStore = DesktopSettingsStore(File(dataDir, "settings.properties"))
+    val initialSettings = settingsStore.load()
+
+    val coordinator = PluginUpdateCoordinator(
+        manager = manager,
+        store = SqlPluginUpdateStore(database),
+        gitChecker = GitUpdateChecker(),
+        npmChecker = NpmUpdateChecker(NpmRegistryClient()),
+    )
+
+    fun downloaderFor(settings: AppSettings): PluginPackageDownloader =
+        PluginPackageDownloader(resolver = DownloadUrlResolver(settings.toAccelerator()))
+
+    application {
+        val scope = rememberCoroutineScope()
+        var settings by remember { mutableStateOf(initialSettings) }
+        var sources by remember { mutableStateOf(manager.installed()) }
+        var updates by remember { mutableStateOf(coordinator.availableUpdates(sources)) }
+        var checksInProgress by remember { mutableIntStateOf(0) }
+        var message by remember { mutableStateOf<String?>(null) }
+
+        fun refresh() {
+            sources = manager.installed()
+            updates = coordinator.availableUpdates(sources)
+        }
+
+        /** 安装和手动检查共用忙碌计数，最后一个任务结束或取消时才恢复空闲。 */
+        fun launchChecking(block: suspend () -> Unit) {
+            scope.launch {
+                checksInProgress += 1
+                try {
+                    block()
+                } finally {
+                    checksInProgress -= 1
+                }
+            }
+        }
+
+        // 更新偏好变化时重建调度器，旧任务随组合销毁停止。
+        val scheduler = remember(settings.autoCheckUpdates, settings.allowBetaUpdates) {
+            CoroutineUpdateScheduler(
+                scope = scope,
+                startupDelay = 60.seconds,
+                interval = 12.hours,
+                onError = { error -> message = "自动检查失败：${error.message}" },
+                check = {
+                    coordinator.check(allowBeta = settings.allowBetaUpdates)
+                    refresh()
+                },
+            )
+        }
+        LaunchedEffect(scheduler, settings.autoCheckUpdates) {
+            if (settings.autoCheckUpdates) {
+                scheduler.start()
+            } else {
+                scheduler.stop()
+            }
+        }
+        DisposableEffect(scheduler) {
+            onDispose { scheduler.stop() }
+        }
+
+        val contentService = remember {
+            PluginContentService(manager, data = PluginDataStores.persistent(dataDir, protection))
+        }
+        val searchCoordinator = remember { SearchCoordinator(manager, contentService) }
+        LaunchedEffect(contentService, sources) { contentService.releaseInactiveSessions() }
+        LaunchedEffect(contentService) {
+            try {
+                awaitCancellation()
+            } finally {
+                contentService.close()
+            }
+        }
+
+        Window(
+            onCloseRequest = ::exitApplication,
+            title = "Plugscape",
+        ) {
+            App(
+                status = status,
+                watchStore = watchStore,
+                favoriteStore = favoriteStore,
+                sources = sources,
+                updateVersions = updates.mapValues { it.value.latestVersion.orEmpty() },
+                checkingUpdates = checksInProgress > 0,
+                updateMessage = message,
+                settings = settings,
+                onToggleSource = { pluginId, enabled ->
+                    scope.launch {
+                        runCatchingCancellable {
+                            manager.setEnabled(pluginId, enabled)
+                            if (!enabled) contentService.releaseSession(pluginId)
+                            refresh()
+                        }.onFailure { message = "保存插件状态失败：${it.message}" }
+                    }
+                },
+                onCheckUpdates = {
+                    launchChecking {
+                        message = null
+                        coordinator.check(allowBeta = settings.allowBetaUpdates)
+                        refresh()
+                        message = "检查完成：${updates.size} 个可更新"
+                    }
+                },
+                onInstallFromFile = {
+                    choosePluginZip()?.let { file ->
+                        scope.launch {
+                            message = null
+                            message = runCatchingCancellable {
+                                val installed = manager.installFromZip(file.absolutePath)
+                                refresh()
+                                "已安装 ${installed.manifest.name} ${installed.version}"
+                            }.getOrElse { error ->
+                                "安装失败：${error.message}"
+                            }
+                        }
+                    }
+                },
+                onInstallFromUrl = { rawUrl ->
+                    val url = rawUrl.trim()
+                    if (!url.startsWith("https://")) {
+                        message = "仅支持 https 的插件 zip URL"
+                    } else {
+                        launchChecking {
+                            message = null
+                            val file = File(dataDir, "cache/url-${System.currentTimeMillis()}.zip")
+                            message = try {
+                                when (
+                                    val download = downloaderFor(settings).download(
+                                        url,
+                                        file.absolutePath,
+                                    )
+                                ) {
+                                    is PackageDownloadResult.Failure ->
+                                        "下载失败：${download.message}"
+
+                                    is PackageDownloadResult.Success -> {
+                                        val installed = manager.installFromZip(download.path)
+                                        refresh()
+                                        "已安装 ${installed.manifest.name} ${installed.version}"
+                                    }
+                                }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Throwable) {
+                                "安装失败：${error.message}"
+                            } finally {
+                                file.delete()
+                            }
+                        }
+                    }
+                },
+                onInstallGit = { repo, ref, subdir ->
+                    launchChecking {
+                        message = null
+                        val outcome = GitPluginInstallService(
+                            downloader = downloaderFor(settings),
+                            installer = manager.installer(),
+                            cacheDir = "$dataDir/cache",
+                        ).install(repo, ref, subdir)
+                        message = when (outcome) {
+                            is InstallOutcome.Success -> {
+                                refresh()
+                                "已安装 ${outcome.record.version}"
+                            }
+
+                            is InstallOutcome.Failure -> "安装失败：${outcome.message}"
+                        }
+                    }
+                },
+                onInstallNpm = { packageName, version ->
+                    launchChecking {
+                        message = null
+                        val outcome = NpmPluginInstallService(
+                            registry = NpmRegistryClient(),
+                            downloader = downloaderFor(settings),
+                            installer = manager.installer(),
+                            cacheDir = "$dataDir/cache",
+                        ).install(packageName, settings.npmRegistry, version)
+                        message = when (outcome) {
+                            is InstallOutcome.Success -> {
+                                refresh()
+                                "已安装 ${outcome.record.version}"
+                            }
+
+                            is InstallOutcome.Failure -> "安装失败：${outcome.message}"
+                        }
+                    }
+                },
+                onUpdateSource = { pluginId ->
+                    val state = updates[pluginId]
+                    val latestVersion = state?.latestVersion
+                    if (latestVersion == null) {
+                        message = "没有可用的更新信息，请重新检查更新"
+                    } else {
+                        val update = PluginUpdateTarget(pluginId, latestVersion)
+                        launchChecking {
+                            val outcome = when (state.sourceKind) {
+                                "GIT" -> {
+                                    val repoUrl = state.sourceUrl
+                                    val ref = state.sourceRef
+                                    if (repoUrl == null || ref == null) {
+                                        InstallOutcome.Failure(
+                                            InstallErrorCode.IO,
+                                            "缺少 Git 来源信息",
+                                        )
+                                    } else {
+                                        GitPluginInstallService(
+                                            downloader = downloaderFor(settings),
+                                            installer = manager.installer(),
+                                            cacheDir = "$dataDir/cache",
+                                        ).install(repoUrl, ref, expectedUpdate = update)
+                                    }
+                                }
+
+                                "NPM" -> {
+                                    val tarball = state.latestUrl
+                                    if (tarball == null) {
+                                        InstallOutcome.Failure(
+                                            InstallErrorCode.IO,
+                                            "缺少 NPM tarball 信息",
+                                        )
+                                    } else {
+                                        NpmPluginInstallService(
+                                            registry = NpmRegistryClient(),
+                                            downloader = downloaderFor(settings),
+                                            installer = manager.installer(),
+                                            cacheDir = "$dataDir/cache",
+                                        ).installResolved(
+                                            tarballUrl = tarball,
+                                            integrity = state.latestIntegrity,
+                                            version = latestVersion,
+                                            expectedUpdate = update,
+                                        )
+                                    }
+                                }
+
+                                else -> InstallOutcome.Failure(InstallErrorCode.IO, "缺少 Git 或 npm 更新来源")
+                            }
+                            message = when (outcome) {
+                                is InstallOutcome.Success -> {
+                                    refresh()
+                                    "已更新 ${outcome.record.version}"
+                                }
+
+                                is InstallOutcome.Failure -> "更新失败：${outcome.message}"
+                            }
+                        }
+                    }
+                },
+                onSaveSettings = { saved ->
+                    settingsStore.save(saved)
+                    settings = saved
+                    refresh()
+                    message = "设置已保存"
+                },
+                sourceGateway = contentService,
+                pageGateway = contentService,
+                searchGateway = searchCoordinator,
+            )
+        }
+    }
+}
+
+private fun AppSettings.toAccelerator(): AcceleratorSettings = AcceleratorSettings(
+    githubEnabled = githubAcceleratorEnabled,
+    githubPrefix = githubAcceleratorPrefix,
+    npmEnabled = npmMirrorEnabled,
+    npmRegistry = npmRegistry,
+)
+
+/** 新库的表结构和 SQLite 版本号在同一个事务内提交。 */
+private fun initializeSchema(driver: JdbcSqliteDriver, database: PluginDatabase) {
+    val schema = PluginDatabase.Schema
+    database.transaction {
+        driver.getConnection().createStatement().use { statement ->
+            val version = statement.executeQuery("PRAGMA user_version").use { result ->
+                check(result.next())
+                result.getLong(1)
+            }
+            if (version == schema.version) return@transaction
+            check(version == 0L) {
+                "数据库版本 $version 与当前版本 ${schema.version} 不兼容。请清除开发数据库后重启。"
+            }
+            schema.create(driver).value
+            statement.execute("PRAGMA user_version = ${schema.version}")
+        }
+    }
+}
+
+/** 窗口打开前运行内置插件的最小内容链路，将结果作为桌面状态文字。 */
+private fun runBlockingSmoke(): String = kotlinx.coroutines.runBlocking {
+    runCatchingCancellable { PluginRuntimeSmoke().run() }
+        .fold(
+            onSuccess = { "插件链路 OK：${it.detailTitle} → ${it.playUrl}" },
+            onFailure = { "插件链路失败：${it.message}" },
+        )
+}
+
+private fun choosePluginZip(): File? {
+    val dialog = FileDialog(null as Frame?, "选择插件 zip", FileDialog.LOAD)
+    dialog.setFilenameFilter { _, name -> name.endsWith(".zip", ignoreCase = true) }
+    dialog.isVisible = true
+    val name = dialog.file ?: return null
+    return File(dialog.directory, name)
+}
+
+private fun defaultDataDir(): String {
+    val isWindows = System.getProperty("os.name").orEmpty().startsWith("Windows")
+    val appData = System.getenv("APPDATA")
+    return if (isWindows && !appData.isNullOrBlank()) {
+        File(appData, "Plugscape").absolutePath
+    } else {
+        File(System.getProperty("user.home"), ".plugscape").absolutePath
+    }
+}

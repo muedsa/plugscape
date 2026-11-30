@@ -1,0 +1,14 @@
+selectAll:
+SELECT * FROM plugin_version;
+
+upsert:
+INSERT OR REPLACE INTO plugin_version(
+  plugin_id, install_id, version, install_path, bundle_sha256,
+  source_url, source_ref, channel, status, installed_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+markPrevious:
+UPDATE plugin_version SET status = 'PREVIOUS' WHERE plugin_id = ? AND status = 'ACTIVE';
+
+deleteVersion:
+DELETE FROM plugin_version WHERE plugin_id = ? AND install_id = ?;

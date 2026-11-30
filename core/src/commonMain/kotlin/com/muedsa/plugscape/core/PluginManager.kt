@@ -1,0 +1,51 @@
+package com.muedsa.plugscape.core
+
+import com.muedsa.plugscape.plugin.api.PluginManifest
+
+/** 宿主展示的源状态，用于区分可用、需登录、限流和禁用等情况。 */
+enum class SourceHealth {
+    OK,
+    NEEDS_AUTH,
+    RATE_LIMITED,
+    UNAVAILABLE,
+    CRASHED,
+    DISABLED,
+}
+
+/**
+ * 宿主看到的已安装版本及其运行状态，清单保留插件发布时的声明。
+ *
+ * @property globalSearch 用户侧是否允许参与聚合搜索，实际搜索还要检查清单的能力声明。
+ * @property sourceUrl 安装或更新来源。本地安装可以没有来源地址。
+ * @property sourceRef 来源版本标识，例如 Git ref 或安装时解析出的 NPM 版本。
+ */
+data class InstalledPlugin(
+    val manifest: PluginManifest,
+    val enabled: Boolean = true,
+    val globalSearch: Boolean = true,
+    val health: SourceHealth = SourceHealth.OK,
+    val version: String = manifest.version,
+    val installPath: String = "",
+    val sourceUrl: String? = null,
+    val sourceRef: String? = null,
+)
+
+/** 插件安装状态、源启停和入口源码的宿主接口。 */
+interface PluginManager {
+    fun installed(): List<InstalledPlugin>
+
+    /** 读取该 ID 当前激活的安装实例。 */
+    fun installed(pluginId: String): InstalledPlugin? = installed().firstOrNull { it.manifest.id == pluginId }
+
+    /** 根据插件 ID 读取当前使用的入口脚本，供运行时创建会话。 */
+    fun entrySource(pluginId: String): String = error("entrySource is not supported")
+
+    /** 与调用方已读取的清单来自同一安装实例，避免版本切换时混用入口和设置。 */
+    fun entrySource(plugin: InstalledPlugin): String = entrySource(plugin.manifest.id)
+
+    suspend fun setEnabled(pluginId: String, enabled: Boolean)
+
+    suspend fun setGlobalSearch(pluginId: String, enabled: Boolean)
+
+    suspend fun reload(pluginId: String)
+}

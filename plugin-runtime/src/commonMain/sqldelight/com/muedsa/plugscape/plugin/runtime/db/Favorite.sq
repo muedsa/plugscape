@@ -1,0 +1,15 @@
+selectAll:
+SELECT * FROM favorite ORDER BY added_at DESC, source_id, media_id;
+
+selectForSource:
+SELECT * FROM favorite WHERE source_id = :source_id ORDER BY added_at DESC, media_id;
+
+selectOne:
+SELECT * FROM favorite WHERE source_id = :source_id AND media_id = :media_id;
+
+insert:
+INSERT INTO favorite (source_id, media_id, source_name, title, cover_url, subtitle, added_at, cover_aspect, cover_headers)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+delete:
+DELETE FROM favorite WHERE source_id = :source_id AND media_id = :media_id;

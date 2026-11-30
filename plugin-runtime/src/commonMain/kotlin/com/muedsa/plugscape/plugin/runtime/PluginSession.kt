@@ -1,0 +1,333 @@
+@file:OptIn(com.muedsa.js.runtime.module.ExperimentalModuleApi::class)
+
+package com.muedsa.plugscape.plugin.runtime
+
+import com.muedsa.js.builtins.BuiltinHelpers
+import com.muedsa.js.host.HostModule
+import com.muedsa.js.runtime.CoroutineScheduler
+import com.muedsa.js.runtime.DefaultHostEnvironment
+import com.muedsa.js.runtime.Engine
+import com.muedsa.js.runtime.EngineLimits
+import com.muedsa.js.runtime.Interpreter
+import com.muedsa.js.runtime.Scheduler
+import com.muedsa.js.runtime.exception.ExecutionLimitException
+import com.muedsa.js.runtime.exception.JSException
+import com.muedsa.js.runtime.module.ModuleSource
+import com.muedsa.js.runtime.value.JSNumber
+import com.muedsa.js.runtime.value.JSObject
+import com.muedsa.js.runtime.value.JSPromise
+import com.muedsa.js.runtime.value.JSString
+import com.muedsa.js.runtime.value.JSUndefined
+import com.muedsa.js.runtime.value.JSValue
+import com.muedsa.js.runtime.value.PropertyKey
+import com.muedsa.plugscape.core.runCatchingCancellable
+import com.muedsa.plugscape.plugin.api.PageSpec
+import com.muedsa.plugscape.plugin.api.PluginError
+import com.muedsa.plugscape.plugin.api.PluginPermission
+import com.muedsa.plugscape.plugin.runtime.storage.PluginCookiesStorage
+import com.muedsa.plugscape.plugin.runtime.storage.PluginDataStores
+import io.ktor.client.HttpClient
+import io.ktor.client.plugins.cookies.CookiesStorage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * 一次插件会话持有独立的 JS 引擎、宿主桥、HTTP 客户端和协程作用域。
+ * [initialize] 只加载模块和检查导出，也可用于安装校验。首次业务调用等待插件的可选 init 完成。
+ */
+class PluginSession(
+    private val pluginId: String,
+    private val entrySource: String,
+    private val entryName: String = "main.js",
+    private val callTimeout: Duration = 10.seconds,
+    private val httpClientFactory: () -> HttpClient = ::createPlatformHttpClient,
+    private val data: PluginDataStores = PluginDataStores(),
+    private val cookies: CookiesStorage = PluginCookiesStorage(pluginId, data.cookies),
+    private val settingDefaults: Map<String, String> = emptyMap(),
+    private val permissions: Set<PluginPermission> = emptySet(),
+    private val maxExecutionSteps: Long = 5_000_000,
+) {
+
+    private var engine: Engine? = null
+    private var source: JSObject? = null
+    private var invoke: JSValue? = null
+    private var sessionScope: CoroutineScope? = null
+    private var httpClient: PluginHttpClient? = null
+    private var started = false
+    private val executionLock = Mutex()
+
+    internal var hasInitializer: Boolean = false
+        private set
+
+    suspend fun initialize() {
+        check(engine == null) { "PluginSession is already initialized" }
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scheduler = CoroutineScheduler(scope)
+        val timedScheduler = object : Scheduler {
+            override fun schedule(delayMillis: Long, block: suspend () -> Unit) = scheduler.schedule(delayMillis) {
+                // 定时任务可能在两次宿主调用之间运行，等到开始执行时再计时。
+                try {
+                    withTimeoutOrNull(callTimeout) { block() }
+                } catch (_: ExecutionLimitException) {
+                    // 活跃的引擎入口会读取共享的超限状态，避免调度线程重复抛出。
+                }
+            }
+        }
+        val createdEngine = Engine(
+            host = DefaultHostEnvironment(scheduler = timedScheduler),
+            limits = EngineLimits(maxSteps = maxExecutionSteps),
+        )
+        val http = PluginHttpClient(httpClientFactory(), cookies = cookies)
+
+        try {
+            createdEngine.install(HostModule(createdEngine.eventLoop, createdEngine.host.console))
+            createdEngine.registry.defineGlobal(
+                name = HOST_CALLBACK,
+                value = BuiltinHelpers.method(createdEngine.intrinsics, HOST_CALLBACK, 0) { interpreter, _, _ ->
+                    currentCoroutineContext()[HostInvocation]?.run(interpreter)
+                    JSUndefined
+                },
+                writable = false,
+                configurable = false,
+            )
+            createdEngine.install(
+                PluginSdkModule(
+                    engine = createdEngine,
+                    http = http,
+                    scope = scope,
+                    pluginId = pluginId,
+                    data = data,
+                    settingDefaults = settingDefaults,
+                    permissions = permissions,
+                    logger = { level, message -> println("[plugin/$pluginId][$level] $message") },
+                ),
+            )
+
+            val (defaultExport, invokeFunction, hasInit) = executeBounded("插件入口") {
+                val namespace = createdEngine.runModule(
+                    entry = ModuleSource(
+                        id = PLUGIN_ENTRY_ID,
+                        source = entrySource,
+                        sourceName = entryName,
+                        url = PLUGIN_ENTRY_ID,
+                    ),
+                    provider = PluginModuleProvider(entrySource, entryName),
+                )
+                createdEngine.runHostCallback {
+                    val exported = getProperty(namespace, PropertyKey.Str("default"))
+                    require(exported is JSObject) { "plugin entry must export a default object" }
+                    val initializer = getProperty(exported, PropertyKey.Str("init"))
+                    require(initializer === JSUndefined || isCallable(initializer)) { "plugin 'init' must be a function" }
+                    val dispatcher = getProperty(createdEngine.globalObject, PropertyKey.Str("__plugscape_invoke"))
+                    Triple(exported, dispatcher, initializer !== JSUndefined)
+                }
+            }
+
+            engine = createdEngine
+            source = defaultExport
+            invoke = invokeFunction
+            sessionScope = scope
+            httpClient = http
+            hasInitializer = hasInit
+        } catch (error: Throwable) {
+            scope.cancel()
+            http.close()
+            withContext(NonCancellable) { createdEngine.close() }
+            throw error
+        }
+    }
+
+    /** 入口加载后检查清单声明的能力。检查时只读导出方法，业务初始化仍由首次调用触发。 */
+    internal suspend fun hasMethod(name: String): Boolean = executeBounded("检查导出 $name") {
+        checkNotNull(engine).runHostCallback {
+            isCallable(getProperty(checkNotNull(source), PropertyKey.Str(name)))
+        }
+    }
+
+    /** 会话只有在 init 成功后才能被保留给后续业务调用。 */
+    internal suspend fun start() {
+        if (hasInitializer && !started) {
+            invokeMethod("init", "[]")
+            started = true
+        }
+    }
+
+    /**
+     * 通过 SDK 调用导出对象上的方法。参数是 JSON 数组，结果由 SDK 序列化为 JSON 字符串。
+     * 统一等待同步返回值或 Promise。调用达到自身时限时抛出 [PluginError.Timeout]，上游取消继续传播。
+     */
+    suspend fun call(method: String, argsJson: String = "[]"): String {
+        require(method != "init") { "'init' is managed by the session" }
+        start()
+        return invokeMethod(method, argsJson)
+    }
+
+    private suspend fun invokeMethod(method: String, argsJson: String): String {
+        val currentSource = source ?: error("PluginSession is not initialized")
+        val currentInvoke = invoke ?: error("PluginSession is not initialized")
+        val args = listOf(currentSource, JSString(method), JSString(argsJson))
+        return (callJs(method) { callFunction(currentInvoke, JSUndefined, args) } as? JSString)?.value
+            ?: error("plugin method '$method' did not return a JSON string")
+    }
+
+    /** 订阅期间保留引擎，取消时等待插件清理，随后交由调用方释放会话。 */
+    internal suspend fun runDanmakuStream(episodeJson: String, onBatch: suspend (String) -> Unit) {
+        start()
+        val current = checkNotNull(engine)
+        val interpreter = current.interpreter
+        // 先取得清理函数再交付首批弹幕。消费较慢时保留最近的批次，避免堵塞 JS 定时器。
+        val batches = Channel<String>(Channel.BUFFERED, BufferOverflow.DROP_OLDEST)
+        val emit = BuiltinHelpers.method(interpreter.intrinsics, "emit", 1) { _, _, args ->
+            (args.firstOrNull() as? JSString)?.value?.let { batches.trySend(it) }
+            JSUndefined
+        }
+        var cleanup: JSValue = JSUndefined
+        try {
+            cleanup = callJs("getDanmakuStream") {
+                val subscription = getProperty(current.globalObject, PropertyKey.Str("__plugscape_open_danmaku_stream"))
+                callFunction(subscription, JSUndefined, listOf(checkNotNull(source), JSString(episodeJson), emit))
+            }
+            for (batch in batches) onBatch(batch)
+        } finally {
+            batches.cancel()
+            withContext(NonCancellable) {
+                if (interpreter.isCallable(cleanup)) {
+                    runCatchingCancellable {
+                        callJs("getDanmakuStream cleanup") { callFunction(cleanup, JSUndefined, emptyList()) }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun callJs(method: String, action: suspend Interpreter.() -> JSValue): JSValue {
+        val currentEngine = checkNotNull(engine)
+        return try {
+            executeBounded(method) {
+                currentEngine.runHostCallback {
+                    val raw = action()
+                    if (raw is JSPromise) {
+                        currentEngine.eventLoop.drainMicrotasks()
+                        raw.awaitResult()
+                    } else {
+                        raw
+                    }
+                }
+            }
+        } catch (error: JSException) {
+            throw executeBounded(method) { currentEngine.runHostCallback { mapError(error) } }
+        }
+    }
+
+    private suspend fun <T : Any> executeBounded(method: String, block: suspend () -> T): T =
+        withContext(Dispatchers.Default) {
+            try {
+                withTimeoutOrNull(callTimeout) { executionLock.withLock { block() } }
+                    ?: throw PluginError.Timeout(method)
+            } catch (error: ExecutionLimitException) {
+                throw PluginError.Timeout(method, error)
+            }
+        }
+
+    /**
+     * Vibe 在模块执行期间持有步数预算并允许事件循环推进，因此异步结果也在预算内等待。
+     * 待执行的函数只随宿主协程传入，并在调用前取出，脚本和其他定时任务无法重用该函数。
+     */
+    private suspend fun <T : Any> Engine.runHostCallback(action: suspend Interpreter.() -> T): T {
+        var result: T? = null
+        withContext(HostInvocation { interpreter -> result = interpreter.action() }) {
+            runModule(HOST_CALLBACK_MODULE)
+        }
+        return checkNotNull(result) { "host callback did not complete" }
+    }
+
+    private class HostInvocation(
+        private var callback: (suspend (Interpreter) -> Unit)?,
+    ) : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<HostInvocation>
+
+        suspend fun run(interpreter: Interpreter) {
+            val action = callback ?: return
+            callback = null
+            action(interpreter)
+        }
+    }
+
+    private suspend fun mapError(error: JSException): Throwable {
+        val objectValue = error.value as? JSObject
+            ?: return PluginError.PluginBug(error.stack.joinToString("\n"), error)
+        val interpreter = engine?.interpreter
+        suspend fun stringProperty(key: String): String? =
+            (interpreter?.getProperty(objectValue, PropertyKey.Str(key)) as? JSString)?.value
+
+        suspend fun numberProperty(key: String): Long? =
+            (interpreter?.getProperty(objectValue, PropertyKey.Str(key)) as? JSNumber)?.value?.toLong()
+
+        return when (stringProperty("code")) {
+            "AUTH_REQUIRED" -> PluginError.AuthRequired(
+                runCatchingCancellable { authPage(objectValue) }.getOrNull(),
+            )
+            "RATE_LIMITED" -> PluginError.RateLimited(numberProperty("retryAfterMs"))
+            "NOT_FOUND" -> PluginError.NotFound()
+            "PARSE" -> PluginError.Parse(error)
+            "NETWORK" -> PluginError.Network(error)
+            "PERMISSION_DENIED" -> PluginError.PermissionDenied(
+                stringProperty("permission") ?: "unknown",
+            )
+
+            "TIMEOUT" -> PluginError.Timeout("plugin")
+            else -> PluginError.PluginBug(error.stack.joinToString("\n"), error)
+        }
+    }
+
+    /** 用 JS 的 JSON 序列化读取登录错误附带的页面定义。 */
+    private suspend fun authPage(error: JSObject): PageSpec? {
+        val current = engine ?: return null
+        val interpreter = current.interpreter
+        val page = interpreter.getProperty(error, PropertyKey.Str("page")) as? JSObject ?: return null
+        val json = interpreter.getProperty(current.globalObject, PropertyKey.Str("JSON")) as? JSObject ?: return null
+        val stringify = interpreter.getProperty(json, PropertyKey.Str("stringify"))
+        val encoded = interpreter.callFunction(stringify, json, listOf(page)) as? JSString ?: return null
+        return pageJson.decodeFromString<PageSpec>(encoded.value)
+    }
+
+    /** 先停止宿主异步任务并关闭 HTTP，再在取消状态下也能清理 JS 引擎。 */
+    suspend fun close() {
+        sessionScope?.cancel()
+        sessionScope = null
+        httpClient?.close()
+        httpClient = null
+        engine?.let { withContext(NonCancellable) { it.close() } }
+        engine = null
+        source = null
+        invoke = null
+        started = false
+        hasInitializer = false
+    }
+
+    private companion object {
+        val pageJson = Json { ignoreUnknownKeys = true }
+        const val HOST_CALLBACK = "__plugscape_host_callback"
+        val HOST_CALLBACK_MODULE = ModuleSource(
+            id = "plugscape:host-callback",
+            source = "await $HOST_CALLBACK();",
+            sourceName = "<plugin callback>",
+        )
+    }
+}

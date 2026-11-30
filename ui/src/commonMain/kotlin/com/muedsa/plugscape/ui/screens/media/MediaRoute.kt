@@ -1,0 +1,337 @@
+package com.muedsa.plugscape.ui.screens.media
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.unit.dp
+import com.muedsa.plugscape.core.DanmakuSettings
+import com.muedsa.plugscape.core.EpisodeProgress
+import com.muedsa.plugscape.core.FavoriteMedia
+import com.muedsa.plugscape.core.FavoriteStore
+import com.muedsa.plugscape.core.RecentMedia
+import com.muedsa.plugscape.core.WatchStore
+import com.muedsa.plugscape.core.progressFor
+import com.muedsa.plugscape.core.runCatchingCancellable
+import com.muedsa.plugscape.player.PlayerState
+import com.muedsa.plugscape.plugin.api.DanmakuComment
+import com.muedsa.plugscape.plugin.api.Episode
+import com.muedsa.plugscape.plugin.api.LiveDanmakuComment
+import com.muedsa.plugscape.plugin.api.MediaDetail
+import com.muedsa.plugscape.plugin.api.PageSpec
+import com.muedsa.plugscape.plugin.api.PlaybackDescriptor
+import com.muedsa.plugscape.plugin.api.PluginError
+import com.muedsa.plugscape.plugin.api.SourceGateway
+import com.muedsa.plugscape.ui.components.requestFocusOnPlacement
+import com.muedsa.plugscape.ui.navigation.DesktopBackPage
+import com.muedsa.plugscape.ui.platform.PlatformBackHandler
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+
+/** 媒体路由键。媒体 ID 由插件分配，需要和来源 ID 一起定位详情。 */
+internal data class MediaTarget(
+    val sourceId: String,
+    val sourceName: String,
+    val mediaId: String,
+    val resumeEpisode: EpisodeProgress? = null,
+)
+
+/**
+ * 管理媒体详情、剧集地址解析与播放器之间的状态切换。
+ * 从最近观看续播时，先查找上次的剧集和线路，再重新解析地址并应用已保存的播放位置。
+ */
+@Composable
+internal fun MediaRoute(
+    target: MediaTarget,
+    gateway: SourceGateway,
+    danmakuSettings: DanmakuSettings,
+    isTv: Boolean,
+    active: Boolean,
+    onAuthenticate: ((PageSpec?, () -> Unit) -> Unit)?,
+    watchStore: WatchStore?,
+    favoriteStore: FavoriteStore?,
+    onOpenRelated: (String) -> Unit,
+    onBack: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var detail by remember { mutableStateOf<MediaDetail?>(null) }
+    var detailError by remember { mutableStateOf<String?>(null) }
+    var detailAuth by remember { mutableStateOf<PluginError.AuthRequired?>(null) }
+    var retry by remember { mutableIntStateOf(0) }
+    var playback by remember { mutableStateOf<MediaPlayback?>(null) }
+    var lastEpisodeId by remember { mutableStateOf(target.resumeEpisode?.episodeId) }
+    var lastLineId by remember { mutableStateOf(target.resumeEpisode?.lineId) }
+    var pendingResume by remember { mutableStateOf(target.resumeEpisode?.resumePositionMs != null) }
+    var resolving by remember { mutableStateOf(false) }
+    var playError by remember { mutableStateOf<String?>(null) }
+    var playAuth by remember { mutableStateOf<PlaybackAuthRequest?>(null) }
+    var favoriteError by remember { mutableStateOf<String?>(null) }
+    val progressUpdates = remember(watchStore, target.sourceId, target.mediaId) {
+        watchStore?.progress(target.sourceId, target.mediaId)?.catch { emit(emptyMap()) }
+            ?: flowOf(emptyMap())
+    }
+    val progress by progressUpdates.collectAsState(emptyMap())
+    val favoriteUpdates = remember(favoriteStore, target.sourceId, target.mediaId) {
+        favoriteStore?.contains(target.sourceId, target.mediaId)
+            ?.map { Result.success(it) }
+            ?.catch { error ->
+                if (error is CancellationException) throw error
+                emit(Result.failure(error))
+            } ?: flowOf(null)
+    }
+    val favorite by favoriteUpdates.collectAsState(null)
+
+    LaunchedEffect(target, retry) {
+        detailError = null
+        detailAuth = null
+        try {
+            detail = gateway.getDetail(target.sourceId, target.mediaId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (auth: PluginError.AuthRequired) {
+            detailError = "该来源需要登录"
+            detailAuth = auth
+        } catch (error: Exception) {
+            detailError = error.message ?: "详情加载失败"
+        }
+    }
+
+    PlatformBackHandler(enabled = active && playback == null, onBack = onBack)
+
+    val loaded = detail
+    val playing = playback
+    val cover = loaded?.cover ?: loaded?.backdrop
+
+    fun play(episode: Episode, lineId: String?, resume: EpisodeProgress? = null) {
+        val media = loaded ?: return
+        if (resolving) return
+        resolving = true
+        playError = null
+        playAuth = null
+        scope.launch {
+            try {
+                val descriptor = gateway.resolvePlay(target.sourceId, episode, lineId)
+                val saved = if (!media.disableProgress && !descriptor.live) {
+                    progressUpdates.first().progressFor(episode, lineId) ?: resume
+                } else {
+                    null
+                }
+                // 续播传递绝对位置，由播放器按实际时间线定位。插件的参考时长可能与当前流不同。
+                val startPosition = saved?.resumePositionMs ?: descriptor.startPositionMs
+                val danmaku = episode.danmaku ?: media.danmaku
+                val danmakuEpisode = if (danmaku == episode.danmaku) episode else episode.copy(danmaku = danmaku)
+                // 在创建播放器前等静态批次返回。弹幕读取失败时仍然可以播放视频。
+                val comments = if (danmakuSettings.visible && danmaku?.requestsStatic == true) {
+                    runCatchingCancellable { gateway.getDanmaku(target.sourceId, danmakuEpisode) }.getOrDefault(emptyList())
+                } else emptyList()
+                val stream = if (danmakuSettings.visible && danmaku?.requestsStream == true) {
+                    gateway.getDanmakuStream(target.sourceId, danmakuEpisode)
+                } else null
+                ensureActive()
+                lastEpisodeId = episode.id
+                lastLineId = lineId
+                playback = MediaPlayback(episode, lineId, descriptor.copy(startPositionMs = startPosition), comments, stream)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (auth: PluginError.AuthRequired) {
+                playError = "播放该剧集需要登录"
+                playAuth = PlaybackAuthRequest(episode, lineId, auth.page)
+            } catch (error: Exception) {
+                playError = error.message?.let { "播放地址解析失败：$it" } ?: "播放地址解析失败"
+            } finally {
+                resolving = false
+            }
+        }
+    }
+
+    LaunchedEffect(loaded, active) {
+        val media = loaded ?: return@LaunchedEffect
+        val resume = target.resumeEpisode ?: return@LaunchedEffect
+        if (!active || !pendingResume) return@LaunchedEffect
+        pendingResume = false
+        if (media.disableProgress) return@LaunchedEffect
+        val match = media.findEpisode(resume)
+        if (match == null) {
+            playError = "上次观看的剧集暂不可用，请重新选择"
+        } else {
+            play(match.first, match.second, resume)
+        }
+    }
+
+    when {
+        playing != null && loaded != null -> {
+            PlayerScreen(
+                title = "${loaded.title} · ${playing.episode.title}",
+                descriptor = playing.descriptor,
+                onBack = { playback = null },
+                danmaku = playing.danmaku,
+                danmakuStream = playing.danmakuStream,
+                danmakuSettings = danmakuSettings,
+                isTv = isTv,
+                active = active,
+                onProgress = watchStore?.takeUnless { loaded.disableProgress || playing.descriptor.live }?.let { store ->
+                    val recent = RecentMedia(
+                        sourceId = target.sourceId,
+                        sourceName = target.sourceName,
+                        mediaId = target.mediaId,
+                        title = loaded.title,
+                        coverUrl = cover?.url,
+                        subtitle = loaded.tags.take(2).joinToString(" · ").ifBlank { null },
+                        coverAspect = cover?.aspect,
+                        backdropUrl = loaded.backdrop?.url,
+                        coverHeaders = cover?.headers.orEmpty(),
+                        backdropHeaders = loaded.backdrop?.headers.orEmpty(),
+                    )
+                    val save: suspend (PlayerState) -> Unit = { snapshot ->
+                        store.saveProgress(
+                            recent,
+                            EpisodeProgress(
+                                episodeId = playing.episode.id,
+                                positionMs = snapshot.positionMs,
+                                durationMs = snapshot.durationMs,
+                                lineId = playing.lineId,
+                                episodeTitle = playing.episode.title,
+                                completed = snapshot.ended,
+                                canonicalEpisodeId = playing.episode.canonicalEpisodeId,
+                            ),
+                        )
+                    }
+                    save
+                },
+            )
+        }
+
+        else -> DesktopBackPage(onBack = onBack) {
+            if (loaded != null) {
+                MediaDetailScreen(
+                    detail = loaded,
+                    sourceName = target.sourceName,
+                    progress = if (loaded.disableProgress) emptyMap() else progress,
+                    isFavorite = favorite?.getOrNull() == true,
+                    favoriteMessage = favoriteError ?: "读取收藏状态失败".takeIf { favorite?.isFailure == true },
+                    onToggleFavorite = if (favoriteStore != null && favorite?.isSuccess == true) {
+                        {
+                            favoriteError = null
+                            scope.launch {
+                                runCatchingCancellable {
+                                    favoriteStore.toggle(
+                                        FavoriteMedia(
+                                            sourceId = target.sourceId,
+                                            sourceName = target.sourceName,
+                                            mediaId = target.mediaId,
+                                            title = loaded.title,
+                                            coverUrl = cover?.url,
+                                            subtitle = loaded.status,
+                                            coverAspect = cover?.aspect,
+                                            coverHeaders = cover?.headers.orEmpty(),
+                                        ),
+                                    )
+                                }.onFailure {
+                                    favoriteError = "更新收藏失败，请重试"
+                                }
+                            }
+                        }
+                    } else null,
+                    isTv = isTv,
+                    initialEpisodeId = lastEpisodeId,
+                    initialLineId = lastLineId,
+                    playbackMessage = if (resolving) "正在解析播放地址…" else playError,
+                    hasPlaybackError = playError != null,
+                    onPlay = { episode, lineId -> play(episode, lineId) },
+                    onOpenMedia = onOpenRelated,
+                    onPlaybackLogin = playAuth?.let { request ->
+                        onAuthenticate?.let { login -> { login(request.page) { play(request.episode, request.lineId) } } }
+                    },
+                )
+            } else {
+                DetailLoadingScreen(
+                    isTv = isTv,
+                    error = detailError,
+                    onRetry = { retry++ },
+                    onLogin = detailAuth?.let { auth -> onAuthenticate?.let { login -> { login(auth.page) { retry++ } } } },
+                )
+            }
+        }
+    }
+}
+
+private data class MediaPlayback(
+    val episode: Episode,
+    val lineId: String?,
+    val descriptor: PlaybackDescriptor,
+    val danmaku: List<DanmakuComment>,
+    val danmakuStream: Flow<List<LiveDanmakuComment>>?,
+)
+
+/** 优先恢复原播放入口。跨线路续播只匹配插件明确声明的同一集。 */
+internal fun MediaDetail.findEpisode(progress: EpisodeProgress): Pair<Episode, String?>? {
+    val lineId = progress.lineId
+    val canonicalId = progress.canonicalEpisodeId?.takeIf(String::isNotBlank)
+    val originalEpisodes = if (lineId == null) episodes else playSources.firstOrNull { it.id == lineId }?.episodes.orEmpty()
+    originalEpisodes.firstOrNull {
+        it.id == progress.episodeId && (canonicalId == null || it.canonicalEpisodeId == canonicalId)
+    }?.let { return it to lineId }
+
+    if (canonicalId == null) return null
+    originalEpisodes.firstOrNull { it.canonicalEpisodeId == canonicalId }?.let { return it to lineId }
+    return playSources.firstNotNullOfOrNull { line ->
+        line.episodes.firstOrNull { it.canonicalEpisodeId == canonicalId }?.let { it to line.id }
+    } ?: episodes.firstOrNull { it.canonicalEpisodeId == canonicalId }?.let { it to null }
+}
+
+private data class PlaybackAuthRequest(val episode: Episode, val lineId: String?, val page: PageSpec?)
+
+@Composable
+private fun DetailLoadingScreen(
+    isTv: Boolean,
+    error: String?,
+    onRetry: () -> Unit,
+    onLogin: (() -> Unit)?,
+) {
+    val actionRequester = remember { FocusRequester() }
+    var focusAction by remember(isTv, error) { mutableStateOf(isTv && error != null) }
+    Surface(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+        ) {
+            if (error == null) {
+                CircularProgressIndicator()
+                Text("正在加载详情…")
+            } else {
+                Text(error)
+                Button(
+                    onClick = onLogin ?: onRetry,
+                    modifier = if (focusAction) {
+                        Modifier.requestFocusOnPlacement(actionRequester) { focusAction = false }
+                    } else {
+                        Modifier
+                    },
+                ) { Text(if (onLogin != null) "登录此来源" else "重试") }
+            }
+        }
+    }
+}

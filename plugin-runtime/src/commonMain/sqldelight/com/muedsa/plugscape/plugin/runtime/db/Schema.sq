@@ -1,0 +1,68 @@
+-- 初版开发期间，结构变更都并入这份 v1 定义，已有开发库可清除后重建。
+
+-- 插件文件按实际安装实例存放，此表记录路径、版本状态和更新来源。
+CREATE TABLE plugin_version (
+  plugin_id TEXT NOT NULL,
+  install_id TEXT NOT NULL,
+  version TEXT NOT NULL,
+  install_path TEXT NOT NULL,
+  bundle_sha256 TEXT NOT NULL,
+  source_url TEXT,
+  source_ref TEXT,
+  channel TEXT NOT NULL DEFAULT 'stable',
+  status TEXT NOT NULL,
+  installed_at INTEGER NOT NULL,
+  PRIMARY KEY (plugin_id, install_id)
+);
+
+-- 每个插件保留一条来源更新候选，供 Git 引用或 npm tarball 的安装流程使用。
+CREATE TABLE plugin_update_state (
+  plugin_id TEXT NOT NULL PRIMARY KEY,
+  latest_version TEXT,
+  latest_url TEXT,
+  latest_integrity TEXT,
+  source_kind TEXT,
+  source_url TEXT,
+  source_ref TEXT,
+  last_checked_at INTEGER
+);
+
+-- 收藏页直接读取添加时保存的标题和封面。
+CREATE TABLE favorite (
+  source_id TEXT NOT NULL,
+  media_id TEXT NOT NULL,
+  source_name TEXT NOT NULL,
+  title TEXT NOT NULL,
+  cover_url TEXT,
+  subtitle TEXT,
+  added_at INTEGER NOT NULL,
+  cover_aspect REAL,
+  cover_headers BLOB,
+  PRIMARY KEY (source_id, media_id)
+);
+
+-- 每个来源和作品按进度键存储，剧集 ID 和线路 ID 记录最后一次播放的入口。
+CREATE TABLE watch_progress (
+  source_id TEXT NOT NULL,
+  media_id TEXT NOT NULL,
+  progress_key TEXT NOT NULL,
+  episode_id TEXT NOT NULL,
+  line_id TEXT,
+  canonical_episode_id TEXT,
+  source_name TEXT NOT NULL,
+  media_title TEXT NOT NULL,
+  cover_url TEXT,
+  subtitle TEXT,
+  episode_title TEXT,
+  position_ms INTEGER NOT NULL,
+  duration_ms INTEGER NOT NULL,
+  completed INTEGER NOT NULL DEFAULT 0,
+  last_played_at INTEGER NOT NULL,
+  cover_aspect REAL,
+  backdrop_url TEXT,
+  cover_headers BLOB,
+  backdrop_headers BLOB,
+  PRIMARY KEY (source_id, media_id, progress_key)
+);
+
+CREATE INDEX watch_progress_recent ON watch_progress(last_played_at DESC);

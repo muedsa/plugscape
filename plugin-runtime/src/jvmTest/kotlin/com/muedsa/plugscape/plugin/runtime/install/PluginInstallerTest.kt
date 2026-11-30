@@ -1,0 +1,329 @@
+package com.muedsa.plugscape.plugin.runtime.install
+
+import java.io.File
+import java.nio.file.Files
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
+import okio.Path.Companion.toPath
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+
+class PluginInstallerTest {
+
+    @Test
+    fun rejectsVersionsThatAreNotPortableDirectoryNames() = runBlocking {
+        val root = Files.createTempDirectory("plugscape-version-path").toFile()
+        try {
+            val zip = createZip(
+                root,
+                mapOf(
+                    "plugin.json" to manifest("nightly/preview").toByteArray(),
+                    "main.js" to "export default {};".toByteArray(),
+                ),
+            )
+            val data = root.resolve("data")
+            val store = FilePluginVersionStore(data.resolve("plugin-versions.json").absolutePath.toPath())
+            val installer = PluginInstaller(data.absolutePath, store, verify = { error("版本非法时不得执行入口") })
+            val outcome = assertIs<InstallOutcome.Failure>(installer.installZip(zip.absolutePath))
+            assertEquals(InstallErrorCode.INVALID_PACKAGE, outcome.code)
+            assertTrue(store.all().isEmpty())
+            assertFalse(data.resolve("plugins").exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun retriesAnInstallWhoseDirectoryWasMovedBeforeTheRecordWasCommitted() = runBlocking {
+        val root = Files.createTempDirectory("plugscape-orphan-path").toFile()
+        try {
+            val zip = createZip(
+                root,
+                mapOf(
+                    "plugin.json" to manifest("1.0.0").toByteArray(),
+                    "main.js" to "export default {};".toByteArray(),
+                ),
+            )
+            val data = root.resolve("data")
+            val store = FilePluginVersionStore(data.resolve("plugin-versions.json").absolutePath.toPath())
+            val installer = PluginInstaller(data.absolutePath, store)
+            val initial = assertIs<InstallOutcome.Success>(installer.installZip(zip.absolutePath)).record
+            // 模拟目录已落盘而记录尚未提交时留下的状态。
+            store.remove(initial.pluginId, initial.installId)
+            val recovered = assertIs<InstallOutcome.Success>(installer.installZip(zip.absolutePath)).record
+            assertEquals(initial.installId, recovered.installId)
+            assertEquals(VersionStatus.ACTIVE, recovered.status)
+            assertEquals(listOf(recovered), store.all())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun installsZipAtomically() = runBlocking {
+        val root = Files.createTempDirectory("plugscape-installer").toFile()
+        try {
+            val zip = createZip(
+                root,
+                mapOf(
+                    "plugin.json" to manifest("1.0.0").toByteArray(),
+                    "main.js" to "export default { search: async () => ({ items: [] }) };".toByteArray(),
+                ),
+            )
+            val store = FilePluginVersionStore(root.resolve("data/plugin-versions.json").absolutePath.toPath())
+            val installer = PluginInstaller(
+                dataDir = root.resolve("data").absolutePath,
+                store = store,
+                verify = { true },
+            )
+
+            val outcome = installer.installZip(zip.absolutePath)
+            val success = assertIs<InstallOutcome.Success>(
+                outcome,
+                (outcome as? InstallOutcome.Failure)?.message,
+            )
+            assertEquals("1.0.0", success.record.version)
+            assertEquals(VersionStatus.ACTIVE, success.record.status)
+            assertTrue(File(success.record.installPath, "main.js").isFile)
+            assertEquals(1, store.all().size)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun rejectsPluginFromUnsupportedApiMajor() = runBlocking {
+        val root = Files.createTempDirectory("plugscape-installer").toFile()
+        try {
+            val zip = createZip(
+                root,
+                mapOf(
+                    "plugin.json" to manifest("1.0.0", apiVersion = "2.0").toByteArray(),
+                    "main.js" to "export default {};".toByteArray(),
+                ),
+            )
+            val store = FilePluginVersionStore(root.resolve("data/plugin-versions.json").absolutePath.toPath())
+            val installer = PluginInstaller(
+                dataDir = root.resolve("data").absolutePath,
+                store = store,
+                verify = { error("API 版本不匹配时不得加载入口") },
+            )
+
+            val failure = assertIs<InstallOutcome.Failure>(installer.installZip(zip.absolutePath))
+            assertEquals(InstallErrorCode.UNSUPPORTED_API, failure.code)
+            assertTrue(store.all().isEmpty())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun rejectsHashMismatchWithoutLeavingActiveVersion() = runBlocking {
+        val root = Files.createTempDirectory("plugscape-installer").toFile()
+        try {
+            val zip = createZip(
+                root,
+                mapOf(
+                    "plugin.json" to manifest("1.0.0").toByteArray(),
+                    "main.js" to "export default {};".toByteArray(),
+                ),
+            )
+            val store = FilePluginVersionStore(root.resolve("data/plugin-versions.json").absolutePath.toPath())
+            val installer = PluginInstaller(
+                dataDir = root.resolve("data").absolutePath,
+                store = store,
+                verify = { true },
+            )
+
+            val outcome = installer.installZip(zip.absolutePath, expectedSha256 = "deadbeef")
+            val failure = assertIs<InstallOutcome.Failure>(outcome)
+            assertEquals(InstallErrorCode.HASH_MISMATCH, failure.code)
+            assertTrue(store.all().isEmpty())
+            assertFalse(File(root, "data/plugins").exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun rejectsZipSlip() = runBlocking {
+        val root = Files.createTempDirectory("plugscape-installer").toFile()
+        try {
+            val zip = createZip(
+                root,
+                mapOf(
+                    "plugin.json" to manifest("1.0.0").toByteArray(),
+                    "main.js" to "export default {};".toByteArray(),
+                    "../evil.txt" to "pwned".toByteArray(),
+                ),
+            )
+            val store = FilePluginVersionStore(root.resolve("data/plugin-versions.json").absolutePath.toPath())
+            val installer = PluginInstaller(
+                dataDir = root.resolve("data").absolutePath,
+                store = store,
+                verify = { true },
+            )
+
+            val outcome = installer.installZip(zip.absolutePath)
+            val failure = assertIs<InstallOutcome.Failure>(outcome)
+            assertEquals(InstallErrorCode.INVALID_PACKAGE, failure.code)
+            assertFalse(File(root, "evil.txt").exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun rollsBackWhenHealthCheckFails() = runBlocking {
+        val root = Files.createTempDirectory("plugscape-installer").toFile()
+        try {
+            val zip = createZip(
+                root,
+                mapOf(
+                    "plugin.json" to manifest("1.0.0").toByteArray(),
+                    "main.js" to "export default {};".toByteArray(),
+                ),
+            )
+            val store = FilePluginVersionStore(root.resolve("data/plugin-versions.json").absolutePath.toPath())
+            val installer = PluginInstaller(
+                dataDir = root.resolve("data").absolutePath,
+                store = store,
+                verify = { false },
+            )
+
+            val outcome = installer.installZip(zip.absolutePath)
+            val failure = assertIs<InstallOutcome.Failure>(outcome)
+            assertEquals(InstallErrorCode.VERIFY_FAILED, failure.code)
+            assertTrue(store.all().isEmpty())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun propagatesHealthCheckCancellationAndRestoresPreviousVersion() = runBlocking {
+        val root = Files.createTempDirectory("plugscape-installer").toFile()
+        try {
+            val dataDir = root.resolve("data")
+            val store = FilePluginVersionStore(dataDir.resolve("plugin-versions.json").absolutePath.toPath())
+            val cancellation = CancellationException("health check cancelled")
+            val installer = PluginInstaller(dataDir.absolutePath, store, verify = { record ->
+                if (record.version == "1.1.0") throw cancellation
+                true
+            })
+            val first = createZip(
+                root,
+                mapOf(
+                    "plugin.json" to manifest("1.0.0").toByteArray(),
+                    "main.js" to "export default {};".toByteArray(),
+                ),
+                name = "v1.zip",
+            )
+            val previous = assertIs<InstallOutcome.Success>(installer.installZip(first.absolutePath)).record
+            val second = createZip(
+                root,
+                mapOf(
+                    "plugin.json" to manifest("1.1.0").toByteArray(),
+                    "main.js" to "export default {};".toByteArray(),
+                ),
+                name = "v2.zip",
+            )
+
+            val failure = assertFailsWith<CancellationException> {
+                installer.installZip(second.absolutePath)
+            }
+
+            assertSame(cancellation, failure)
+            assertEquals(listOf(previous), store.all())
+            assertEquals(listOf(previous.installId), File(previous.installPath).parentFile.list()?.toList())
+            assertTrue(File(previous.installPath, "main.js").isFile)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun keepsPreviousVersionAndMarksIt() = runBlocking {
+        val root = Files.createTempDirectory("plugscape-installer").toFile()
+        try {
+            val dataDir = root.resolve("data").absolutePath
+            val store = FilePluginVersionStore(root.resolve("data/plugin-versions.json").absolutePath.toPath())
+            val installer = PluginInstaller(dataDir, store, verify = { true })
+
+            val first = createZip(
+                root,
+                mapOf(
+                    "plugin.json" to manifest("1.0.0").toByteArray(),
+                    "main.js" to "export default {};".toByteArray(),
+                ),
+                name = "v1.zip",
+            )
+            assertIs<InstallOutcome.Success>(installer.installZip(first.absolutePath))
+
+            val second = createZip(
+                root,
+                mapOf(
+                    "plugin.json" to manifest("1.1.0").toByteArray(),
+                    "main.js" to "export default {};".toByteArray(),
+                ),
+                name = "v2.zip",
+            )
+            assertIs<InstallOutcome.Success>(installer.installZip(second.absolutePath))
+
+            val records = store.all()
+            assertEquals(2, records.size)
+            assertEquals(VersionStatus.PREVIOUS, records.first { it.version == "1.0.0" }.status)
+            assertEquals(VersionStatus.ACTIVE, records.first { it.version == "1.1.0" }.status)
+
+            val staleUpdate = assertIs<InstallOutcome.Failure>(
+                installer.installZip(
+                    first.absolutePath,
+                    expectedUpdate = PluginUpdateTarget("com.example.installer", "1.0.0"),
+                ),
+            )
+            assertEquals(InstallErrorCode.VERSION_CONFLICT, staleUpdate.code)
+            assertEquals("1.1.0", store.all().single { it.status == VersionStatus.ACTIVE }.version)
+
+            val reinstalled = assertIs<InstallOutcome.Success>(installer.installZip(first.absolutePath)).record
+            assertEquals(VersionStatus.ACTIVE, reinstalled.status)
+            assertEquals(reinstalled, store.all().single { it.status == VersionStatus.ACTIVE })
+            assertEquals("1.1.0", store.all().single { it.status == VersionStatus.PREVIOUS }.version)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    private fun createZip(
+        directory: File,
+        entries: Map<String, ByteArray>,
+        name: String = "plugin.zip",
+    ): File {
+        val zip = File(directory, name)
+        ZipOutputStream(zip.outputStream()).use { output ->
+            entries.forEach { (path, bytes) ->
+                output.putNextEntry(ZipEntry(path))
+                output.write(bytes)
+                output.closeEntry()
+            }
+        }
+        return zip
+    }
+
+    private fun manifest(version: String, apiVersion: String = "1.0"): String = """
+        {
+          "id": "com.example.installer",
+          "name": "安装器测试",
+          "version": "$version",
+          "apiVersion": "$apiVersion",
+          "entry": "main.js",
+          "permissions": ["storage"]
+        }
+    """.trimIndent()
+}

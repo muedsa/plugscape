@@ -1,0 +1,87 @@
+/** 播放流类别，由宿主按平台交给相应播放器。 */
+export type StreamKind = "hls" | "dash" | "mp4" | "flv" | "other";
+
+/** 播放时间轴上的可跳过片段，例如片头或片尾。 */
+export interface SkipSegment {
+  /** 相对于媒体起点的起始位置，单位为毫秒。 */
+  startMs: number;
+  /** 相对于媒体起点的结束位置，单位为毫秒。 */
+  endMs: number;
+  label?: string;
+}
+
+/** 与播放流分开加载的字幕资源。 */
+export interface Subtitle {
+  url: string;
+  /** 字幕语言，例如 `zh-Hans` 或 `en`。 */
+  lang: string;
+  /** 字幕选择界面显示的名称，例如「简体中文」。 */
+  label?: string;
+  /** 字幕资源需要的请求头。 */
+  headers?: Record<string, string>;
+}
+
+/** 播放页可切换的备用媒体地址，使用和主地址相同的时间轴。 */
+export interface Alternative {
+  /** 在本次播放描述中区分候选项的 ID。 */
+  id: string;
+  /** 播放地址列表中显示的名称。 */
+  label: string;
+  url: string;
+  kind: StreamKind;
+  /** 此地址使用的完整请求头，省略时使用空请求头。 */
+  headers?: Record<string, string>;
+}
+
+/**
+ * `resolvePlay` 返回给宿主播放器的播放描述。
+ * 附加的字幕、跳过区间和候选地址由各平台播放器按其支持的能力消费。
+ */
+export interface PlaybackDescriptor {
+  /** 可交给播放器请求的实际媒体 URL，例如 MP4 文件或 HLS 播放列表。 */
+  url: string;
+  /** 已知流类别时可填写它，便于宿主选择合适的播放器策略。 */
+  kind?: StreamKind;
+  /** 媒体请求所需的附加头，例如 Referer 和 User-Agent。 */
+  headers?: Record<string, string>;
+  /** 是否为直播或持续更新的流。 */
+  live?: boolean;
+  /** 可选的参考时长，单位为毫秒。播放进度和跳转使用播放器读到的实际时长。 */
+  durationMs?: number;
+  /** 期望的初始播放位置，单位为毫秒。宿主也可以根据续播记录计算起点。 */
+  startPositionMs?: number;
+  skipSegments?: SkipSegment[];
+  subtitles?: Subtitle[];
+  /** 可在播放页手动选择的备用地址，点播切换时接续当前进度。 */
+  alternatives?: Alternative[];
+}
+
+/** 一条与视频时间轴对齐的弹幕。 */
+export interface DanmakuComment {
+  /** 上游能提供稳定标识时可填写。 */
+  id?: string | number;
+  /** 从视频开头算起的出现时间，单位为毫秒。 */
+  timeMs: number;
+  /** 滚动、顶部固定或底部固定。 */
+  mode?: "scroll" | "top" | "bottom";
+  /** RGB 整数，例如白色为 `0xffffff`。 */
+  color?: number;
+  /** 基础字号，单位为 sp，使用正整数。宿主应用缩放设置，省略时采用宿主的基础字号。 */
+  size?: number;
+  text: string;
+}
+
+/** 实时弹幕在收到时对齐播放器的位置。插件只需提供弹幕内容。 */
+export type LiveDanmakuComment = Omit<DanmakuComment, "timeMs">;
+
+/** 弹幕来源声明。剧集声明优先于作品声明。 */
+export type DanmakuDescriptor =
+  | { type: "dandanplay"; episodeId?: number; match?: { title: string; episode?: number } }
+  | {
+      type: "custom";
+      /** 为 true 时，开播前调用 `getDanmaku` 加载静态弹幕。默认为 false。 */
+      static?: boolean;
+      /** 为 true 时，进入播放会话后调用 `getDanmakuStream` 接收实时弹幕。默认为 false。 */
+      stream?: boolean;
+    }
+  | { type: "none" };

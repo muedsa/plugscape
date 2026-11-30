@@ -1,0 +1,247 @@
+package com.muedsa.plugscape.plugin.runtime
+
+import com.muedsa.plugscape.core.SourceHealth
+import com.muedsa.plugscape.plugin.api.PluginCapabilities
+import com.muedsa.plugscape.plugin.api.PluginChannel
+import com.muedsa.plugscape.plugin.api.PluginError
+import com.muedsa.plugscape.plugin.api.PluginManifest
+import com.muedsa.plugscape.plugin.runtime.content.PluginContentService
+import com.muedsa.plugscape.plugin.runtime.install.InstallErrorCode
+import com.muedsa.plugscape.plugin.runtime.install.InstallException
+import java.io.File
+import java.nio.file.Files
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class PluginManagerTest {
+
+    @Test
+    fun keepsDisabledStateAfterRestartAndUpgrade() = runBlocking {
+        val root = Files.createTempDirectory("plugscape-plugin-state").toFile()
+        try {
+            val source = root.resolve("source").apply { mkdirs() }
+            val dataDir = root.resolve("data").absolutePath
+            val id = "com.example.disabled"
+            source.resolve("main.js").writeText("export default { search() { return { items: [] }; } };")
+            fun writeManifest(version: String) {
+                source.resolve("plugin.json").writeText(Json.encodeToString(
+                    PluginManifest(id = id, name = "启用状态测试", version = version, apiVersion = "1.0"),
+                ))
+            }
+
+            writeManifest("1.0.0")
+            val manager = DefaultPluginManager(dataDir)
+            assertTrue(manager.installFromDirectory(source.absolutePath).enabled)
+            manager.setEnabled(id, false)
+
+            val reopened = DefaultPluginManager(dataDir)
+            assertEquals(SourceHealth.DISABLED, reopened.installed().single().health)
+            writeManifest("1.1.0")
+            assertFalse(reopened.installFromDirectory(source.absolutePath).enabled)
+            reopened.setEnabled(id, true)
+            assertTrue(DefaultPluginManager(dataDir).installed().single().enabled)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun validatesChannelDeclarationsAndCallsOnlyDeclaredChannels(): Unit = runBlocking {
+        val root = Files.createTempDirectory("plugscape-channels").toFile()
+        val manager = DefaultPluginManager(root.resolve("data").absolutePath)
+        val service = PluginContentService(manager)
+        try {
+            val source = root.resolve("source").apply { mkdirs() }
+            val manifest = PluginManifest(
+                id = "com.test.channels",
+                name = "渠道测试",
+                version = "1.0.0",
+                apiVersion = "1.0",
+                capabilities = PluginCapabilities(search = false, globalSearch = false),
+            )
+            val channel = PluginChannel("latest", "最新发布")
+            val entryFile = source.resolve("main.js")
+            val manifestFile = source.resolve("plugin.json")
+            entryFile.writeText("export default {};")
+            for (channels in listOf(
+                listOf(channel, channel.copy(title = "重复 ID")),
+                listOf(channel.copy(id = " ")),
+                listOf(channel.copy(title = " ")),
+            )) {
+                manifestFile.writeText(Json.encodeToString(manifest.copy(channels = channels)))
+                val error = assertFailsWith<InstallException> { manager.installFromDirectory(source.absolutePath) }
+                assertEquals(InstallErrorCode.INVALID_PACKAGE, error.code)
+            }
+
+            manifestFile.writeText(Json.encodeToString(manifest.copy(channels = listOf(channel))))
+            val error = assertFailsWith<InstallException> { manager.installFromDirectory(source.absolutePath) }
+            assertEquals(InstallErrorCode.VERIFY_FAILED, error.code)
+            assertTrue(error.message.orEmpty().contains("getChannel"))
+            assertTrue(manager.installed().isEmpty())
+
+            entryFile.writeText(
+                """
+                import { defineSource } from "@plugscape/sdk";
+
+                export default defineSource({
+                  getChannel(channelId) {
+                    return { items: [{ id: "video", title: channelId }], aspect: 1.2 };
+                  },
+                });
+                """.trimIndent(),
+            )
+            val plugin = manager.installFromDirectory(source.absolutePath)
+            assertEquals(listOf(channel), plugin.manifest.channels)
+            val content = service.getChannel(plugin.manifest.id, channel.id)
+            assertEquals(channel.id, content.items.single().title)
+            assertEquals(1.2, content.aspect)
+            assertFailsWith<PluginError.NotFound> { service.getChannel(plugin.manifest.id, "missing") }
+        } finally {
+            service.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun onlyRequiresSearchWhenDeclaredByManifest() = runBlocking {
+        val root = Files.createTempDirectory("plugscape-browse-only").toFile()
+        val manager = DefaultPluginManager(root.resolve("data").absolutePath)
+        val service = PluginContentService(manager)
+        try {
+            val source = root.resolve("source").apply { mkdirs() }
+            source.resolve("main.js").writeText(
+                """
+                import { defineSource } from "@plugscape/sdk";
+
+                export default defineSource({
+                  home() { return { rows: [{ title: "仅浏览", items: [] }] }; },
+                });
+                """.trimIndent(),
+            )
+            fun writeManifest(search: Boolean, globalSearch: Boolean) {
+                source.resolve("plugin.json").writeText(
+                    """
+                    {
+                      "id": "com.test.browse", "name": "浏览测试", "version": "1.0.0", "apiVersion": "1.0",
+                      "capabilities": { "home": true, "search": $search, "globalSearch": $globalSearch }
+                    }
+                    """.trimIndent(),
+                )
+            }
+
+            for ((search, globalSearch) in listOf(true to false, false to true)) {
+                writeManifest(search, globalSearch)
+                val error = assertFailsWith<InstallException> { manager.installFromDirectory(source.absolutePath) }
+                assertEquals(InstallErrorCode.VERIFY_FAILED, error.code)
+                assertTrue(error.message.orEmpty().contains("search"))
+                assertTrue(manager.installed().isEmpty())
+            }
+
+            writeManifest(search = false, globalSearch = false)
+            val plugin = manager.installFromDirectory(source.absolutePath)
+            assertEquals("仅浏览", service.home(plugin).rows.single().title)
+        } finally {
+            service.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun entryVerificationUsesManifestPermissions() = runBlocking {
+        val root = Files.createTempDirectory("plugscape-verify-permissions").toFile()
+        try {
+            val source = root.resolve("source").apply { mkdirs() }
+            source.resolve("plugin.json").writeText(
+                """
+                {
+                  "id": "com.test.verifypermissions", "name": "安装权限测试", "version": "1.0.0",
+                  "apiVersion": "1.0", "permissions": ["storage"]
+                }
+                """.trimIndent(),
+            )
+            source.resolve("main.js").writeText(
+                """
+                import { defineSource, secrets, storage } from "@plugscape/sdk";
+
+                await storage.set("verification", true);
+                if ((await storage.get("verification")) !== true) throw new Error("普通存储未启用");
+                try {
+                  await secrets.set("verification", "demo");
+                  throw new Error("凭据存储未经授权");
+                } catch (error) {
+                  if (error.code !== "PERMISSION_DENIED" || error.permission !== "secrets") throw error;
+                }
+
+                export default defineSource({ search() { return { items: [] }; } });
+                """.trimIndent(),
+            )
+
+            val manager = DefaultPluginManager(root.resolve("data").absolutePath)
+            val plugin = manager.installFromDirectory(source.absolutePath)
+            assertEquals("com.test.verifypermissions", plugin.manifest.id)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun installsAndRunsLocalPlugin() = runBlocking {
+        val root = Files.createTempDirectory("plugscape-plugin-manager").toFile()
+        try {
+            val source = File(root, "source").apply { mkdirs() }
+            File(source, "plugin.json").writeText(
+                """
+                {
+                  "id": "com.example.local",
+                  "name": "本地示例",
+                  "version": "1.0.0",
+                  "apiVersion": "1.0",
+                  "entry": "main.js",
+                  "permissions": ["storage"]
+                }
+                """.trimIndent(),
+            )
+            File(source, "main.js").writeText(
+                """
+                import { defineSource } from "@plugscape/sdk";
+
+                export default defineSource({
+                  async search(query) {
+                    return { items: [{ id: "1", title: "local:" + query }] };
+                  },
+                });
+                """.trimIndent(),
+            )
+
+            val manager = DefaultPluginManager(root.resolve("data").absolutePath)
+            val installed = manager.installFromDirectory(source.absolutePath)
+
+            assertEquals("com.example.local", installed.manifest.id)
+            assertEquals(1, manager.installed().size)
+            assertTrue(File(installed.installPath, "main.js").isFile)
+
+            val session = PluginSession(
+                pluginId = installed.manifest.id,
+                entrySource = manager.entrySource(installed.manifest.id),
+            )
+            try {
+                session.initialize()
+                val result = session.call("search", """["hello"]""")
+                val items = Json.parseToJsonElement(result).jsonObject["items"]!!.jsonArray
+                assertEquals("local:hello", items[0].jsonObject["title"]!!.jsonPrimitive.content)
+            } finally {
+                session.close()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+}

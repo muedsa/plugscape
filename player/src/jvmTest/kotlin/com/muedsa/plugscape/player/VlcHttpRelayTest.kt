@@ -1,0 +1,190 @@
+package com.muedsa.plugscape.player
+
+import com.muedsa.plugscape.plugin.api.PlaybackDescriptor
+import com.muedsa.plugscape.plugin.api.StreamKind
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.URI
+import java.util.concurrent.ConcurrentLinkedQueue
+import javax.xml.parsers.DocumentBuilderFactory
+import org.w3c.dom.Element
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+
+class VlcHttpRelayTest {
+    @Test
+    fun forwardsHeadersAndPartialContentAndReleasesPortOnClose() {
+        val requests = ConcurrentLinkedQueue<List<String?>>()
+        TestOrigin { exchange ->
+            requests += listOf("X-Media-Token", "Origin", "Range").map(exchange.requestHeaders::getFirst)
+            exchange.responseHeaders.set("Accept-Ranges", "bytes")
+            if (exchange.requestMethod == "HEAD") {
+                exchange.responseHeaders.set("Content-Length", "6")
+                exchange.sendResponseHeaders(200, -1)
+            } else {
+                exchange.responseHeaders.set("Content-Range", "bytes 2-4/6")
+                exchange.respond("cde", status = 206)
+            }
+        }.use { origin ->
+            val descriptor = PlaybackDescriptor(
+                "${origin.url}/clip.mp4",
+                headers = mapOf("X-Media-Token" to "test", "Origin" to "https://example.com"),
+            )
+            val relay = VlcHttpRelay(descriptor)
+            relay.use {
+                val headers = request(it.url, method = "HEAD")
+                assertEquals("6", headers.header("Content-Length"))
+                val result = request(it.url, headers = mapOf("Range" to "bytes=2-4"))
+                assertEquals(206, result.status)
+                assertEquals("bytes 2-4/6", result.header("Content-Range"))
+                assertEquals("cde", result.body)
+            }
+            relay.close()
+            assertFailsWith<IOException> { request(relay.url) }
+        }
+        assertEquals(
+            listOf(listOf("test", "https://example.com", null), listOf("test", "https://example.com", "bytes=2-4")),
+            requests.toList(),
+        )
+    }
+
+    @Test
+    fun rewritesRedirectedHlsPlaylistsAndKeepsCredentialsOnTheirOrigin() {
+        val originHeaders = ConcurrentLinkedQueue<List<String?>>()
+        val cdnHeaders = ConcurrentLinkedQueue<List<String?>>()
+        TestOrigin { exchange ->
+            cdnHeaders += exchange.mediaHeaders()
+            exchange.respond("cdn fragment")
+        }.use { cdn ->
+            TestOrigin { exchange ->
+                originHeaders += exchange.mediaHeaders()
+                when (exchange.requestURI.rawPath) {
+                    "/signed" -> exchange.redirectTo("/stream/master")
+                    "/stream/master" -> exchange.respond("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000\nvariant?mode=a%2Fb\n")
+                    "/stream/variant" -> exchange.respond(
+                        "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:2,\n${cdn.url}/segment.ts\n",
+                    )
+                    "/stream/key.bin" -> exchange.respond("key")
+                    else -> exchange.sendResponseHeaders(404, -1)
+                }
+            }.use { origin ->
+                VlcHttpRelay(PlaybackDescriptor(
+                    url = "${origin.url}/signed",
+                    kind = StreamKind.HLS,
+                    headers = mapOf("X-Media-Token" to "test", "Authorization" to "Bearer sample", "Cookie" to "id=sample"),
+                )).use { relay ->
+                    val master = request(relay.url, headers = mapOf("Range" to "bytes=0-"))
+                    assertEquals(200, master.status)
+                    assertEquals("application/vnd.apple.mpegurl", master.header("Content-Type"))
+                    val variantUrl = master.body.lineSequence().first { it.startsWith("http://") }
+                    assertEquals("mode=a%2Fb", URI(variantUrl).rawQuery)
+                    val variant = request(variantUrl)
+                    assertEquals("application/vnd.apple.mpegurl", variant.header("Content-Type"))
+                    val keyUrl = variant.body.substringAfter("URI=\"").substringBefore('"')
+                    assertEquals("key", request(keyUrl).body)
+                    val segmentUrl = variant.body.lineSequence().first { it.startsWith("http://") }
+                    assertEquals("cdn fragment", request(segmentUrl).body)
+                }
+            }
+        }
+        assertEquals(List(4) { listOf("test", "Bearer sample", "id=sample", null) }, originHeaders.toList())
+        assertEquals(listOf(listOf("test", null, null, null)), cdnHeaders.toList())
+    }
+
+    @Test
+    fun resolvesDashTemplatesAgainstTheFinalManifestDirectory() {
+        val requestedSegments = ConcurrentLinkedQueue<URI>()
+        TestOrigin { exchange ->
+            when (exchange.requestURI.path) {
+                "/manifest" -> exchange.redirectTo("/adaptive/video")
+                "/adaptive/video" -> exchange.respond(
+                    """
+                    <MPD xmlns="urn:mpeg:dash:schema:mpd:2011">
+                      <Period><AdaptationSet><Representation id="a">
+                        <SegmentTemplate media="chunk-${'$'}Number${'$'}.m4s" initialization="/init.mp4"/>
+                      </Representation></AdaptationSet></Period>
+                    </MPD>
+                    """.trimIndent(),
+                )
+                "/adaptive/chunk-4.m4s", "/init.mp4" -> {
+                    requestedSegments += exchange.requestURI
+                    exchange.respond("data")
+                }
+                else -> exchange.sendResponseHeaders(404, -1)
+            }
+        }.use { origin ->
+            VlcHttpRelay(PlaybackDescriptor("${origin.url}/manifest", kind = StreamKind.DASH)).use { relay ->
+                val response = request(relay.url)
+                assertEquals("application/dash+xml", response.header("Content-Type"))
+                val document = DocumentBuilderFactory.newInstance().newDocumentBuilder()
+                    .parse(response.body.byteInputStream())
+                val base = URI(document.getElementsByTagName("BaseURL").item(0).textContent)
+                val template = document.getElementsByTagName("SegmentTemplate").item(0) as Element
+                val media = template.getAttribute("media")
+                assertEquals("chunk-\$Number\$.m4s", media)
+                assertEquals("data", request(base.resolve(media.replace("\$Number\$", "4")).toString()).body)
+                assertEquals("data", request(template.getAttribute("initialization")).body)
+            }
+        }
+        assertEquals(listOf("/adaptive/chunk-4.m4s", "/init.mp4"), requestedSegments.map { it.path })
+    }
+
+    private fun HttpExchange.mediaHeaders(): List<String?> =
+        listOf("X-Media-Token", "Authorization", "Cookie", "Range").map(requestHeaders::getFirst)
+
+    private fun HttpExchange.redirectTo(location: String) {
+        responseHeaders.set("Location", location)
+        sendResponseHeaders(302, -1)
+    }
+
+    private fun HttpExchange.respond(body: String, status: Int = 200) {
+        val bytes = body.encodeToByteArray()
+        responseHeaders.set("Content-Type", "application/octet-stream")
+        sendResponseHeaders(status, bytes.size.toLong())
+        responseBody.write(bytes)
+    }
+
+    private fun request(url: String, method: String = "GET", headers: Map<String, String> = emptyMap()): Response {
+        val connection = URI(url).toURL().openConnection(Proxy.NO_PROXY) as HttpURLConnection
+        try {
+            connection.connectTimeout = 2_000
+            connection.readTimeout = 2_000
+            connection.requestMethod = method
+            headers.forEach(connection::setRequestProperty)
+            val status = connection.responseCode
+            val stream = if (status >= 400) connection.errorStream else connection.inputStream
+            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            return Response(status, connection.headerFields, body)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private data class Response(val status: Int, val headers: Map<String?, List<String>>, val body: String) {
+        fun header(name: String): String? = headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }
+            ?.value?.firstOrNull()
+    }
+
+    private class TestOrigin(respond: (HttpExchange) -> Unit) : AutoCloseable {
+        private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val url = "http://127.0.0.1:${server.address.port}"
+
+        init {
+            server.createContext("/") { exchange ->
+                try {
+                    respond(exchange)
+                } finally {
+                    exchange.close()
+                }
+            }
+            server.start()
+        }
+
+        override fun close() = server.stop(0)
+    }
+}

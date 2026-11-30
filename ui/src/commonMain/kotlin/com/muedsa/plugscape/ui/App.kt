@@ -1,0 +1,313 @@
+package com.muedsa.plugscape.ui
+
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import com.muedsa.plugscape.core.AppSettings
+import com.muedsa.plugscape.core.EpisodeProgress
+import com.muedsa.plugscape.core.FavoriteStore
+import com.muedsa.plugscape.core.InstalledPlugin
+import com.muedsa.plugscape.core.SourceSearchGateway
+import com.muedsa.plugscape.core.WatchStore
+import com.muedsa.plugscape.plugin.api.PageResult
+import com.muedsa.plugscape.plugin.api.PageSpec
+import com.muedsa.plugscape.plugin.api.PluginPageGateway
+import com.muedsa.plugscape.plugin.api.PluginPageRef
+import com.muedsa.plugscape.plugin.api.SourceGateway
+import com.muedsa.plugscape.ui.navigation.AppTab
+import com.muedsa.plugscape.ui.navigation.DesktopBackPage
+import com.muedsa.plugscape.ui.navigation.FocusRestoringScreen
+import com.muedsa.plugscape.ui.navigation.ScreenLayers
+import com.muedsa.plugscape.ui.navigation.StandardAppShell
+import com.muedsa.plugscape.ui.navigation.TvAppShell
+import com.muedsa.plugscape.ui.platform.PlatformBackHandler
+import com.muedsa.plugscape.ui.screens.home.HomeScreen
+import com.muedsa.plugscape.ui.screens.media.MediaRoute
+import com.muedsa.plugscape.ui.screens.media.MediaTarget
+import com.muedsa.plugscape.ui.screens.pages.PluginPageRoute
+import com.muedsa.plugscape.ui.screens.search.SearchScreen
+import com.muedsa.plugscape.ui.screens.settings.SettingsScreen
+import com.muedsa.plugscape.ui.screens.sources.InstallPluginDialog
+import com.muedsa.plugscape.ui.screens.sources.PluginBrowseScreen
+import com.muedsa.plugscape.ui.screens.sources.SourcesScreen
+import com.muedsa.plugscape.ui.theme.PlugscapeTheme
+
+/**
+ * 共享界面入口，统一应用 [PlugscapeTheme]、一级导航、插件浏览和媒体页面。
+ * 宿主注入内容、搜索和页面接口。插件页与媒体详情由同一个返回栈管理。
+ */
+@Composable
+fun App(
+    status: String = "骨架就绪",
+    sources: List<InstalledPlugin> = emptyList(),
+    updateVersions: Map<String, String> = emptyMap(),
+    checkingUpdates: Boolean = false,
+    updateMessage: String? = null,
+    settings: AppSettings = AppSettings(),
+    onToggleSource: (String, Boolean) -> Unit = { _, _ -> },
+    onCheckUpdates: () -> Unit = {},
+    onInstallFromFile: (() -> Unit)? = null,
+    onInstallFromUrl: ((String) -> Unit)? = null,
+    onInstallGit: ((String, String, String?) -> Unit)? = null,
+    onInstallNpm: ((String, String?) -> Unit)? = null,
+    onUpdateSource: ((String) -> Unit)? = null,
+    onSaveSettings: (AppSettings) -> Unit = {},
+    sourceGateway: SourceGateway? = null,
+    pageGateway: PluginPageGateway? = null,
+    searchGateway: SourceSearchGateway? = null,
+    isTv: Boolean = false,
+    watchStore: WatchStore? = null,
+    favoriteStore: FavoriteStore? = null,
+) {
+    var installDialogVisible by remember { mutableStateOf(false) }
+    var stack by remember { mutableStateOf<List<BackStackEntry>>(emptyList()) }
+    var tab by remember { mutableStateOf(AppTab.HOME) }
+    val top = stack.lastOrNull()
+    val baseActive = top == null
+    val openInstall: (() -> Unit)? = if (
+        onInstallFromFile != null || onInstallFromUrl != null || onInstallGit != null || onInstallNpm != null
+    ) {
+        { installDialogVisible = true }
+    } else {
+        null
+    }
+
+    fun push(route: AppRoute) {
+        stack = stack + BackStackEntry(route)
+    }
+
+    fun pop(entry: BackStackEntry) {
+        if (stack.lastOrNull() === entry) stack = stack.dropLast(1)
+    }
+
+    fun openSource(pluginId: String) {
+        push(AppRoute.Browse(pluginId))
+    }
+
+    fun openMedia(pluginId: String, mediaId: String, resumeEpisode: EpisodeProgress? = null) {
+        val name = sources.firstOrNull { it.manifest.id == pluginId }?.manifest?.name
+            ?: pluginId
+        push(AppRoute.Media(MediaTarget(pluginId, name, mediaId, resumeEpisode)))
+    }
+
+    val authenticate: ((String, PageSpec?, () -> Unit) -> Unit)? = if (pageGateway != null) {
+        { pluginId, page, onComplete ->
+            push(AppRoute.PluginPage(PluginPageRef(pluginId, page?.id ?: "login"), page) { onComplete() })
+        }
+    } else {
+        null
+    }
+
+    fun authenticateSource(pluginId: String): ((PageSpec?, () -> Unit) -> Unit)? = authenticate?.let { login ->
+        { page, onComplete -> login(pluginId, page, onComplete) }
+    }
+
+    PlatformBackHandler(enabled = installDialogVisible) { installDialogVisible = false }
+    PlatformBackHandler(enabled = top != null && top.route !is AppRoute.Media && !installDialogVisible) {
+        top?.let { pop(it) }
+    }
+
+    PlugscapeTheme(isTv = isTv) {
+        val colors = MaterialTheme.colorScheme
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = colors.background,
+            contentColor = colors.onBackground,
+        ) {
+            ScreenLayers {
+                FocusRestoringScreen(isTv = isTv, active = baseActive) {
+                    val content: @Composable ColumnScope.() -> Unit = {
+                        when (tab) {
+                            AppTab.HOME -> HomeScreen(
+                                sources = sources,
+                                pluginOrder = settings.homePluginOrder,
+                                channelSubscriptions = settings.homeChannelSubscriptions,
+                                watchStore = watchStore.takeIf { sourceGateway != null },
+                                gateway = sourceGateway,
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                                isTv = isTv,
+                                onOpenSource = ::openSource,
+                                onSavePluginOrder = { onSaveSettings(settings.copy(homePluginOrder = it)) },
+                                onSaveChannelSubscriptions = { onSaveSettings(settings.copy(homeChannelSubscriptions = it)) },
+                                onOpenMedia = { sourceId, mediaId -> openMedia(sourceId, mediaId) },
+                                onOpenRecent = { openMedia(it.sourceId, it.mediaId, it.episode) },
+                                onSearch = { tab = AppTab.SEARCH },
+                                onManageSources = { tab = AppTab.SOURCES },
+                                onAuthenticate = authenticate,
+                                onInstall = openInstall,
+                            )
+
+                            AppTab.SOURCES -> SourcesScreen(
+                                sources = sources,
+                                updateVersions = updateVersions,
+                                checkingUpdates = checkingUpdates,
+                                updateMessage = updateMessage,
+                                isTv = isTv,
+                                onToggleSource = onToggleSource,
+                                onOpenSource = ::openSource,
+                                onCheckUpdates = onCheckUpdates,
+                                onInstall = openInstall,
+                                onUpdateSource = onUpdateSource,
+                            )
+
+                            AppTab.SEARCH -> SearchScreen(
+                                modifier = Modifier.weight(1f),
+                                isTv = isTv,
+                                gateway = searchGateway,
+                                onOpenMedia = { push(AppRoute.Media(it)) },
+                                onAuthenticate = authenticate,
+                            )
+
+                            AppTab.SETTINGS -> SettingsScreen(settings = settings, isTv = isTv, onSaveSettings = onSaveSettings)
+                        }
+                    }
+                    if (isTv) {
+                        TvAppShell(selected = tab, onSelect = { tab = it }, content = content)
+                    } else {
+                        StandardAppShell(
+                            selected = tab,
+                            onSelect = { tab = it },
+                            status = status,
+                            checkingUpdates = checkingUpdates,
+                            content = content,
+                        )
+                    }
+                }
+                stack.forEach { entry ->
+                    key(entry) {
+                        val active = entry === top
+                        when (val route = entry.route) {
+                            is AppRoute.Browse -> FocusRestoringScreen(isTv = isTv, active = active) {
+                                DesktopBackPage(onBack = { pop(entry) }) {
+                                    val plugin = sources.firstOrNull { it.manifest.id == route.pluginId }
+                                    if (plugin != null && sourceGateway != null) {
+                                        PluginBrowseScreen(
+                                            plugin = plugin,
+                                            gateway = sourceGateway,
+                                            searchGateway = searchGateway,
+                                            favoriteStore = favoriteStore,
+                                            watchStore = watchStore,
+                                            isTv = isTv,
+                                            onOpenMedia = { mediaId, episode -> openMedia(route.pluginId, mediaId, episode) },
+                                            onOpenPage = pageGateway?.let {
+                                                { pageId -> push(AppRoute.PluginPage(PluginPageRef(route.pluginId, pageId))) }
+                                            },
+                                            onAuthenticate = authenticateSource(route.pluginId),
+                                        )
+                                    } else {
+                                        Text("插件不可用")
+                                    }
+                                }
+                            }
+
+                            is AppRoute.Media -> FocusRestoringScreen(isTv = isTv, active = active) {
+                                if (sourceGateway != null) {
+                                    val target = route.target
+                                    MediaRoute(
+                                        target = target,
+                                        gateway = sourceGateway,
+                                        danmakuSettings = settings.danmaku,
+                                        isTv = isTv,
+                                        active = active,
+                                        onAuthenticate = authenticateSource(target.sourceId),
+                                        watchStore = watchStore,
+                                        favoriteStore = favoriteStore,
+                                        onOpenRelated = { mediaId ->
+                                            if (stack.lastOrNull() === entry) {
+                                                stack = stack.dropLast(1) + BackStackEntry(
+                                                    AppRoute.Media(target.copy(mediaId = mediaId, resumeEpisode = null)),
+                                                )
+                                            }
+                                        },
+                                        onBack = { pop(entry) },
+                                    )
+                                }
+                            }
+
+                            is AppRoute.PluginPage -> if (pageGateway != null) {
+                                DesktopBackPage(onBack = { pop(entry) }) {
+                                    val pluginId = route.reference.pluginId
+                                    PluginPageRoute(
+                                        reference = route.reference,
+                                        initialPage = route.initialPage,
+                                        gateway = pageGateway,
+                                        isTv = isTv,
+                                        active = active,
+                                        onOpenMedia = { openMedia(pluginId, it) },
+                                        onResult = result@{ result ->
+                                            if (stack.lastOrNull() !== entry) return@result
+                                            when (result) {
+                                                is PageResult.OpenPage -> push(
+                                                    AppRoute.PluginPage(PluginPageRef(pluginId, result.pageId, result.args)),
+                                                )
+                                                is PageResult.OpenMedia -> openMedia(pluginId, result.mediaId)
+                                                is PageResult.Close -> {
+                                                    pop(entry)
+                                                    route.onComplete?.invoke(result.result)
+                                                }
+                                                is PageResult.Update -> Unit
+                                            }
+                                        },
+                                    )
+                                }
+                            } else {
+                                Surface(modifier = Modifier.fillMaxSize()) {}
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (installDialogVisible && baseActive) {
+                InstallPluginDialog(
+                    canPickFile = onInstallFromFile != null,
+                    npmRegistry = settings.npmRegistry,
+                    onPickFile = {
+                        installDialogVisible = false
+                        onInstallFromFile?.invoke()
+                    },
+                    onInstallUrl = { url ->
+                        installDialogVisible = false
+                        onInstallFromUrl?.invoke(url)
+                    },
+                    onInstallGit = onInstallGit?.let { callback ->
+                        { repo, ref, subdir ->
+                            installDialogVisible = false
+                            callback(repo, ref, subdir)
+                        }
+                    },
+                    onInstallNpm = onInstallNpm?.let { callback ->
+                        { pkg, version ->
+                            installDialogVisible = false
+                            callback(pkg, version)
+                        }
+                    },
+                    onDismiss = { installDialogVisible = false },
+                )
+            }
+        }
+    }
+}
+
+private sealed interface AppRoute {
+    data class Browse(val pluginId: String) : AppRoute
+    data class Media(val target: MediaTarget) : AppRoute
+    data class PluginPage(
+        val reference: PluginPageRef,
+        val initialPage: PageSpec? = null,
+        val onComplete: ((Map<String, String>) -> Unit)? = null,
+    ) : AppRoute
+}
+
+/** 同一个页面可以多次入栈，各实例分别保留表单、滚动和焦点。 */
+private class BackStackEntry(val route: AppRoute)
