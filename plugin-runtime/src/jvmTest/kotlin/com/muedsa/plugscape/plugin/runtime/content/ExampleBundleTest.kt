@@ -33,18 +33,22 @@ import kotlin.test.assertTrue
 class ExampleBundleTest {
 
     @Test
-    fun packagedHelloPluginRuns() = runBlocking {
-        val sourceDir = listOf(File("examples/hello"), File("../examples/hello"))
+    fun packagedSimplePluginRuns() = runBlocking {
+        val sourceDir = listOf(File("examples/simple"), File("../examples/simple"))
             .first { it.resolve("plugin.json").isFile }
-        val root = Files.createTempDirectory("plugscape-hello").toFile()
+        val script = sourceDir.resolve("dist/main.js")
+        check(script.isFile) { "找不到 Simple 插件的编译入口，请先在仓库根目录运行 pnpm run build。" }
+        val root = Files.createTempDirectory("plugscape-simple").toFile()
         val manager = DefaultPluginManager(dataDir = root.resolve("data").absolutePath)
         val service = PluginContentService(manager)
         try {
-            val zip = root.resolve("hello.zip")
+            val zip = root.resolve("simple.zip")
+            // ZIP 根目录中的入口名由清单定义，源码目录中的编译入口位于 dist。
+            val entries = mapOf("plugin.json" to sourceDir.resolve("plugin.json"), "main.js" to script)
             ZipOutputStream(zip.outputStream().buffered()).use { output ->
-                for (name in listOf("plugin.json", "main.js")) {
+                for ((name, file) in entries) {
                     output.putNextEntry(ZipEntry(name))
-                    sourceDir.resolve(name).inputStream().use { it.copyTo(output) }
+                    file.inputStream().use { it.copyTo(output) }
                     output.closeEntry()
                 }
             }

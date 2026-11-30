@@ -13,16 +13,22 @@
 
 Android 的文件入口依赖系统提供的 `ACTION_OPEN_DOCUMENT` 文件选择器。没有可用选择器时，安装对话框会隐藏文件按钮，仍可使用 ZIP 下载地址、Git 或 NPM。桌面文件入口也选择 ZIP。开发者可通过宿主安装器在代码中安装目录。 [Android 文件选择器声明](../androidApp/src/main/AndroidManifest.xml)
 
-## 打包并安装 Hello
+## 打包并安装 Simple
 
-在仓库根目录执行下面的命令。Hello 的入口是可直接打包的 JavaScript。
+在仓库根目录安装依赖并编译 TypeScript 示例。
+
+~~~sh
+pnpm install --frozen-lockfile
+pnpm --filter @plugscape/example-simple build
+~~~
+
+再将清单和编译后的入口放进 ZIP 根目录。
 
 ### Windows PowerShell
 
 ~~~powershell
-$source = 'examples/hello'
-New-Item -ItemType Directory -Force -Path "$source/dist" | Out-Null
-Compress-Archive -LiteralPath "$source/plugin.json","$source/main.js" -DestinationPath "$source/dist/hello.zip" -Force
+$source = 'examples/simple'
+Compress-Archive -LiteralPath "$source/plugin.json","$source/dist/main.js" -DestinationPath "$source/dist/simple.zip" -Force
 ~~~
 
 ### macOS 或 Linux
@@ -30,17 +36,16 @@ Compress-Archive -LiteralPath "$source/plugin.json","$source/main.js" -Destinati
 需要系统安装 `zip` 命令。
 
 ~~~sh
-mkdir -p examples/hello/dist
-zip -j examples/hello/dist/hello.zip examples/hello/plugin.json examples/hello/main.js
+zip -j examples/simple/dist/simple.zip examples/simple/plugin.json examples/simple/dist/main.js
 ~~~
 
-生成的文件在 `examples/hello/dist/hello.zip`，插件版本来自包内的 `plugin.json`。
+生成的文件在 `examples/simple/dist/simple.zip`，插件版本来自包内的 `plugin.json`。
 
 1. **桌面**在安装对话框中选择生成的 ZIP。
-2. **Android 手机**可以先用 `adb push examples/hello/dist/hello.zip /sdcard/Download/` 传入设备，再选择该文件。
+2. **Android 手机**可以先用 `adb push examples/simple/dist/simple.zip /sdcard/Download/` 传入设备，再选择该文件。
 3. **Android TV**可以把 ZIP 放到 TV 能访问的 HTTPS 地址，再从「URL」页安装。系统已提供文件选择器时也可直接选文件。
 
-安装成功后，启用该插件并点击「进入」。在应用首页的「管理渠道」中可以订阅 Hello 发布的栏目。 [Hello 清单](../examples/hello/plugin.json)
+安装成功后，启用该插件并点击「进入」。在应用首页的「管理渠道」中可以订阅示例栏目。 [Simple 清单](../examples/simple/plugin.json)
 
 ## 安装自建 ZIP 或通过 URL 分发
 

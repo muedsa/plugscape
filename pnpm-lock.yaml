@@ -166,6 +166,28 @@ importers:
 
   .: {}
 
+  examples/simple:
+    dependencies:
+      '@plugscape/sdk':
+        specifier: workspace:*
+        version: link:../../sdk
+    devDependencies:
+      '@plugscape/testing':
+        specifier: workspace:*
+        version: link:../../testing
+      '@types/node':
+        specifier: ^24.0.0
+        version: 24.19.2
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@types/node@24.19.2)(vite@7.3.8(@types/node@24.19.2))
+
   sdk:
     devDependencies:
       '@types/node':

@@ -21,8 +21,8 @@ node_modules/
 sdk/dist/
 testing/dist/
 /examples/*
-!/examples/hello/
-/examples/hello/dist/
-/examples/hello/*.zip
+!/examples/simple/
+/examples/simple/dist/
+/examples/simple/*.zip
 keystore.properties
 MUEDSA.jks

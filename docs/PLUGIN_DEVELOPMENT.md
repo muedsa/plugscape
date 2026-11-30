@@ -256,7 +256,7 @@ pnpm add -D '@plugscape/testing@npm:@muedsa/plugscape-testing@1.0.0'
 - 当不同线路确实对应同一集时，给它们相同的 `canonicalEpisodeId`。同一插件同一作品下的这些剧集共享一条进度记录。为上游请求保留各自的 `episode.extras`，例如视频 ID 或渠道码。
 - `resolvePlay(episode, options)` 返回 `{ url, kind?, headers?, live?, durationMs?, startPositionMs?, alternatives? }`。多线路可以按 `options.lineId` 取对应的流。上游缺少时长时可省略该字段，应用采用播放器读到的时长。
 - `alternatives` 的每一项包含 `id`、`label`、`url`、`kind` 以及可选的 `headers`。所有候选应对应同一播放时间轴。给每个地址提供自己需要的完整请求头，省略时该地址采用空请求头。
-- 播放描述的 `skipSegments` 在下一版接入，`subtitles` 暂未安排。开发首版插件时按当前可用字段实现。 [播放描述类型](../sdk/src/playback.ts) · [双线路与备用地址示例](../examples/hello/main.js)
+- 播放描述的 `skipSegments` 在下一版接入，`subtitles` 暂未安排。开发首版插件时按当前可用字段实现。 [播放描述类型](../sdk/src/playback.ts) · [双线路与备用地址示例](../examples/simple/src/media.ts)
 
 ## 网络、存储与登录
 
@@ -331,7 +331,7 @@ function requireVerification(imageUrl: string, challengeId: string): never {
 
 - `getDanmaku(episode)` 在开播前返回静态弹幕数组。每项至少提供 `timeMs` 和 `text`。可选的 `size` 是正整数基础字号，应用会按用户设置缩放。
 - `getDanmakuStream(episode, emit)` 在播放会话中调用。`emit` 推送不带 `timeMs` 的批次，应用以接收时的播放位置为准。启动定时器或订阅后尽快返回清理函数，页面离开或关闭弹幕时释放资源。
-- 首版由插件自己取得并解析上游弹幕。直接返回 SDK 定义的评论数组。宿主的 `dandanplay` 匹配与拉取仍待接入。 [弹幕类型](../sdk/src/playback.ts) · [静态与实时弹幕示例](../examples/hello/main.js)
+- 首版由插件自己取得并解析上游弹幕。直接返回 SDK 定义的评论数组。宿主的 `dandanplay` 匹配与拉取仍待接入。 [弹幕类型](../sdk/src/playback.ts) · [静态与实时弹幕示例](../examples/simple/src/danmaku.ts)
 
 ## 调试与发布
 
@@ -339,4 +339,4 @@ function requireVerification(imageUrl: string, challengeId: string): never {
 - 在应用安装自己的 ZIP，再验证插件首页、应用渠道、绑定的页面和播放。准备更新前用相同插件 ID 安装新版，验证现有收藏和观看进度能继续匹配。
 - 发布 ZIP、Git 归档或 npm 包时，让清单与相应入口产物一起分发。使用相同插件 ID 和递增的 `version` 维护更新路径。 [安装和更新规则](PLUGIN_INSTALL.md)
 
-Hello 示例提供完整的清单和入口，可对照它实现双线路、声明式设置、验证码和弹幕。 [Hello 清单](../examples/hello/plugin.json) · [Hello 源码](../examples/hello/main.js)
+Simple 示例提供完整的 TypeScript 入口、清单和测试，可对照它实现双线路、声明式设置、验证码和弹幕。 [Simple 示例](../examples/simple/README.md)

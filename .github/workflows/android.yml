@@ -10,10 +10,9 @@ on:
       - 'player/**'
       - 'plugin-api/**'
       - 'plugin-runtime/**'
-      # 宿主会内嵌 SDK，Hello 源码用于 JVM 安装与内容集成测试。
+      # 宿主内嵌 SDK，JVM 集成测试使用 Simple 的编译产物验证安装与插件调用。
       - 'sdk/**'
-      - 'examples/hello/main.js'
-      - 'examples/hello/plugin.json'
+      - 'examples/simple/**'
       - 'gradle/**'
       - 'gradlew'
       - 'gradlew.bat'
@@ -46,10 +45,11 @@ jobs:
         with:
           cache: true
 
-      - name: 构建 App 内嵌的 SDK
+      - name: 构建 App 内嵌的 SDK 与测试示例
         run: |
           pnpm install --frozen-lockfile
           pnpm -C sdk build
+          pnpm -C examples/simple build
 
       - uses: actions/setup-java@v6
         with:

@@ -2,7 +2,6 @@ packages:
   - sdk
   - testing
   - examples/*
-  - '!examples/simple'
   - '!examples/bilibili'
 
 onlyBuiltDependencies:

@@ -22,9 +22,9 @@ Plugscape 桌面版使用系统安装的 libVLC 播放视频。首次播放前�
 
 安装后重新启动 Plugscape，再打开一个视频验证播放。如果仍提示 VLC 初始化失败，请检查安装的 VLC 版本和架构。
 
-## 试用 Hello 插件
+## 试用 Simple 插件
 
-从仓库里的 Hello 源码打包 ZIP，在应用中打开「插件源 → 安装插件」导入。安装后可以从「插件源」进入示例首页，也可以在应用首页点击「管理渠道」订阅示例栏目。双线路作品可用来验证续播，播放页的「播放地址」可用来验证主备流切换。 [Hello 打包和安装步骤](docs/PLUGIN_INSTALL.md#打包并安装-hello)
+从仓库里的 TypeScript 示例构建 ZIP，在应用中打开「插件源 → 安装插件」导入。安装后可以从「插件源」进入示例首页，也可以在应用首页点击「管理渠道」订阅示例栏目。双线路作品可用来验证续播，播放页的「播放地址」可用来验证主备流切换。 [Simple 打包和安装步骤](docs/PLUGIN_INSTALL.md#打包并安装-simple)
 
 ## 从源码运行
 
@@ -37,9 +37,9 @@ Plugscape 桌面版使用系统安装的 libVLC 播放视频。首次播放前�
 
 可以通过 Android Studio 的 SDK Manager 安装 Android SDK。用 `ANDROID_HOME` 指定 SDK 目录，或在仓库根目录的本地 `local.properties` 中设置 `sdk.dir`。
 
-### 准备 SDK
+### 构建 SDK 与示例
 
-在仓库根目录执行以下命令。Gradle 将生成的 `sdk/dist/index.js` 嵌入插件运行时，修改 SDK 后也需要先重新执行 JS 构建。
+在仓库根目录执行以下命令。Gradle 将生成的 `sdk/dist/index.js` 嵌入插件运行时，JVM 安装测试使用编译后的 Simple 示例。修改 SDK 或示例后，运行相关测试前先重新构建。
 
 ~~~sh
 pnpm install --frozen-lockfile
@@ -106,7 +106,7 @@ pnpm run typecheck
 | `plugin-runtime/` | 插件安装和更新、JS 会话、宿主桥、SQLDelight 存储 |
 | `player/` | Android Media3 和桌面 VLCJ 的播放器实现 |
 | `sdk/`、`testing/` | TypeScript 插件 SDK 与 Node 测试工具 |
-| `examples/hello/` | 可打包的浏览与播放示例，覆盖渠道、双线路、自定义页面和弹幕 |
+| `examples/simple/` | 带测试的 TypeScript 插件示例，覆盖渠道、双线路、自定义页面和弹幕 |
 
 ## 文档
 

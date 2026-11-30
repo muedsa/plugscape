@@ -1,0 +1,88 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { PageEvent, PageResult, PageSpec, SearchResult } from "@plugscape/sdk";
+import { createMockHost, type MockHost } from "@plugscape/testing";
+import source from "../src/index.js";
+
+describe("示例自定义页面", () => {
+  let host: MockHost;
+  beforeEach(() => {
+    host = createMockHost({ settings: { spotlightLayout: "wide" } });
+  });
+  afterEach(() => host.restore());
+
+  function page(id: string, args: Record<string, string> = {}): Promise<PageSpec> {
+    return host.call(source, "getPage", [id, args, { settings: {} }]);
+  }
+
+  function event(id: string, actionId: string, values: PageEvent["values"] = {}, state: PageEvent["state"] = {}): Promise<PageResult> {
+    return host.call(source, "onPageEvent", [id, { actionId, values, state }]);
+  }
+
+  it("读取专题布局设置，支持打开格式页并刷新筛选结果", async () => {
+    const spotlight = await page("spotlight");
+    expect(spotlight.blocks?.[0]).toMatchObject({ type: "media", layout: "wide", aspect: 16 / 9 });
+
+    const target = await event("spotlight", "formats");
+    expect(target).toEqual({ type: "openPage", pageId: "formats", args: { kind: "hls" } });
+    if (target.type !== "openPage") throw new Error("专题操作没有返回页面导航指令");
+    const formats = await page(target.pageId, target.args);
+    expect(formats.fields?.[0]).toMatchObject({ key: "kind", type: "select", default: "hls" });
+    const hls = formats.blocks?.[0];
+    if (hls?.type !== "media") throw new Error("播放格式页缺少媒体区块");
+    expect(hls.items.map((item) => item.id)).toEqual(["big-buck-bunny", "dual-line-demo", "wing-it"]);
+
+    const update = await event("formats", "filter", { kind: "mp4" });
+    expect(update).toMatchObject({ type: "update", page: { fields: [{ default: "mp4" }] } });
+    if (update.type !== "update") throw new Error("筛选操作没有返回页面更新指令");
+    const mp4 = update.page.blocks?.[0];
+    if (mp4?.type !== "media") throw new Error("更新后的页面缺少媒体区块");
+    expect(mp4.items.some((item) => item.id === "wing-it")).toBe(false);
+    await expect(event("about", "show-film")).resolves.toEqual({ type: "openMedia", mediaId: "big-buck-bunny" });
+  });
+
+  it("以横排和网格展示无封面作品，允许条目只提供标题", async () => {
+    await expect(event("spotlight", "text-cards")).resolves.toEqual({ type: "openPage", pageId: "text-cards" });
+    const textCards = await page("text-cards");
+    const blocks = textCards.blocks?.filter((block) => block.type === "media") ?? [];
+
+    expect(blocks.map((block) => block.horizontal)).toEqual([true, undefined]);
+    expect(blocks[1].layout).toBe("text");
+    for (const block of blocks) {
+      expect(block.items).toHaveLength(8);
+      expect(block.items.every((item) => item.title && item.cover === undefined)).toBe(true);
+      expect(block.items[1].subtitle).toBeUndefined();
+    }
+  });
+
+  it("让搜索触发验证码，登录后恢复搜索，退出后再次要求验证", async () => {
+    const captcha = await page("login");
+    expect(captcha.type).toBe("captcha");
+    expect(captcha.imageUrl).toMatch(/^data:image\/png;base64,/);
+    await expect(host.call(source, "search", ["登录测试"])).rejects.toMatchObject({
+      code: "AUTH_REQUIRED",
+      page: captcha,
+    });
+
+    const wrong = { type: "update", page: { id: "login", status: "验证码不匹配，请重试" } };
+    await expect(event("login", "verify", { code: "0000" }, captcha.state)).resolves.toMatchObject(wrong);
+    await expect(event("login", "verify", { code: "2468" })).resolves.toMatchObject(wrong);
+    await expect(event("login", "verify", { code: " 2468 " }, captcha.state)).resolves.toEqual({
+      type: "close",
+      result: { authenticated: "true" },
+    });
+
+    const result = await host.call<SearchResult>(source, "search", ["登录测试"]);
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0]).toMatchObject({ id: "big-buck-bunny", cover: { aspect: 16 / 9 } });
+    expect(result.hasMore).toBe(false);
+    await expect(page("login")).resolves.toMatchObject({ type: "message", status: "已通过示例登录验证" });
+
+    await expect(event("login", "sign-out")).resolves.toMatchObject({ type: "update", page: { type: "captcha" } });
+    await expect(host.call(source, "search", ["登录测试"])).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
+  });
+
+  it("按宿主错误约定拒绝未知页面和操作", async () => {
+    await expect(page("missing")).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(event("spotlight", "missing")).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+});

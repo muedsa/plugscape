@@ -8,6 +8,7 @@ on:
     paths:
       - 'sdk/**'
       - 'testing/**'
+      - 'examples/simple/**'
       - 'package.json'
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
@@ -50,13 +51,13 @@ jobs:
       - name: 安装依赖
         run: pnpm install --frozen-lockfile
 
-      - name: 构建 SDK 与测试工具
+      - name: 构建 SDK、测试工具与示例
         run: pnpm run build
 
       - name: 检查 TypeScript 类型
         run: pnpm run typecheck
 
-      - name: 运行 SDK 与宿主模拟测试
+      - name: 运行 SDK、宿主模拟与示例测试
         run: pnpm run test
 
       - name: 打包通过测试的 SDK 与测试工具

@@ -125,8 +125,9 @@ sqldelight {
 }
 
 tasks.named<Test>("jvmTest") {
+    val example = rootProject.layout.projectDirectory.dir("examples/simple")
     inputs.files(
-        rootProject.layout.projectDirectory.file("examples/hello/plugin.json"),
-        rootProject.layout.projectDirectory.file("examples/hello/main.js"),
+        example.file("plugin.json"),
+        example.file("dist/main.js"),
     )
 }

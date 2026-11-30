@@ -1,0 +1,319 @@
+import type { PlaySource } from "@plugscape/sdk";
+
+export const STUDIO = "https://studio.blender.org";
+
+export const WORK_TYPES = {
+  "3d": "3D 动画",
+  "2d": "2D 动画",
+  vfx: "真人特效",
+  collection: "短片选集",
+  trailer: "预告片",
+};
+
+export type VideoKind = "mp4" | "hls";
+
+export interface Video {
+  id: string;
+  title: string;
+  /** 作品资料中的时长，单位为秒，用于卡片与栏目筛选。 */
+  seconds: number;
+  kind: VideoKind;
+  /** 多线路作品在各自的线路内区分剧集。 */
+  lineId?: string;
+  /** 两条线路播放同一集时，用同一标识共享进度。 */
+  canonicalEpisodeId?: string;
+}
+
+export interface Work {
+  id: string;
+  title: string;
+  year: string;
+  type: keyof typeof WORK_TYPES;
+  tags: string[];
+  description: string;
+  /** Blender Studio 图片 CDN 下的相对路径。 */
+  poster: string;
+  still: string;
+  badge?: string;
+  /** 项目页名称和作品 ID 不一致时填写，例如多段短片选集。 */
+  project?: string;
+  lines?: Pick<PlaySource, "id" | "name">[];
+  videos: [Video, ...Video[]];
+}
+
+function mp4(id: string, seconds: number, title = "正片"): Video {
+  return { id, title, seconds, kind: "mp4" };
+}
+
+function hls(id: string, seconds: number, title = "正片"): Video {
+  return { id, title, seconds, kind: "hls" };
+}
+
+const BUNNY_IMAGES = {
+  poster: "bd/04/bd0431f8cc0400345741fa9e05036d7e_s.webp",
+  still: "92/96/9296b1255fff3ef0e25da43f70616349_m.webp",
+};
+
+/** 用于验证界面的固定数据集，覆盖长短标题、封面比例、单片和多段合集。作品 ID 与视频 ID 分别用于打开详情和播放。 */
+export const WORKS: readonly Work[] = [
+  {
+    id: "big-buck-bunny",
+    title: "大雄兔 Big Buck Bunny",
+    year: "2008",
+    type: "3d",
+    tags: ["喜剧", "动物", "无对白"],
+    badge: "HLS",
+    description: "一只住在林间的大兔子不断受到三只小动物捉弄，于是利用林间的道具反击。这部动画由 Blender Institute 制作，全片以动作和音乐讲故事。",
+    ...BUNNY_IMAGES,
+    videos: [
+      mp4("ep-mp4-1", 596, "测试流 · MP4"),
+      hls("ep-hls-1", 635, "测试流 · HLS"),
+    ],
+  },
+  {
+    id: "dual-line-demo",
+    title: "双线路续播测试",
+    year: "示例",
+    type: "collection",
+    tags: ["播放测试"],
+    description: "第 1 集可以在两条线路之间接着看。第 2 集在主线路播放 MP4，在备用线路播放 HLS，两条线路分别记忆进度。",
+    ...BUNNY_IMAGES,
+    project: "big-buck-bunny",
+    lines: [
+      { id: "primary", name: "主线路" },
+      { id: "backup", name: "备用线路" },
+    ],
+    videos: [
+      // 第 1 集的两个入口使用同一段视频，共享同一条时间线。
+      {
+        ...mp4("dual-line-primary-1", 90, "第 1 集 · 共享进度"),
+        lineId: "primary",
+        canonicalEpisodeId: "dual-line-1",
+      },
+      { ...mp4("dual-line-2", 90, "第 2 集 · 独立进度"), lineId: "primary" },
+      {
+        ...mp4("dual-line-backup-1", 90, "第 1 集 · 共享进度"),
+        lineId: "backup",
+        canonicalEpisodeId: "dual-line-1",
+      },
+      // 第 2 集的剧集 ID 相同，解析播放地址时由线路 ID 选出对应格式。
+      { ...hls("dual-line-2", 90, "第 2 集 · 独立进度"), lineId: "backup" },
+    ],
+  },
+  {
+    id: "spring",
+    title: "春天 Spring",
+    year: "2019",
+    type: "3d",
+    tags: ["奇幻", "冒险", "无对白"],
+    description: "牧羊女孩和她的狗与古老的精灵相遇。为了让季节继续轮转，她要想办法把春天带回山谷。导演 Andy Goralczyk 从他在德国山区的童年汲取灵感。",
+    poster: "b8/49/b84972d44b98524e033df9f2cb031c9d_s.webp",
+    still: "ea/65/ea65feaacf95911f39844e2ea97e68b5_m.webp",
+    videos: [
+      mp4("spring-main", 464),
+    ],
+  },
+  {
+    id: "wing-it",
+    title: "Wing It!",
+    year: "2023",
+    type: "3d",
+    tags: ["喜剧", "科幻", "无对白"],
+    description: "严谨的工程师正在检修航天飞机，一个热衷飞行的闯入者突然造访。两人意外升空，只能在失控的机舱里合作。",
+    poster: "5a/7f/5a7f8d34e775b6697359b0b346768b00_s.webp",
+    still: "c2/6d/c26d3b56aeb6bc9bf1ba6ee8e27b7ccd_m.webp",
+    videos: [
+      hls("wing-it-main", 238),
+    ],
+  },
+  {
+    id: "sintel",
+    title: "寻龙记 Sintel",
+    year: "2010",
+    type: "3d",
+    tags: ["奇幻", "冒险", "龙"],
+    description: "流浪少女辛特尔救下一条受伤的幼龙，为它取名斯凯尔。幼龙被带走后，她穿过不同的国度寻找它，并在旅程终点发现了意外的真相。",
+    poster: "7b/1a/7b1ac6abc0c220d909b02a9c60500cf9_s.webp",
+    still: "03/f7/03f7b0d15c55b428680d4c6bb313f742_m.webp",
+    videos: [
+      mp4("sintel-main", 888),
+      mp4("sintel-making-of", 3506, "幕后 · Making of Sintel"),
+    ],
+  },
+  {
+    id: "caminandes",
+    project: "caminandes-3",
+    title: "Caminandes：羊驼历险选集",
+    year: "2013–2016",
+    type: "collection",
+    tags: ["喜剧", "动物", "无对白"],
+    badge: "3 段",
+    description: "两部发生在巴塔哥尼亚的羊驼短片。第二部里，科罗设法越过围栏。第三部里，它在寒冬中同一只企鹅争夺浆果。选集还收录第三部的制作特辑。",
+    poster: "fe/e4/fee4b4ac994a3876e7fd952988d9ccb9_s.webp",
+    still: "6e/84/6e84fd08dda59d66aeb2152cb879f160_m.webp",
+    videos: [
+      mp4("caminandes-gran-dillama", 146, "第 2 部 · Gran Dillama"),
+      mp4("caminandes-llamigos", 150, "第 3 部 · Llamigos"),
+      mp4("caminandes-making-of", 286, "幕后 · Llamigos 的制作"),
+    ],
+  },
+  {
+    id: "cosmos-laundromat",
+    title: "宇宙洗衣房：第一循环 Cosmos Laundromat: First Cycle",
+    year: "2015",
+    type: "3d",
+    tags: ["奇幻", "动物"],
+    description: "孤岛上的绵羊弗兰克厌倦了自己的生活。神秘推销员维克多给他一个机会，去体验不同的世界和身份。这部短片是《Cosmos Laundromat》的第一篇章。",
+    poster: "94/55/94559f6e2562bfc8498072adcfa56dfa_s.webp",
+    still: "75/54/7554352c0ec78a8540a8e5f3b3671927_m.webp",
+    videos: [
+      mp4("cosmos-laundromat-main", 730),
+    ],
+  },
+  {
+    id: "charge",
+    title: "充能 Charge",
+    year: "2022",
+    type: "3d",
+    tags: ["科幻", "动作", "无对白"],
+    description: "在能源稀缺的城市里，一位老人潜入电池工厂，试图取得一块电池。安保机器人发现了他，工厂也随之封闭。",
+    poster: "b5/70/b570f74834b1285d3c7d3b0d2931312f_s.webp",
+    still: "ae/13/ae134adfbfa91160947451873ab09c6d_m.webp",
+    videos: [
+      mp4("charge-main", 263),
+    ],
+  },
+  {
+    id: "coffee-run",
+    title: "咖啡狂奔 Coffee Run",
+    year: "2020",
+    type: "3d",
+    tags: ["爱情", "无对白"],
+    description: "一名年轻女子借着咖啡因的劲头奔跑，过去一段感情中的酸甜回忆在她身边展开。影片用一连串快速变化的场景串起这段关系。",
+    poster: "e1/61/e16126cd776e07cb2df9984884302271_s.webp",
+    still: "7a/43/7a43fa6b0bc44e62f1cbb21473800e07_m.webp",
+    videos: [
+      mp4("coffee-run-main", 184),
+    ],
+  },
+  {
+    id: "tears-of-steel",
+    title: "钢铁之泪 Tears of Steel",
+    year: "2012",
+    type: "vfx",
+    tags: ["科幻", "真人", "动作"],
+    badge: "VFX",
+    description: "未来的阿姆斯特丹陷入机器人的威胁，一群战士和科学家试图重现一段改变未来的往事。影片结合真人拍摄和 Blender 制作的视觉特效。",
+    poster: "a9/bc/a9bc1e6f8c771621f1dc7ed06cfbb11c_s.webp",
+    still: "3c/83/3c833d978e7de4b58eaa1a12be541664_m.webp",
+    videos: [
+      mp4("tears-of-steel-main", 734),
+    ],
+  },
+  {
+    id: "agent-327",
+    title: "特工 327：理发店行动 Agent 327: Operation Barbershop",
+    year: "2017",
+    type: "3d",
+    tags: ["动作", "喜剧"],
+    description: "荷兰特工 327 沿着线索来到阿姆斯特丹一家理发店，殊不知自己一路被雇佣兵跟踪。短片改编自 Martin Lodewijk 的漫画，是长片项目的动画测试。",
+    poster: "9c/6c/9c6c0e494cc2603ec7c67c5ef8cf3e24_s.webp",
+    still: "37/cd/37cdbd9f849e917fcb4c7269cba43343_m.webp",
+    videos: [
+      mp4("agent-327-main", 231),
+    ],
+  },
+  {
+    id: "glass-half",
+    title: "半杯 Glass Half",
+    year: "2015",
+    type: "3d",
+    tags: ["喜剧", "艺术"],
+    description: "两位业余评论家走进同一家画廊，看着同样的作品，却总能得出相反的结论。这部短片使用类似手绘卡通的渲染风格。",
+    poster: "1d/4e/1d4ee689dd4c0d08ea7357041f040d6b_s.webp",
+    still: "ca/e4/cae4b30a27c3a0fe21d494d20b4fce83_m.webp",
+    videos: [
+      mp4("glass-half-main", 193),
+    ],
+  },
+  {
+    id: "hero",
+    title: "HERO · Blender Grease Pencil 短片",
+    year: "2018",
+    type: "2d",
+    tags: ["冒险", "手绘"],
+    badge: "2D",
+    description: "Daniel Martinez Lara 执导的二维手绘短片。影片在三维场景中布置角色与镜头，用 Grease Pencil 绘制角色和画面，展示了 Blender 的二维动画工作流。",
+    poster: "47/87/4787fcf7db77c2c751fb052d8313f9df_s.webp",
+    still: "d7/ee/d7ee634f13f6adacfaaf8e1017148bdc_m.webp",
+    videos: [
+      mp4("hero-main", 237),
+    ],
+  },
+  {
+    id: "sprite-fright",
+    title: "森林惊魂 Sprite Fright",
+    year: "2021",
+    type: "3d",
+    tags: ["奇幻", "黑色喜剧"],
+    description: "一群吵闹的年轻人走进偏远森林，遇到看起来温和的蘑菇生物。很快，他们发现自己对这片森林的了解远远不够。",
+    poster: "0e/ba/0ebafd023db8012c9cf45729aae3f0a3_s.webp",
+    still: "ce/83/ce833b1d7d5862f1c6e64f7d5b8b0fc9_m.webp",
+    videos: [
+      mp4("sprite-fright-main", 630),
+    ],
+  },
+  {
+    id: "dailydweebs",
+    title: "The Daily Dweebs",
+    year: "2017",
+    type: "3d",
+    tags: ["喜剧", "动物", "无对白"],
+    description: "一只狗经历了一连串情绪起伏。这是一部以角色表情和肢体动作为主的一分钟动画短片。",
+    poster: "44/3c/443cbbca1b63fd9091deb826ef4fd0f1_s.webp",
+    still: "61/64/6164ee908b8421a93f2914e04d9705ff_m.webp",
+    videos: [
+      mp4("dailydweebs-main", 60),
+    ],
+  },
+  {
+    id: "elephants-dream",
+    title: "大象之梦 Elephants Dream",
+    year: "2006",
+    type: "3d",
+    tags: ["科幻", "冒险"],
+    description: "两个人在巨大的机械世界中穿行。年长的普罗格把它视为必须遵守规则的地方，年轻的埃莫却对眼前的世界有自己的理解。",
+    poster: "18/4e/184ef8780b4449281ed1540a9821d94c_s.webp",
+    still: "04/77/0477dfea1d88a94ba1a75f99f433b8f6_m.webp",
+    videos: [
+      mp4("elephants-dream-main", 654),
+    ],
+  },
+  {
+    id: "singularity",
+    title: "奇点 Singularity",
+    year: "2026",
+    type: "3d",
+    tags: ["科幻", "冒险", "动物"],
+    description: "宇宙异象吞没了小动物冰冷的家园。它开始寻找避难所，途中遇到一群会发光的生物，以及守望它们的神秘存在。",
+    poster: "8c/74/8c742e917d90f735b40a6f9e7c34b91e_s.webp",
+    still: "b0/e4/b0e42f5463a4dba3adf6386d9dd0f048_m.webp",
+    videos: [
+      mp4("singularity-main", 391),
+    ],
+  },
+  {
+    id: "overgrown",
+    title: "Overgrown",
+    year: "制作中",
+    type: "trailer",
+    tags: ["科幻", "冒险"],
+    badge: "预告",
+    description: "大自然重新占领了曾经由机器人统治的世界。一对意外组成家人的旅伴在其中求生。这一条目收录 Blender Studio 公布的长片先导预告。",
+    poster: "f1/ac/f1acf11179e775e253ae4c0b1204acc1_s.webp",
+    still: "f1/31/f1313da768aed69ede54ab6c5306df76_m.webp",
+    videos: [
+      mp4("overgrown-teaser", 81, "先导预告"),
+    ],
+  },
+];

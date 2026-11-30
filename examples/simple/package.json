@@ -1,0 +1,21 @@
+{
+  "name": "@plugscape/example-simple",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/index.ts --bundle --platform=browser --format=esm --target=es2020 --external:@plugscape/sdk --outfile=dist/main.js",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@plugscape/sdk": "workspace:*"
+  },
+  "devDependencies": {
+    "@plugscape/testing": "workspace:*",
+    "@types/node": "^24.0.0",
+    "esbuild": "0.28.2",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
