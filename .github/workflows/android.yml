@@ -1,11 +1,10 @@
-name: App 测试与构建
+name: Android 测试与构建
 
 on:
   push:
     branches: ['**']
     paths:
       - 'androidApp/**'
-      - 'desktopApp/**'
       - 'ui/**'
       - 'core/**'
       - 'player/**'
@@ -23,7 +22,7 @@ on:
       - 'package.json'
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
-      - '.github/workflows/app.yml'
+      - '.github/workflows/android.yml'
 
 permissions:
   contents: read
@@ -31,7 +30,7 @@ permissions:
 
 jobs:
   build:
-    name: App 测试与 Debug APK
+    name: Android 测试与 Debug APK
     if: ${{ !github.event.deleted }}
     runs-on: ubuntu-latest
     steps:
@@ -63,7 +62,7 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
 
-      - name: 运行测试并构建 App
+      - name: 运行测试并构建 Android 应用
         env:
           # settings.gradle.kts 使用这两个变量认证 vibe-js 的 Maven 仓库。
           GPR_USER: ${{ github.actor }}
@@ -71,7 +70,7 @@ jobs:
         run: |
           bash ./gradlew --console=plain \
             :core:jvmTest :plugin-runtime:jvmTest :player:jvmTest :ui:jvmTest \
-            :desktopApp:compileKotlin :androidApp:lintDebug :androidApp:assembleDebug
+            :androidApp:lintDebug :androidApp:assembleDebug
 
       - name: 上传 Debug APK
         uses: actions/upload-artifact@v7

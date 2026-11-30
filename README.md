@@ -7,6 +7,21 @@ Plugscape 是一款使用 Kotlin Multiplatform 和 Compose Multiplatform 构建�
 - 在详情页选择剧集和播放线路，在播放页切换同一剧集的备用地址。插件也可提供静态和实时弹幕。
 - 通过本地 ZIP、ZIP 下载地址、Git 仓库或 npm 包安装插件。
 
+## 桌面端安装 VLC
+
+Plugscape 桌面版使用系统安装的 libVLC 播放视频。首次播放前，请安装与 Plugscape 同架构的 VLC 3.x。已经安装匹配版本的用户可以直接使用。
+
+- **Windows** 下载与 Plugscape 架构匹配的 VLC 安装程序，按向导安装到默认位置。Windows x64 版 Plugscape 对应 VLC 的 64 位（x64）安装程序。 [VideoLAN Windows 下载](https://www.videolan.org/vlc/download-windows.html)
+- **macOS** 下载匹配 Apple 芯片或 Intel 架构的 VLC，打开 `.dmg` 后把 `VLC.app` 拖入「应用程序」。 [VideoLAN macOS 下载](https://www.videolan.org/vlc/download-macosx.html)
+- **Linux** 使用发行版的系统软件包管理器安装 VLC，让 Plugscape 能加载系统中的 libVLC。Debian 和 Ubuntu 可以运行以下命令。 [Debian 安装说明](https://www.videolan.org/vlc/download-debian.html) · [Ubuntu 安装说明](https://www.videolan.org/vlc/download-ubuntu.html)
+
+  ~~~sh
+  sudo apt update
+  sudo apt install vlc
+  ~~~
+
+安装后重新启动 Plugscape，再打开一个视频验证播放。如果仍提示 VLC 初始化失败，请检查安装的 VLC 版本和架构。
+
 ## 试用 Hello 插件
 
 从仓库里的 Hello 源码打包 ZIP，在应用中打开「插件源 → 安装插件」导入。安装后可以从「插件源」进入示例首页，也可以在应用首页点击「管理渠道」订阅示例栏目。双线路作品可用来验证续播，播放页的「播放地址」可用来验证主备流切换。 [Hello 打包和安装步骤](docs/PLUGIN_INSTALL.md#打包并安装-hello)
@@ -18,7 +33,7 @@ Plugscape 是一款使用 Kotlin Multiplatform 和 Compose Multiplatform 构建�
 | JDK 21 | Gradle Wrapper 和 Kotlin 构建。Gradle Daemon 工具链配置为 Azul 21 |
 | Node.js 24、pnpm 12.4.2 | 构建 SDK、测试工具和示例插件 |
 | Android SDK API 37 | 构建手机与 TV 共用的 APK。应用的最低 Android API 为 24 |
-| VLC | 桌面播放依赖本机的 libVLC，VLC 与应用进程的架构需一致 |
+| VLC 3.x | 桌面播放的系统依赖。 [桌面端安装 VLC](#桌面端安装-vlc) |
 
 可以通过 Android Studio 的 SDK Manager 安装 Android SDK。用 `ANDROID_HOME` 指定 SDK 目录，或在仓库根目录的本地 `local.properties` 中设置 `sdk.dir`。
 
