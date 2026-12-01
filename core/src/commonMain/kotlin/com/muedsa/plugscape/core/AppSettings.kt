@@ -1,6 +1,8 @@
 package com.muedsa.plugscape.core
 
 import com.muedsa.plugscape.plugin.api.ChannelRef
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * 交给共享界面的应用设置快照，由 Android 和桌面各自持久化。
@@ -22,7 +24,39 @@ data class AppSettings(
     val npmRegistry: String = "https://registry.npmmirror.com",
     val homePluginOrder: List<String> = emptyList(),
     val homeChannelSubscriptions: List<ChannelRef> = emptyList(),
+    val pluginExecution: PluginExecutionSettings = PluginExecutionSettings.Default,
 )
+
+/** 宿主的等待时限与 Vibe 的解释器步数独立计算。持久化使用秒和百万步，0 解除对应限制。 */
+data class PluginExecutionSettings(
+    val timeoutSeconds: Int = 30,
+    val maxStepsMillions: Int = 10,
+) {
+    init {
+        require(isValidTimeout(timeoutSeconds)) { "插件执行时限必须在 0 到 300 秒之间，以 30 秒递增" }
+        require(maxStepsMillions in StepLimitRange) { "插件脚本步数超出支持范围" }
+    }
+
+    val timeout: Duration get() = if (timeoutSeconds == 0) Duration.INFINITE else timeoutSeconds.seconds
+    val maxSteps: Long? get() = maxStepsMillions.takeIf { it > 0 }?.times(1_000_000L)
+
+    companion object {
+        const val TimeoutStepSeconds = 30
+        val TimeoutRange = 0..300
+        val StepLimitRange = 0..50
+        val Default = PluginExecutionSettings()
+
+        /** 旧配置缺项或数值无效时使用默认值。只有明确保存的 0 才解除限制。 */
+        fun fromStored(timeoutSeconds: Int?, maxStepsMillions: Int?): PluginExecutionSettings =
+            PluginExecutionSettings(
+                timeoutSeconds = timeoutSeconds?.takeIf(::isValidTimeout) ?: Default.timeoutSeconds,
+                maxStepsMillions = maxStepsMillions?.takeIf { it in StepLimitRange } ?: Default.maxStepsMillions,
+            )
+
+        private fun isValidTimeout(seconds: Int): Boolean =
+            seconds in TimeoutRange && seconds % TimeoutStepSeconds == 0
+    }
+}
 
 /** 弹幕设置使用整数百分比，界面、持久化与播放器共用同一组数值。 */
 data class DanmakuSettings(

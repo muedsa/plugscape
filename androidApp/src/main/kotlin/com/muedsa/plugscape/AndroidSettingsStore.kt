@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.core.content.edit
 import com.muedsa.plugscape.core.AppSettings
 import com.muedsa.plugscape.core.DanmakuSettings
+import com.muedsa.plugscape.core.PluginExecutionSettings
 import com.muedsa.plugscape.plugin.api.ChannelRef
 import kotlinx.serialization.json.Json
 
@@ -21,6 +22,14 @@ class AndroidSettingsStore(context: Context) {
                 .coerceIn(DanmakuSettings.PercentRange),
             opacityPercent = preferences.getInt("danmaku.opacityPercent", defaultDanmaku.opacityPercent)
                 .coerceIn(DanmakuSettings.PercentRange),
+        ),
+        pluginExecution = PluginExecutionSettings.fromStored(
+            timeoutSeconds = preferences.getInt(
+                "plugin.executionTimeoutSeconds", PluginExecutionSettings.Default.timeoutSeconds,
+            ),
+            maxStepsMillions = preferences.getInt(
+                "plugin.maxStepsMillions", PluginExecutionSettings.Default.maxStepsMillions,
+            ),
         ),
         autoCheckUpdates = preferences.getBoolean("update.autoCheck", true),
         allowBetaUpdates = preferences.getBoolean("update.allowBeta", false),
@@ -45,6 +54,8 @@ class AndroidSettingsStore(context: Context) {
             putInt("danmaku.scalePercent", settings.danmaku.scalePercent)
             putInt("danmaku.screenPercent", settings.danmaku.screenPercent)
             putInt("danmaku.opacityPercent", settings.danmaku.opacityPercent)
+            putInt("plugin.executionTimeoutSeconds", settings.pluginExecution.timeoutSeconds)
+            putInt("plugin.maxStepsMillions", settings.pluginExecution.maxStepsMillions)
             putBoolean("update.autoCheck", settings.autoCheckUpdates)
             putBoolean("update.allowBeta", settings.allowBetaUpdates)
             putBoolean("accelerator.github", settings.githubAcceleratorEnabled)

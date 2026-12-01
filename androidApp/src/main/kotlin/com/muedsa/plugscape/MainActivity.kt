@@ -14,6 +14,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -56,6 +57,7 @@ import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -74,9 +76,12 @@ class MainActivity : ComponentActivity() {
         val database = PluginDatabase(driver)
         val watchStore = SqlWatchStore(database, imageProtection = androidPluginDataProtection)
         val favoriteStore = SqlFavoriteStore(database, imageProtection = androidPluginDataProtection)
+        val settingsStore = AndroidSettingsStore(this)
+        val settingsState = MutableStateFlow(settingsStore.load())
         val manager = DefaultPluginManager(
             dataDir = filesDir.absolutePath,
             store = SqlPluginVersionStore(database),
+            executionSettings = { settingsState.value.pluginExecution },
         )
         val coordinator = PluginUpdateCoordinator(
             manager = manager,
@@ -84,12 +89,10 @@ class MainActivity : ComponentActivity() {
             gitChecker = GitUpdateChecker(),
             npmChecker = NpmUpdateChecker(NpmRegistryClient()),
         )
-        val settingsStore = AndroidSettingsStore(this)
-        val initialSettings = settingsStore.load()
 
         setContent {
             val scope = rememberCoroutineScope()
-            var settings by remember { mutableStateOf(initialSettings) }
+            val settings by settingsState.collectAsState()
             var sources by remember { mutableStateOf(manager.installed()) }
             var updates by remember { mutableStateOf(coordinator.availableUpdates(sources)) }
             var checksInProgress by remember { mutableIntStateOf(0) }
@@ -136,8 +139,15 @@ class MainActivity : ComponentActivity() {
                 onDispose { scheduler.stop() }
             }
 
-            val contentService = remember { PluginContentService(manager, data = androidPluginData(this@MainActivity)) }
-            val searchCoordinator = remember { SearchCoordinator(manager, contentService) }
+            val data = remember { androidPluginData(this@MainActivity) }
+            val execution = settings.pluginExecution
+            // 将新限制应用到新会话，同时复用插件数据仓库以维持 Cookie 和设置的串行读写。
+            val contentService = remember(execution) {
+                PluginContentService(manager, executionSettings = execution, data = data)
+            }
+            val searchCoordinator = remember(contentService) {
+                SearchCoordinator(manager, contentService, timeout = execution.timeout)
+            }
             LaunchedEffect(contentService, sources) { contentService.releaseInactiveSessions() }
             LaunchedEffect(contentService) {
                 try {
@@ -376,7 +386,7 @@ class MainActivity : ComponentActivity() {
                 },
                 onSaveSettings = { saved ->
                     settingsStore.save(saved)
-                    settings = saved
+                    settingsState.value = saved
                     refresh()
                     message = "设置已保存"
                 },

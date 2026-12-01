@@ -1,6 +1,7 @@
 package com.muedsa.plugscape.plugin.runtime.content
 
 import com.muedsa.plugscape.core.InstalledPlugin
+import com.muedsa.plugscape.core.PluginExecutionSettings
 import com.muedsa.plugscape.core.PluginManager
 import com.muedsa.plugscape.core.SourceHealth
 import com.muedsa.plugscape.core.SourceSearchStatus
@@ -163,6 +164,23 @@ class SearchCoordinatorTest {
         val results = coordinator.search("q").toList()
 
         assertEquals(SourceSearchStatus.TIMEOUT, results.single().status)
+    }
+
+    @Test
+    fun zeroExecutionTimeoutLetsSearchRunPastTheLargestFiniteLimit() = runTest {
+        val gateway = object : FakeGateway() {
+            override suspend fun search(plugin: InstalledPlugin, query: String, page: Int): SearchResult {
+                delay(301_000)
+                return SearchResult()
+            }
+        }
+        val coordinator = SearchCoordinator(
+            manager = FakeManager(listOf(plugin("slow"))),
+            gateway = gateway,
+            timeout = PluginExecutionSettings(timeoutSeconds = 0).timeout,
+        )
+
+        assertEquals(SourceSearchStatus.SUCCESS, coordinator.search("q").toList().single().status)
     }
 
     @Test

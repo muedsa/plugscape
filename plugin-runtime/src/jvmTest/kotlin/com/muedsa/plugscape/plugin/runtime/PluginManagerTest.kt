@@ -1,5 +1,7 @@
 package com.muedsa.plugscape.plugin.runtime
 
+import com.muedsa.js.runtime.exception.ExecutionLimitException
+import com.muedsa.plugscape.core.PluginExecutionSettings
 import com.muedsa.plugscape.core.SourceHealth
 import com.muedsa.plugscape.plugin.api.PluginCapabilities
 import com.muedsa.plugscape.plugin.api.PluginChannel
@@ -19,9 +21,70 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class PluginManagerTest {
+
+    @Test
+    fun appliesConfiguredStepLimitToInstallationAndContentSessions() = runBlocking {
+        val root = Files.createTempDirectory("plugscape-execution-budget").toFile()
+        val strict = PluginExecutionSettings(maxStepsMillions = 1)
+        var execution = strict
+        val manager = DefaultPluginManager(
+            dataDir = root.resolve("data").absolutePath,
+            executionSettings = { execution },
+        )
+        try {
+            val source = root.resolve("source").apply { mkdirs() }
+            source.resolve("plugin.json").writeText(Json.encodeToString(
+                PluginManifest(
+                    id = "com.example.budget",
+                    name = "入口步数测试",
+                    version = "1.0.0",
+                    apiVersion = "1.0",
+                ),
+            ))
+            source.resolve("main.js").writeText(
+                """
+                import { defineSource } from "@plugscape/sdk";
+
+                let count = 0;
+                for (let i = 0; i < 200000; i++) {
+                  count += 1;
+                }
+                export default defineSource({
+                  search() { return { items: [{ id: "count", title: String(count) }] }; },
+                });
+                """.trimIndent(),
+            )
+
+            // 用同一安装器和入口验证调整预算后可以重试，也验证运行时不会回落到固定预算。
+            val installFailure = assertFailsWith<InstallException> { manager.installFromDirectory(source.absolutePath) }
+            assertEquals(InstallErrorCode.VERIFY_FAILED, installFailure.code)
+            execution = strict.copy(maxStepsMillions = 0)
+            val plugin = manager.installFromDirectory(source.absolutePath)
+
+            val restricted = PluginContentService(manager, executionSettings = strict)
+            try {
+                val failure = assertFailsWith<PluginError.Timeout> { restricted.search(plugin, "", 1) }
+                val limit = assertIs<ExecutionLimitException>(failure.cause)
+                assertEquals("maxSteps", limit.limitName)
+                assertEquals(strict.maxSteps, limit.limitValue)
+            } finally {
+                restricted.close()
+            }
+
+            val service = PluginContentService(manager)
+            try {
+                assertEquals("200000", service.search(plugin, "", 1).items.single().title)
+            } finally {
+                service.close()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 
     @Test
     fun keepsDisabledStateAfterRestartAndUpgrade() = runBlocking {

@@ -2,6 +2,7 @@ package com.muedsa.plugscape
 
 import com.muedsa.plugscape.core.AppSettings
 import com.muedsa.plugscape.core.DanmakuSettings
+import com.muedsa.plugscape.core.PluginExecutionSettings
 import com.muedsa.plugscape.plugin.api.ChannelRef
 import java.io.File
 import java.util.Properties
@@ -24,6 +25,10 @@ class DesktopSettingsStore(private val file: File) {
                     ?.coerceIn(DanmakuSettings.PercentRange) ?: defaultDanmaku.screenPercent,
                 opacityPercent = properties.getProperty("danmaku.opacityPercent")?.toIntOrNull()
                     ?.coerceIn(DanmakuSettings.PercentRange) ?: defaultDanmaku.opacityPercent,
+            ),
+            pluginExecution = PluginExecutionSettings.fromStored(
+                timeoutSeconds = properties.getProperty("plugin.executionTimeoutSeconds")?.toIntOrNull(),
+                maxStepsMillions = properties.getProperty("plugin.maxStepsMillions")?.toIntOrNull(),
             ),
             autoCheckUpdates = properties.getProperty("update.autoCheck", "true").toBoolean(),
             allowBetaUpdates = properties.getProperty("update.allowBeta", "false").toBoolean(),
@@ -50,6 +55,8 @@ class DesktopSettingsStore(private val file: File) {
             setProperty("danmaku.scalePercent", settings.danmaku.scalePercent.toString())
             setProperty("danmaku.screenPercent", settings.danmaku.screenPercent.toString())
             setProperty("danmaku.opacityPercent", settings.danmaku.opacityPercent.toString())
+            setProperty("plugin.executionTimeoutSeconds", settings.pluginExecution.timeoutSeconds.toString())
+            setProperty("plugin.maxStepsMillions", settings.pluginExecution.maxStepsMillions.toString())
             setProperty("update.autoCheck", settings.autoCheckUpdates.toString())
             setProperty("update.allowBeta", settings.allowBetaUpdates.toString())
             setProperty("accelerator.github", settings.githubAcceleratorEnabled.toString())

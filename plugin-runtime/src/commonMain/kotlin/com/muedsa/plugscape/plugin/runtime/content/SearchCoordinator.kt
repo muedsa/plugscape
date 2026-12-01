@@ -1,5 +1,6 @@
 package com.muedsa.plugscape.plugin.runtime.content
 
+import com.muedsa.plugscape.core.PluginExecutionSettings
 import com.muedsa.plugscape.core.PluginManager
 import com.muedsa.plugscape.core.SourceHealth
 import com.muedsa.plugscape.core.SourceSearchGateway
@@ -8,6 +9,7 @@ import com.muedsa.plugscape.core.SourceSearchStatus
 import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.plugin.api.PluginError
+import com.muedsa.plugscape.plugin.runtime.withPluginTimeoutOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
@@ -15,9 +17,7 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Duration
-import kotlin.time.Duration.Companion.seconds
 
 /**
  * 聚合搜索应用全局搜索设置，插件内搜索检查当前插件的搜索能力。两者都跳过禁用来源并限制并发。
@@ -27,7 +27,7 @@ class SearchCoordinator(
     private val manager: PluginManager,
     private val gateway: ContentGateway,
     private val concurrency: Int = 4,
-    private val timeout: Duration = 8.seconds,
+    private val timeout: Duration = PluginExecutionSettings.Default.timeout,
 ) : SourceSearchGateway {
 
     override fun search(query: String, page: Int, sourceId: String?): Flow<SourceSearchResult> =
@@ -69,7 +69,7 @@ class SearchCoordinator(
         page: Int,
         plugin: com.muedsa.plugscape.core.InstalledPlugin,
     ): SourceSearchResult = try {
-        withTimeoutOrNull(timeout) {
+        withPluginTimeoutOrNull(timeout) {
             val search = gateway.search(plugin, query, page)
             SourceSearchResult(
                 sourceId = sourceId,

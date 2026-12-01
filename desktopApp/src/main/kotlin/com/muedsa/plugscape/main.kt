@@ -2,6 +2,7 @@ package com.muedsa.plugscape
 
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +51,7 @@ import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.painterResource
 
@@ -69,12 +71,13 @@ fun main() {
     val watchStore = SqlWatchStore(database, imageProtection = protection)
     val favoriteStore = SqlFavoriteStore(database, imageProtection = protection)
 
+    val settingsStore = DesktopSettingsStore(File(dataDir, "settings.properties"))
+    val settingsState = MutableStateFlow(settingsStore.load())
     val manager = DefaultPluginManager(
         dataDir = dataDir,
         store = SqlPluginVersionStore(database),
+        executionSettings = { settingsState.value.pluginExecution },
     )
-    val settingsStore = DesktopSettingsStore(File(dataDir, "settings.properties"))
-    val initialSettings = settingsStore.load()
 
     val coordinator = PluginUpdateCoordinator(
         manager = manager,
@@ -88,7 +91,7 @@ fun main() {
 
     application {
         val scope = rememberCoroutineScope()
-        var settings by remember { mutableStateOf(initialSettings) }
+        val settings by settingsState.collectAsState()
         var sources by remember { mutableStateOf(manager.installed()) }
         var updates by remember { mutableStateOf(coordinator.availableUpdates(sources)) }
         var checksInProgress by remember { mutableIntStateOf(0) }
@@ -135,10 +138,15 @@ fun main() {
             onDispose { scheduler.stop() }
         }
 
-        val contentService = remember {
-            PluginContentService(manager, data = PluginDataStores.persistent(dataDir, protection))
+        val data = remember { PluginDataStores.persistent(dataDir, protection) }
+        val execution = settings.pluginExecution
+        // 引擎的步数预算在会话创建时确定。修改设置后回收旧会话，复用同一份插件数据仓库。
+        val contentService = remember(execution) {
+            PluginContentService(manager, executionSettings = execution, data = data)
         }
-        val searchCoordinator = remember { SearchCoordinator(manager, contentService) }
+        val searchCoordinator = remember(contentService) {
+            SearchCoordinator(manager, contentService, timeout = execution.timeout)
+        }
         LaunchedEffect(contentService, sources) { contentService.releaseInactiveSessions() }
         LaunchedEffect(contentService) {
             try {
@@ -336,7 +344,7 @@ fun main() {
                 },
                 onSaveSettings = { saved ->
                     settingsStore.save(saved)
-                    settings = saved
+                    settingsState.value = saved
                     refresh()
                     message = "设置已保存"
                 },

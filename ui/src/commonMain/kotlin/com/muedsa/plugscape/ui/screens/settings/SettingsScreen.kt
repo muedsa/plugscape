@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.muedsa.plugscape.core.AppSettings
 import com.muedsa.plugscape.core.DanmakuSettings
+import com.muedsa.plugscape.core.PluginExecutionSettings
 import com.muedsa.plugscape.ui.components.rememberTvFocus
 import kotlin.math.roundToInt
 
@@ -39,6 +40,7 @@ internal fun ColumnScope.SettingsScreen(
     onSaveSettings: (AppSettings) -> Unit,
 ) {
     var danmaku by remember(settings) { mutableStateOf(settings.danmaku) }
+    var pluginExecution by remember(settings) { mutableStateOf(settings.pluginExecution) }
     var autoCheck by remember(settings) { mutableStateOf(settings.autoCheckUpdates) }
     var allowBeta by remember(settings) { mutableStateOf(settings.allowBetaUpdates) }
     var githubEnabled by remember(settings) { mutableStateOf(settings.githubAcceleratorEnabled) }
@@ -53,14 +55,39 @@ internal fun ColumnScope.SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text("弹幕", style = MaterialTheme.typography.titleMedium)
-        PercentageSetting("弹幕缩放", danmaku.scalePercent, DanmakuSettings.ScaleRange, isTv) {
+        IntegerSetting("弹幕缩放", danmaku.scalePercent, DanmakuSettings.ScaleRange, "%", isTv) {
             danmaku = danmaku.copy(scalePercent = it)
         }
-        PercentageSetting("弹幕屏占比", danmaku.screenPercent, DanmakuSettings.PercentRange, isTv) {
+        IntegerSetting("弹幕屏占比", danmaku.screenPercent, DanmakuSettings.PercentRange, "%", isTv) {
             danmaku = danmaku.copy(screenPercent = it)
         }
-        PercentageSetting("弹幕透明度", danmaku.opacityPercent, DanmakuSettings.PercentRange, isTv) {
+        IntegerSetting("弹幕透明度", danmaku.opacityPercent, DanmakuSettings.PercentRange, "%", isTv) {
             danmaku = danmaku.copy(opacityPercent = it)
+        }
+
+        Spacer(Modifier.height(4.dp))
+        Text("插件执行", style = MaterialTheme.typography.titleMedium)
+        IntegerSetting(
+            label = "单次执行时限",
+            value = pluginExecution.timeoutSeconds,
+            range = PluginExecutionSettings.TimeoutRange,
+            unitSuffix = " 秒",
+            isTv = isTv,
+            steps = PluginExecutionSettings.TimeoutRange.last / PluginExecutionSettings.TimeoutStepSeconds - 1,
+            zeroLabel = "无限制",
+        ) {
+            pluginExecution = pluginExecution.copy(timeoutSeconds = it)
+        }
+        IntegerSetting(
+            label = "脚本步数上限",
+            value = pluginExecution.maxStepsMillions,
+            range = PluginExecutionSettings.StepLimitRange,
+            unitSuffix = " 百万步",
+            isTv = isTv,
+            steps = PluginExecutionSettings.StepLimitRange.count() - 2,
+            zeroLabel = "无限制",
+        ) {
+            pluginExecution = pluginExecution.copy(maxStepsMillions = it)
         }
 
         Spacer(Modifier.height(4.dp))
@@ -96,6 +123,7 @@ internal fun ColumnScope.SettingsScreen(
                 onSaveSettings(
                     settings.copy(
                         danmaku = danmaku,
+                        pluginExecution = pluginExecution,
                         autoCheckUpdates = autoCheck,
                         allowBetaUpdates = allowBeta,
                         githubAcceleratorEnabled = githubEnabled,
@@ -112,28 +140,33 @@ internal fun ColumnScope.SettingsScreen(
 }
 
 @Composable
-private fun PercentageSetting(
+private fun IntegerSetting(
     label: String,
-    percent: Int,
+    value: Int,
     range: IntRange,
+    unitSuffix: String,
     isTv: Boolean,
-    onPercentChange: (Int) -> Unit,
+    steps: Int = 0,
+    zeroLabel: String? = null,
+    onValueChange: (Int) -> Unit,
 ) {
+    val formattedValue = zeroLabel?.takeIf { value == 0 } ?: "$value$unitSuffix"
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(label, modifier = Modifier.weight(1f))
-            Text("$percent%", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(formattedValue, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Slider(
-            value = percent.toFloat(),
-            onValueChange = { onPercentChange(it.roundToInt()) },
+            value = value.toFloat(),
+            onValueChange = { onValueChange(it.roundToInt()) },
             valueRange = range.first.toFloat()..range.last.toFloat(),
+            steps = steps,
             modifier = Modifier
                 .fillMaxWidth()
                 .rememberTvFocus(isTv)
                 .semantics {
                     contentDescription = label
-                    stateDescription = "$percent%"
+                    stateDescription = formattedValue
                 },
         )
     }

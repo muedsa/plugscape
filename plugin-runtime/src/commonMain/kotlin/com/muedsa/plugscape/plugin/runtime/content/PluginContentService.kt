@@ -1,6 +1,7 @@
 package com.muedsa.plugscape.plugin.runtime.content
 
 import com.muedsa.plugscape.core.InstalledPlugin
+import com.muedsa.plugscape.core.PluginExecutionSettings
 import com.muedsa.plugscape.core.PluginManager
 import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
@@ -47,8 +48,6 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
-import kotlin.time.Duration
-import kotlin.time.Duration.Companion.seconds
 
 /** 宿主使用的内容访问接口。每次调用都携带已安装插件，供运行时确定数据来源。 */
 interface ContentGateway {
@@ -86,7 +85,7 @@ class PluginContentService(
         ignoreUnknownKeys = true
         isLenient = true
     },
-    private val callTimeout: Duration = 15.seconds,
+    private val executionSettings: PluginExecutionSettings = PluginExecutionSettings.Default,
     private val data: PluginDataStores = PluginDataStores(),
     private val httpClientFactory: () -> HttpClient = ::createPlatformHttpClient,
 ) : ContentGateway, SourceGateway, PluginPageGateway {
@@ -393,11 +392,12 @@ class PluginContentService(
             pluginId = plugin.manifest.id,
             entrySource = manager.entrySource(plugin),
             entryName = plugin.manifest.entry,
-            callTimeout = callTimeout,
+            callTimeout = executionSettings.timeout,
             httpClientFactory = httpClientFactory,
             data = data,
             settingDefaults = settingDefaults(plugin),
             permissions = plugin.manifest.permissions,
+            maxExecutionSteps = executionSettings.maxSteps,
         )
         try {
             session.initialize()

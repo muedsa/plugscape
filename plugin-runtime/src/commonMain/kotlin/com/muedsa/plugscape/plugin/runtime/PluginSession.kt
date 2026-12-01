@@ -22,6 +22,7 @@ import com.muedsa.js.runtime.value.JSString
 import com.muedsa.js.runtime.value.JSUndefined
 import com.muedsa.js.runtime.value.JSValue
 import com.muedsa.js.runtime.value.PropertyKey
+import com.muedsa.plugscape.core.PluginExecutionSettings
 import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.plugin.api.PageSpec
@@ -38,6 +39,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -47,7 +49,6 @@ import kotlinx.serialization.json.Json
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration
-import kotlin.time.Duration.Companion.seconds
 
 /**
  * 一次插件会话持有独立的 JS 引擎、宿主桥、HTTP 客户端和协程作用域。
@@ -57,13 +58,13 @@ class PluginSession(
     private val pluginId: String,
     private val entrySource: String,
     private val entryName: String = "main.js",
-    private val callTimeout: Duration = 10.seconds,
+    private val callTimeout: Duration = PluginExecutionSettings.Default.timeout,
     private val httpClientFactory: () -> HttpClient = ::createPlatformHttpClient,
     private val data: PluginDataStores = PluginDataStores(),
     private val cookies: CookiesStorage = PluginCookiesStorage(pluginId, data.cookies),
     private val settingDefaults: Map<String, String> = emptyMap(),
     private val permissions: Set<PluginPermission> = emptySet(),
-    private val maxExecutionSteps: Long = 5_000_000,
+    private val maxExecutionSteps: Long? = PluginExecutionSettings.Default.maxSteps,
 ) {
 
     private var engine: Engine? = null
@@ -86,7 +87,7 @@ class PluginSession(
             override fun schedule(delayMillis: Long, block: suspend () -> Unit) = scheduler.schedule(delayMillis) {
                 // 定时任务可能在两次宿主调用之间运行，等到开始执行时再计时。
                 try {
-                    withTimeoutOrNull(callTimeout) { block() }
+                    withPluginTimeoutOrNull(callTimeout) { block() }
                 } catch (_: ExecutionLimitException) {
                     // 活跃的引擎入口会读取共享的超限状态，避免调度线程重复抛出。
                 }
@@ -262,6 +263,19 @@ class PluginSession(
             val scriptError = (failure as? JSException) ?: (failure.cause as? JSException)
             buildString {
                 append("执行 ").append(operation).append(" 失败")
+                if (failure is PluginError.Timeout) {
+                    val timeLimit = if (callTimeout == Duration.INFINITE) {
+                        "无限制"
+                    } else {
+                        "${callTimeout.inWholeMilliseconds} 毫秒"
+                    }
+                    append("，会话时限 ").append(timeLimit)
+                    // 引擎有多种预算。记录结构化上限可以区分步数耗尽、其他引擎限制和超时。
+                    (failure.cause as? ExecutionLimitException)?.let { limit ->
+                        append("，引擎限制 ").append(limit.limitName).append('=').append(limit.limitValue)
+                        append("，触发值 ").append(limit.actualValue)
+                    }
+                }
                 scriptError?.stack?.asReversed()?.take(8)?.forEach { frame ->
                     append("\n    JS ").append(frame.functionName).append(" (").append(frame.sourceInfo.name)
                     frame.range?.start?.let { start ->
@@ -277,7 +291,7 @@ class PluginSession(
     private suspend fun <T : Any> executeBounded(method: String, block: suspend () -> T): T =
         withContext(Dispatchers.Default) {
             try {
-                withTimeoutOrNull(callTimeout) { executionLock.withLock { block() } }
+                withPluginTimeoutOrNull(callTimeout) { executionLock.withLock { block() } }
                     ?: throw PluginError.Timeout(method)
             } catch (error: ExecutionLimitException) {
                 throw PluginError.Timeout(method, error)
@@ -373,3 +387,9 @@ class PluginSession(
         )
     }
 }
+
+/** 关闭时间限制时保留结构化的协程作用域，跳过计时器并继续支持上游取消。 */
+internal suspend fun <T : Any> withPluginTimeoutOrNull(
+    timeout: Duration,
+    block: suspend CoroutineScope.() -> T,
+): T? = if (timeout == Duration.INFINITE) coroutineScope(block) else withTimeoutOrNull(timeout, block)

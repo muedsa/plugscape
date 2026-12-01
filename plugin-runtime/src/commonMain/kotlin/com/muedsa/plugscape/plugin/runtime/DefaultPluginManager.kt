@@ -1,6 +1,7 @@
 package com.muedsa.plugscape.plugin.runtime
 
 import com.muedsa.plugscape.core.InstalledPlugin
+import com.muedsa.plugscape.core.PluginExecutionSettings
 import com.muedsa.plugscape.core.PluginManager
 import com.muedsa.plugscape.core.SourceHealth
 import com.muedsa.plugscape.core.logFailure
@@ -39,6 +40,7 @@ class DefaultPluginManager(
         file = dataDir.toPath() / "plugin-versions.json",
         fileSystem = fileSystem,
     ),
+    private val executionSettings: () -> PluginExecutionSettings = { PluginExecutionSettings.Default },
 ) : PluginManager {
 
     private val pluginState = FilePluginDataStore(dataDir.toPath() / "plugin-state", fileSystem = fileSystem)
@@ -137,11 +139,15 @@ class DefaultPluginManager(
         val manifest = readManifest(directory)
         val entry = PluginManifestValidator.entryFile(manifest, directory, fileSystem)
         val source = fileSystem.read(entry) { readUtf8() }
+        // 安装器的生命周期覆盖多次设置修改，入口校验开始时才获取当前设置。
+        val execution = executionSettings()
         val session = PluginSession(
             pluginId = record.pluginId,
             entrySource = source,
             entryName = manifest.entry,
+            callTimeout = execution.timeout,
             permissions = manifest.permissions,
+            maxExecutionSteps = execution.maxSteps,
         )
         try {
             session.initialize()
