@@ -24,6 +24,7 @@
             android:required="false" />
 
     <application
+            android:name=".PlugscapeApplication"
             android:allowBackup="true"
             android:banner="@drawable/tv_banner"
             android:icon="@mipmap/ic_launcher"

@@ -23,7 +23,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
-import app.cash.sqldelight.driver.android.AndroidSqliteDriver
 import com.muedsa.plugscape.core.AppSettings
 import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
@@ -32,7 +31,6 @@ import com.muedsa.plugscape.plugin.runtime.DefaultPluginManager
 import com.muedsa.plugscape.plugin.runtime.DownloadUrlResolver
 import com.muedsa.plugscape.plugin.runtime.content.PluginContentService
 import com.muedsa.plugscape.plugin.runtime.content.SearchCoordinator
-import com.muedsa.plugscape.plugin.runtime.db.PluginDatabase
 import com.muedsa.plugscape.plugin.runtime.db.SqlFavoriteStore
 import com.muedsa.plugscape.plugin.runtime.db.SqlWatchStore
 import com.muedsa.plugscape.plugin.runtime.install.GitPluginInstallService
@@ -72,8 +70,7 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
 
-        val driver = AndroidSqliteDriver(PluginDatabase.Schema, this, "plugscape.db")
-        val database = PluginDatabase(driver)
+        val database = (application as PlugscapeApplication).database
         val watchStore = SqlWatchStore(database, imageProtection = androidPluginDataProtection)
         val favoriteStore = SqlFavoriteStore(database, imageProtection = androidPluginDataProtection)
         val settingsStore = AndroidSettingsStore(this)
