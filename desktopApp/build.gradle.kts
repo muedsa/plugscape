@@ -46,6 +46,14 @@ compose.desktop {
     application {
         mainClass = "com.muedsa.plugscape.MainKt"
 
+        buildTypes.release.proguard {
+            // Release 打包需使用支持 Kotlin 2.4 的 ProGuard。
+            version.set(libs.versions.proguard)
+            // Vibe JS 的协程字节码在优化阶段会触发栈计算异常，Release 仅做检查和裁剪。
+            optimize.set(false)
+            configurationFiles.from(project.file("packaging/proguard-rules.pro"))
+        }
+
         jvmArgs += listOf(
             // 如果在部分 Linux 桌面遇到画面撕裂或透明窗口异常，可指定 OpenGL 渲染模式
             // "-Dskiko.renderApi=OPENGL",
@@ -57,7 +65,8 @@ compose.desktop {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Deb)
             packageName = "Plugscape"
             packageVersion = "1.0.0"
-            modules("jdk.httpserver", "java.net.http")
+            // SQLDelight 在桌面端通过 JDBC 初始化本地数据库，应用镜像也需要包含该模块。
+            modules("jdk.httpserver", "java.net.http", "java.sql")
 
             // Linux 安装包和 Compose 窗口共用 PNG，其他安装包使用平台的多尺寸图标。
             linux {

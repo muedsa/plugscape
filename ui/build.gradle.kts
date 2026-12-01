@@ -42,7 +42,9 @@ kotlin {
         }
         jvmMain.dependencies {
             implementation(fileTree("libs") { include("tdanmaku-jvm-0.2.2.jar") })
-            implementation(libs.coil.networkOkhttp)
+            // 桌面图片请求复用插件运行时使用的 Ktor Java 引擎。
+            implementation(libs.coil.networkKtor)
+            implementation(libs.ktor.client.java)
             implementation(libs.zxing.core)
         }
         commonMain.dependencies {
