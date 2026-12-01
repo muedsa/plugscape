@@ -1,5 +1,8 @@
 package com.muedsa.plugscape.ui.screens.sources
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,8 +15,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -25,6 +30,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -32,11 +38,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.muedsa.plugscape.core.EpisodeProgress
@@ -53,10 +62,13 @@ import com.muedsa.plugscape.plugin.api.PageSpec
 import com.muedsa.plugscape.plugin.api.PluginError
 import com.muedsa.plugscape.plugin.api.PluginPageEntry
 import com.muedsa.plugscape.plugin.api.SourceGateway
+import com.muedsa.plugscape.ui.components.LocalTvFocus
 import com.muedsa.plugscape.ui.components.MediaCard
 import com.muedsa.plugscape.ui.components.MediaGridMode
 import com.muedsa.plugscape.ui.components.MediaGridRow
+import com.muedsa.plugscape.ui.components.MediaGridRowLayout
 import com.muedsa.plugscape.ui.components.MediaGridSpacing
+import com.muedsa.plugscape.ui.components.TvFocusHistory
 import com.muedsa.plugscape.ui.components.isCompactWindow
 import com.muedsa.plugscape.ui.components.mediaGridMode
 import com.muedsa.plugscape.ui.components.mediaGridRows
@@ -64,11 +76,16 @@ import com.muedsa.plugscape.ui.components.mediaPageHorizontalPadding
 import com.muedsa.plugscape.ui.components.mediaSection
 import com.muedsa.plugscape.ui.components.rememberTvFocus
 import com.muedsa.plugscape.ui.components.requestFocusOnPlacement
+import com.muedsa.plugscape.ui.platform.PlatformBackHandler
 import com.muedsa.plugscape.ui.screens.library.LibraryContent
 import com.muedsa.plugscape.ui.screens.library.LibraryPage
 import com.muedsa.plugscape.ui.screens.search.SearchScreen
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+
+private const val CATALOG_PREFETCH_ROWS = 2
+private const val CATALOG_FILTERS_KEY = "catalog-filters"
 
 private enum class BrowseTab(val title: String) {
     HOME("首页"),
@@ -89,9 +106,9 @@ internal fun PluginBrowseScreen(
     onOpenMedia: (String, EpisodeProgress?) -> Unit,
     onOpenPage: ((String) -> Unit)?,
     onAuthenticate: ((PageSpec?, () -> Unit) -> Unit)?,
+    active: Boolean,
     isTv: Boolean = false,
 ) {
-    val scope = rememberCoroutineScope()
     val sourceId = plugin.manifest.id
     val capabilities = plugin.manifest.capabilities
     val tabs = BrowseTab.entries.filter { tab ->
@@ -117,15 +134,16 @@ internal fun PluginBrowseScreen(
     var selection by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
     var catalogItems by remember { mutableStateOf<List<MediaSummary>>(emptyList()) }
     var catalogNext by remember { mutableStateOf<String?>(null) }
+    val consumedCatalogCursors = remember { mutableSetOf<String>() }
     var resultSelection by remember { mutableStateOf<Map<String, List<String>>?>(null) }
-    var catalogFocusItem by remember { mutableStateOf<Int?>(null) }
+    val catalogListState = rememberLazyListState()
+    var focusFirstCatalogResult by remember { mutableStateOf(false) }
     var homeLoading by remember { mutableStateOf(capabilities.home) }
-    var catalogLoadsInProgress by remember { mutableIntStateOf(0) }
-    val catalogLoading = catalogLoadsInProgress > 0
+    var catalogConfigLoading by remember { mutableStateOf(false) }
+    var catalogRequest by remember { mutableStateOf<CatalogRequest?>(null) }
     var homeError by remember { mutableStateOf<String?>(null) }
-    var catalogError by remember { mutableStateOf<String?>(null) }
+    var catalogFailure by remember { mutableStateOf<CatalogFailure?>(null) }
     var homeAuth by remember { mutableStateOf<BrowseAuthRequest?>(null) }
-    var catalogAuth by remember { mutableStateOf<BrowseAuthRequest?>(null) }
     var homeRetry by remember { mutableIntStateOf(0) }
     var catalogRetry by remember { mutableIntStateOf(0) }
 
@@ -149,69 +167,85 @@ internal fun PluginBrowseScreen(
         }
     }
 
-    LaunchedEffect(tab, catalogRetry) {
-        if (tab == BrowseTab.CATALOG && catalogConfig == null) {
-            catalogLoadsInProgress += 1
-            catalogError = null
-            catalogAuth = null
-            try {
-                runCatchingCancellable { gateway.catalogConfig(sourceId) }
-                    .onSuccess { config ->
-                        catalogConfig = config
-                        selection = config.groups.associate { group ->
-                            group.key to group.options.filter { it.selected }.map { it.value }
-                        }
-                    }
-                    .onFailure { failure ->
-                        catalogError = failure.message ?: "目录配置加载失败"
-                        if (failure is PluginError.AuthRequired) {
-                            catalogAuth = BrowseAuthRequest(failure.page) { catalogRetry++ }
-                        }
-                    }
-            } finally {
-                catalogLoadsInProgress -= 1
-            }
+    /** 新查询可以打断正在进行的预取，同一查询同时只请求一页。 */
+    fun loadCatalog(reset: Boolean) {
+        val pending = catalogRequest
+        if (catalogConfigLoading || (pending != null && (!reset || pending.cursor == null))) return
+        val cursor = if (reset) null else {
+            catalogNext?.takeIf { resultSelection == selection } ?: return
         }
+        if (reset) {
+            resultSelection = null
+            catalogNext = null
+            focusFirstCatalogResult = false
+            catalogListState.requestScrollToItem(0)
+        }
+        catalogFailure = null
+        catalogRequest = CatalogRequest(selection, cursor)
     }
 
-    /**
-     * 查询时从空游标开始并替换结果，加载更多时按原样转交上一页返回的游标并追加结果。
-     * TV 加载完成后记住首个新增条目，供目录列表滚动和恢复焦点。
-     */
-    fun loadCatalog(reset: Boolean) {
-        if (catalogLoadsInProgress > 0) return
-        val requestSelection = selection
-        val cursor = if (reset) {
-            null
-        } else {
-            catalogNext?.takeIf { resultSelection == requestSelection } ?: return
+    LaunchedEffect(tab, catalogRetry) {
+        if (tab != BrowseTab.CATALOG || catalogConfig != null) return@LaunchedEffect
+        catalogConfigLoading = true
+        catalogFailure = null
+        val config = try {
+            runCatchingCancellable { gateway.catalogConfig(sourceId) }
+                .onFailure { failure ->
+                    val auth = (failure as? PluginError.AuthRequired)?.let {
+                        BrowseAuthRequest(it.page) { catalogRetry++ }
+                    }
+                    catalogFailure = CatalogFailure(failure.message ?: "目录配置加载失败", auth = auth)
+                }
+                .getOrNull()
+        } finally {
+            catalogConfigLoading = false
+        } ?: return@LaunchedEffect
+
+        // 首次取得配置后按插件的默认选项查询。切回目录页时直接复用当前筛选与结果。
+        selection = config.groups.associate { group ->
+            group.key to group.options.filter { it.selected }.map { it.value }
         }
-        catalogLoadsInProgress += 1
-        catalogError = null
-        catalogAuth = null
-        scope.launch {
-            try {
-                val page = gateway.catalog(sourceId, requestSelection, cursor)
-                // 查询期间仍可调整筛选条件；只接收与当前筛选一致的响应。
-                if (selection != requestSelection) return@launch
-                val firstAddedIndex = if (reset) 0 else catalogItems.size
-                catalogItems = if (reset) page.items else catalogItems + page.items
-                catalogNext = page.next
-                resultSelection = requestSelection
-                if (isTv) {
-                    catalogFocusItem = firstAddedIndex.coerceAtMost(catalogItems.lastIndex).takeIf { it >= 0 }
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                if (selection != requestSelection) return@launch
-                catalogError = failure.message ?: "目录加载失败"
-                if (failure is PluginError.AuthRequired) {
-                    catalogAuth = BrowseAuthRequest(failure.page) { loadCatalog(reset) }
-                }
-            } finally {
-                catalogLoadsInProgress -= 1
+        catalogConfig = config
+        loadCatalog(reset = true)
+    }
+
+    val request = catalogRequest
+    LaunchedEffect(request) {
+        if (request == null) return@LaunchedEffect
+        val cursor = request.cursor
+        try {
+            val page = gateway.catalog(sourceId, request.selection, cursor)
+            // 筛选改动或新查询会取消旧协程。再核对请求身份，避免迟到的响应回写界面。
+            if (catalogRequest !== request || selection != request.selection) return@LaunchedEffect
+            if (cursor == null) {
+                catalogItems = page.items
+                consumedCatalogCursors.clear()
+                focusFirstCatalogResult = isTv && page.items.isNotEmpty()
+            } else {
+                catalogItems = catalogItems + page.items
+                consumedCatalogCursors += cursor
             }
+            resultSelection = request.selection
+            // 自动预取会沿游标继续。插件重复给出已消费的游标时，到此结束分页。
+            catalogNext = page.next?.takeUnless(consumedCatalogCursors::contains)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (catalogRequest !== request || selection != request.selection) return@LaunchedEffect
+            val auth = (failure as? PluginError.AuthRequired)?.let {
+                BrowseAuthRequest(it.page) {
+                    if (selection == request.selection && (cursor == null || catalogNext == cursor)) {
+                        loadCatalog(reset = cursor == null)
+                    }
+                }
+            }
+            catalogFailure = CatalogFailure(
+                message = failure.message ?: if (cursor == null) "目录加载失败" else "下一页加载失败",
+                append = cursor != null,
+                auth = auth,
+            )
+        } finally {
+            if (catalogRequest === request) catalogRequest = null
         }
     }
 
@@ -263,7 +297,7 @@ internal fun PluginBrowseScreen(
 
             val auth = when (tab) {
                 BrowseTab.HOME -> homeAuth
-                BrowseTab.CATALOG -> catalogAuth
+                BrowseTab.CATALOG -> catalogFailure?.takeUnless { it.append }?.auth
                 else -> null
             }
             if (auth != null && onAuthenticate != null) {
@@ -275,7 +309,7 @@ internal fun PluginBrowseScreen(
 
             val showLoading = when (tab) {
                 BrowseTab.HOME -> homeLoading && home == null
-                BrowseTab.CATALOG -> catalogLoading && catalogConfig == null && catalogItems.isEmpty()
+                BrowseTab.CATALOG -> catalogConfigLoading && catalogConfig == null && catalogItems.isEmpty()
                 else -> false
             }
             if (showLoading) {
@@ -320,8 +354,11 @@ internal fun PluginBrowseScreen(
                             selection = selection,
                             items = catalogItems,
                             next = catalogNext.takeIf { resultSelection == selection },
-                            error = catalogError,
-                            loading = catalogLoading,
+                            failure = catalogFailure,
+                            querying = catalogConfigLoading || (request != null && request.cursor == null),
+                            appending = request?.cursor != null,
+                            listState = catalogListState,
+                            active = active,
                             onSelectionChange = { key, value, multiple ->
                                 val current = selection[key].orEmpty()
                                 val updated = if (multiple) {
@@ -331,16 +368,19 @@ internal fun PluginBrowseScreen(
                                 }
                                 if (updated != current) {
                                     selection = selection + (key to updated)
-                                    catalogError = null
-                                    catalogAuth = null
+                                    catalogRequest = null
+                                    catalogFailure = null
+                                    focusFirstCatalogResult = false
                                 }
                             },
                             onQuery = { loadCatalog(true) },
-                            onLoadMore = { loadCatalog(false) },
+                            onLoadNext = { loadCatalog(false) },
+                            onAuthenticate = onAuthenticate,
                             isTv = isTv,
                             compact = compact,
-                            focusItemIndex = catalogFocusItem,
-                            onFocused = { catalogFocusItem = null },
+                            focusFirstResult = focusFirstCatalogResult,
+                            onFirstResultFocused = { focusFirstCatalogResult = false },
+                            onFocusTab = { tabRequester.requestFocus() },
                             onOpen = { onOpenMedia(it.id, null) },
                         )
                     }
@@ -351,6 +391,14 @@ internal fun PluginBrowseScreen(
 }
 
 private data class BrowseAuthRequest(val page: PageSpec?, val retry: () -> Unit)
+
+private class CatalogRequest(val selection: Map<String, List<String>>, val cursor: String?)
+
+private data class CatalogFailure(
+    val message: String,
+    val append: Boolean = false,
+    val auth: BrowseAuthRequest? = null,
+)
 
 @Composable
 private fun HomeContent(
@@ -388,23 +436,31 @@ private fun HomeContent(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CatalogContent(
     config: CatalogConfig?,
     selection: Map<String, List<String>>,
     items: List<MediaSummary>,
     next: String?,
-    error: String?,
-    loading: Boolean,
+    failure: CatalogFailure?,
+    querying: Boolean,
+    appending: Boolean,
+    listState: LazyListState,
+    active: Boolean,
     onSelectionChange: (key: String, value: String, multiple: Boolean) -> Unit,
     onQuery: () -> Unit,
-    onLoadMore: () -> Unit,
+    onLoadNext: () -> Unit,
+    onAuthenticate: ((PageSpec?, () -> Unit) -> Unit)?,
     isTv: Boolean,
     compact: Boolean,
-    focusItemIndex: Int?,
-    onFocused: () -> Unit,
+    focusFirstResult: Boolean,
+    onFirstResultFocused: () -> Unit,
+    onFocusTab: () -> Unit,
     onOpen: (MediaSummary) -> Unit,
 ) {
+    val queryRequester = remember { FocusRequester() }
+    val appendFailure = failure?.takeIf { it.append }
     val filters: @Composable () -> Unit = {
         Column {
             config?.groups?.forEach { group ->
@@ -438,16 +494,17 @@ private fun CatalogContent(
             ) {
                 Button(
                     onClick = onQuery,
-                    enabled = !loading,
-                    modifier = Modifier.rememberTvFocus(isTv),
+                    enabled = !querying,
+                    modifier = (if (isTv) Modifier.focusRequester(queryRequester) else Modifier)
+                        .rememberTvFocus(isTv),
                 ) { Text("查询") }
-                if (loading) {
-                    CircularProgressIndicator(modifier = Modifier.height(20.dp).width(20.dp))
+                if (querying) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp))
                 }
             }
-            error?.let {
+            failure?.takeUnless { it.append }?.let {
                 Text(
-                    text = it,
+                    text = it.message,
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(bottom = 8.dp),
@@ -462,50 +519,156 @@ private fun CatalogContent(
         if (!scrollFilters) filters()
         BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
             val rows = remember(items, maxWidth, mode) { mediaGridRows(items, maxWidth, mode) { it } }
-            val focusRowIndex = if (focusItemIndex == null) -1 else rows.indexOfFirst { row ->
-                focusItemIndex - row.startIndex in row.items.indices
+            val firstRowKey = rows.firstOrNull()?.catalogRowKey()
+            val tailRowKeys = remember(rows) { rows.takeLast(CATALOG_PREFETCH_ROWS).map { it.catalogRowKey() } }
+            val firstCardRequester = remember { FocusRequester() }
+            var focusedRow by remember { mutableStateOf<String?>(null) }
+            val currentLoadNext by rememberUpdatedState(onLoadNext)
+
+            val canPrefetch = active && next != null && !querying && !appending && appendFailure == null
+            LaunchedEffect(canPrefetch, next, isTv, tailRowKeys) {
+                if (!canPrefetch) return@LaunchedEffect
+                // 手机和桌面观察视口，TV 观察焦点。仅用结果行的键，筛选栏和页尾状态都不计入。
+                // 空页只要还有新游标也会继续，首屏无需等用户产生一次滚动或焦点移动。
+                if (tailRowKeys.isNotEmpty()) {
+                    snapshotFlow {
+                        if (isTv) {
+                            focusedRow in tailRowKeys
+                        } else {
+                            val layout = listState.layoutInfo
+                            layout.visibleItemsInfo.any { item ->
+                                item.key in tailRowKeys && item.offset < layout.viewportEndOffset &&
+                                    item.offset + item.size > layout.viewportStartOffset
+                            }
+                        }
+                    }.first { it }
+                }
+                currentLoadNext()
             }
-            val listState = rememberLazyListState()
-            val itemRequester = remember { FocusRequester() }
-            var positioned by remember(focusItemIndex, focusRowIndex) { mutableStateOf(false) }
-            LaunchedEffect(focusItemIndex, focusRowIndex) {
-                if (focusRowIndex >= 0) {
-                    // 列数随封面档位变化。先找到新增作品所在行，再计入列表内的筛选栏。
-                    listState.scrollToItem(focusRowIndex + if (scrollFilters) 1 else 0)
-                    positioned = true
+
+            var firstResultPositioned by remember(focusFirstResult, firstRowKey) { mutableStateOf(false) }
+            LaunchedEffect(active, focusFirstResult, firstRowKey) {
+                if (active && focusFirstResult && firstRowKey != null) {
+                    // 主动查询后定位到第一张卡片，后续追加不会改变当前焦点。
+                    listState.scrollToItem(if (scrollFilters) 1 else 0)
+                    firstResultPositioned = true
                 }
             }
 
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                state = listState,
-                verticalArrangement = Arrangement.spacedBy(MediaGridSpacing),
-            ) {
-                if (scrollFilters) item(key = "catalog-filters") { filters() }
-                items(rows, key = { row -> "catalog-row:${row.startIndex}:${row.items.first().id}" }) { row ->
-                    val entries = row.items.withIndex().toList()
-                    MediaGridRow(entries, isTv = isTv, cardWidth = row.cardWidth) { (index, item), modifier ->
-                        val focus = if (row.startIndex + index == focusItemIndex && positioned) {
-                            Modifier.requestFocusOnPlacement(itemRequester, onFocused)
-                        } else Modifier
-                        MediaCard(
-                            item = item,
-                            aspect = row.aspect,
-                            modifier = modifier.then(focus),
-                            showFocus = isTv,
-                            onClick = { onOpen(item) },
-                        )
+            val scope = rememberCoroutineScope()
+            val pageFocusHistory = LocalTvFocus.current
+            val resultFocusHistory = remember(pageFocusHistory) { pageFocusHistory?.let { TvFocusHistory(it) } }
+            val platformScrollSpec = LocalBringIntoViewSpec.current
+            val catalogScrollSpec = remember(platformScrollSpec, isTv, listState) {
+                if (!isTv) platformScrollSpec else object : BringIntoViewSpec by platformScrollSpec {
+                    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+                        // TV 会对齐已可见的控件。回到顶部后的焦点已在首屏内，保持当前视口。
+                        if (!listState.canScrollBackward && offset >= 0f && offset + size <= containerSize) return 0f
+                        return platformScrollSpec.calculateScrollDistance(offset, size, containerSize)
                     }
                 }
-                if (next != null) {
-                    item {
-                        Button(
-                            onClick = onLoadMore,
-                            modifier = Modifier.rememberTvFocus(isTv),
-                        ) { Text("加载更多") }
+            }
+
+            fun focusQueryOrTab() {
+                // 筛选区高于首屏或查询暂不可用时，页签仍是顶部可达的焦点。
+                val queryVisible = !querying && listState.layoutInfo.isFullyVisible(CATALOG_FILTERS_KEY)
+                if (!queryVisible || !queryRequester.requestFocus()) onFocusTab()
+            }
+
+            PlatformBackHandler(enabled = isTv && active && listState.canScrollBackward) {
+                scope.launch {
+                    listState.scrollToItem(0)
+                    // 只给完整可见的首卡落焦，避免焦点的自动滚动把筛选栏再次带出屏幕。
+                    if (listState.layoutInfo.isFullyVisible(firstRowKey) && firstCardRequester.requestFocus()) {
+                        return@launch
+                    }
+                    focusQueryOrTab()
+                }
+            }
+
+            CompositionLocalProvider(LocalBringIntoViewSpec provides catalogScrollSpec) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    state = listState,
+                    verticalArrangement = Arrangement.spacedBy(MediaGridSpacing),
+                ) {
+                    if (scrollFilters) item(key = CATALOG_FILTERS_KEY) {
+                        // 筛选项的横向滚动继续使用平台焦点策略。
+                        CompositionLocalProvider(LocalBringIntoViewSpec provides platformScrollSpec, content = filters)
+                    }
+                    items(rows, key = { it.catalogRowKey() }) { row ->
+                        val rowKey = row.catalogRowKey()
+                        val rowFocus = if (isTv) Modifier.onFocusChanged {
+                            if (it.hasFocus) focusedRow = rowKey
+                            else if (focusedRow == rowKey) focusedRow = null
+                        } else Modifier
+                        CompositionLocalProvider(LocalTvFocus provides resultFocusHistory) {
+                            MediaGridRow(
+                                items = row.items.withIndex().toList(),
+                                modifier = rowFocus,
+                                isTv = isTv,
+                                cardWidth = row.cardWidth,
+                            ) { (index, item), modifier ->
+                                val focus = if (isTv && row.startIndex == 0 && index == 0) {
+                                    if (active && firstResultPositioned) {
+                                        Modifier.requestFocusOnPlacement(firstCardRequester, onFirstResultFocused)
+                                    } else Modifier.focusRequester(firstCardRequester)
+                                } else Modifier
+                                MediaCard(
+                                    item = item,
+                                    aspect = row.aspect,
+                                    modifier = modifier.then(focus),
+                                    showFocus = isTv,
+                                    onClick = { onOpen(item) },
+                                )
+                            }
+                        }
+                    }
+                    if (appending || appendFailure != null) {
+                        item(key = "catalog-append") {
+                            if (appending) {
+                                Row(
+                                    modifier = Modifier.padding(vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(20.dp))
+                                    Text("正在加载下一页", style = MaterialTheme.typography.bodySmall)
+                                }
+                            } else if (appendFailure != null) {
+                                val auth = appendFailure.auth?.takeIf { onAuthenticate != null }
+                                Column {
+                                    Text(
+                                        text = appendFailure.message,
+                                        color = MaterialTheme.colorScheme.error,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    TextButton(
+                                        modifier = Modifier.rememberTvFocus(isTv),
+                                        onClick = {
+                                            // 重试后按钮会移除，先把遥控器焦点交还给结果区。
+                                            if (isTv && resultFocusHistory?.restore() != true) focusQueryOrTab()
+                                            if (auth != null && onAuthenticate != null) {
+                                                onAuthenticate(auth.page, auth.retry)
+                                            } else {
+                                                onLoadNext()
+                                            }
+                                        },
+                                    ) {
+                                        Text(if (auth != null) "登录后重试" else "重试")
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
     }
+}
+
+private fun MediaGridRowLayout<MediaSummary>.catalogRowKey(): String = "catalog-row:${startIndex}:${items.first().id}"
+
+private fun LazyListLayoutInfo.isFullyVisible(key: String?): Boolean = visibleItemsInfo.any {
+    it.key == key && it.offset >= viewportStartOffset && it.offset + it.size <= viewportEndOffset
 }

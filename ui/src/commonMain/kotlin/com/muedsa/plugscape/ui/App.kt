@@ -198,6 +198,7 @@ fun App(
                                             favoriteStore = favoriteStore,
                                             watchStore = watchStore,
                                             isTv = isTv,
+                                            active = active,
                                             onOpenMedia = { mediaId, episode -> openMedia(route.pluginId, mediaId, episode) },
                                             onOpenPage = pageGateway?.let {
                                                 { pageId -> push(AppRoute.PluginPage(PluginPageRef(route.pluginId, pageId))) }
