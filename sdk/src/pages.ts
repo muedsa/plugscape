@@ -39,7 +39,7 @@ export interface PageAction {
 /**
  * 由宿主渲染的插件页面。表单、扫码、验证码和媒体卡片可通过同一页面协议组合。
  * 在 `plugin.json` 的 `pages` 中声明入口，通过 `getPage` 返回页面，通过 `onPageEvent` 处理动作。
- * `home` 等业务方法需要登录或验证时，可通过 `AUTH_REQUIRED` 错误携带页面定义。
+ * 业务方法需要登录或验证时，可通过 `AUTH_REQUIRED` 指定 `pageId` 和 `args`，宿主再调用 `getPage`。
  *
  * @example
  * ```ts

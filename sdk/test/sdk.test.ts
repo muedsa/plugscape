@@ -28,11 +28,20 @@ describe("sdk bridge", () => {
 
   it("maps a host error envelope to SourceError", async () => {
     globals.__plugscape_call = async () =>
-      JSON.stringify({ __error: true, code: "AUTH_REQUIRED", message: "login required" });
+      JSON.stringify({
+        __error: true,
+        code: "AUTH_REQUIRED",
+        message: "login required",
+        pageId: "verify",
+        args: { challengeId: "a-12" },
+      });
 
     await expect(storage.get("token")).rejects.toMatchObject({
       name: "SourceError",
       code: "AUTH_REQUIRED",
+      message: "login required",
+      pageId: "verify",
+      args: { challengeId: "a-12" },
     });
   });
 

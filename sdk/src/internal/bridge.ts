@@ -1,5 +1,4 @@
 import { SourceError, type SourceErrorCode } from "../errors.js";
-import type { PageSpec } from "../pages.js";
 
 type HostCall = (method: string, payloadJson: string) => Promise<string> | string;
 
@@ -17,7 +16,8 @@ interface HostError {
   code?: string;
   message?: string;
   retryAfterMs?: number;
-  page?: PageSpec;
+  pageId?: string;
+  args?: Record<string, string>;
   permission?: string;
 }
 
@@ -29,7 +29,8 @@ export async function call<T>(method: string, payload: unknown = {}): Promise<T>
     const error = data as HostError;
     throw new SourceError((error.code as SourceErrorCode) ?? "UNKNOWN", error.message ?? "host error", {
       retryAfterMs: error.retryAfterMs,
-      page: error.page,
+      pageId: error.pageId,
+      args: error.args,
       permission: error.permission,
     });
   }

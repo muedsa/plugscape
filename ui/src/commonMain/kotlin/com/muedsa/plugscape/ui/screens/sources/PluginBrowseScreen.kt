@@ -58,9 +58,9 @@ import com.muedsa.plugscape.plugin.api.CatalogConfig
 import com.muedsa.plugscape.plugin.api.HomeResult
 import com.muedsa.plugscape.plugin.api.MediaRow
 import com.muedsa.plugscape.plugin.api.MediaSummary
-import com.muedsa.plugscape.plugin.api.PageSpec
 import com.muedsa.plugscape.plugin.api.PluginError
 import com.muedsa.plugscape.plugin.api.PluginPageEntry
+import com.muedsa.plugscape.plugin.api.PluginPageRef
 import com.muedsa.plugscape.plugin.api.SourceGateway
 import com.muedsa.plugscape.ui.components.LocalTvFocus
 import com.muedsa.plugscape.ui.components.MediaCard
@@ -76,6 +76,8 @@ import com.muedsa.plugscape.ui.components.mediaPageHorizontalPadding
 import com.muedsa.plugscape.ui.components.mediaSection
 import com.muedsa.plugscape.ui.components.rememberTvFocus
 import com.muedsa.plugscape.ui.components.requestFocusOnPlacement
+import com.muedsa.plugscape.ui.navigation.AutoOpenPluginAuthentication
+import com.muedsa.plugscape.ui.navigation.PluginAuthenticationRequest
 import com.muedsa.plugscape.ui.platform.PlatformBackHandler
 import com.muedsa.plugscape.ui.screens.library.LibraryContent
 import com.muedsa.plugscape.ui.screens.library.LibraryPage
@@ -105,7 +107,7 @@ internal fun PluginBrowseScreen(
     watchStore: WatchStore?,
     onOpenMedia: (String, EpisodeProgress?) -> Unit,
     onOpenPage: ((String) -> Unit)?,
-    onAuthenticate: ((PageSpec?, () -> Unit) -> Unit)?,
+    onAuthenticate: ((PluginPageRef, () -> Unit) -> Boolean)?,
     active: Boolean,
     isTv: Boolean = false,
 ) {
@@ -143,7 +145,7 @@ internal fun PluginBrowseScreen(
     var catalogRequest by remember { mutableStateOf<CatalogRequest?>(null) }
     var homeError by remember { mutableStateOf<String?>(null) }
     var catalogFailure by remember { mutableStateOf<CatalogFailure?>(null) }
-    var homeAuth by remember { mutableStateOf<BrowseAuthRequest?>(null) }
+    var homeAuth by remember { mutableStateOf<PluginAuthenticationRequest?>(null) }
     var homeRetry by remember { mutableIntStateOf(0) }
     var catalogRetry by remember { mutableIntStateOf(0) }
 
@@ -160,7 +162,9 @@ internal fun PluginBrowseScreen(
                 .onSuccess { home = it }
                 .onFailure { failure ->
                     homeError = failure.message ?: "首页加载失败"
-                    if (failure is PluginError.AuthRequired) homeAuth = BrowseAuthRequest(failure.page) { homeRetry++ }
+                    homeAuth = (failure as? PluginError.AuthRequired)?.page?.let {
+                        PluginAuthenticationRequest(it) { homeRetry++ }
+                    }
                 }
         } finally {
             homeLoading = false
@@ -191,8 +195,8 @@ internal fun PluginBrowseScreen(
         val config = try {
             runCatchingCancellable { gateway.catalogConfig(sourceId) }
                 .onFailure { failure ->
-                    val auth = (failure as? PluginError.AuthRequired)?.let {
-                        BrowseAuthRequest(it.page) { catalogRetry++ }
+                    val auth = (failure as? PluginError.AuthRequired)?.page?.let {
+                        PluginAuthenticationRequest(it) { catalogRetry++ }
                     }
                     catalogFailure = CatalogFailure(failure.message ?: "目录配置加载失败", auth = auth)
                 }
@@ -232,8 +236,8 @@ internal fun PluginBrowseScreen(
             throw cancelled
         } catch (failure: Exception) {
             if (catalogRequest !== request || selection != request.selection) return@LaunchedEffect
-            val auth = (failure as? PluginError.AuthRequired)?.let {
-                BrowseAuthRequest(it.page) {
+            val auth = (failure as? PluginError.AuthRequired)?.page?.let {
+                PluginAuthenticationRequest(it) {
                     if (selection == request.selection && (cursor == null || catalogNext == cursor)) {
                         loadCatalog(reset = cursor == null)
                     }
@@ -297,12 +301,15 @@ internal fun PluginBrowseScreen(
 
             val auth = when (tab) {
                 BrowseTab.HOME -> homeAuth
-                BrowseTab.CATALOG -> catalogFailure?.takeUnless { it.append }?.auth
+                BrowseTab.CATALOG -> catalogFailure?.auth
                 else -> null
             }
-            if (auth != null && onAuthenticate != null) {
+            // 分页可能在惯性滚动中返回，先让列表完成当前滚动再切换页面。
+            val canOpenAuth = active && (tab != BrowseTab.CATALOG || !catalogListState.isScrollInProgress)
+            AutoOpenPluginAuthentication(auth, canOpenAuth, onAuthenticate)
+            if (auth != null && onAuthenticate != null && (tab != BrowseTab.CATALOG || catalogFailure?.append != true)) {
                 TextButton(
-                    onClick = { onAuthenticate(auth.page, auth.retry) },
+                    onClick = { auth.open(onAuthenticate) },
                     modifier = Modifier.rememberTvFocus(isTv),
                 ) { Text("登录此来源") }
             }
@@ -343,10 +350,9 @@ internal fun PluginBrowseScreen(
                             gateway = searchGateway,
                             sourceId = sourceId,
                             isTv = isTv,
+                            active = active,
                             onOpenMedia = { onOpenMedia(it.mediaId, null) },
-                            onAuthenticate = onAuthenticate?.let { authenticate ->
-                                { _, page, onComplete -> authenticate(page, onComplete) }
-                            },
+                            onAuthenticate = onAuthenticate,
                         )
 
                         BrowseTab.CATALOG -> CatalogContent(
@@ -390,14 +396,12 @@ internal fun PluginBrowseScreen(
     }
 }
 
-private data class BrowseAuthRequest(val page: PageSpec?, val retry: () -> Unit)
-
 private class CatalogRequest(val selection: Map<String, List<String>>, val cursor: String?)
 
 private data class CatalogFailure(
     val message: String,
     val append: Boolean = false,
-    val auth: BrowseAuthRequest? = null,
+    val auth: PluginAuthenticationRequest? = null,
 )
 
 @Composable
@@ -451,7 +455,7 @@ private fun CatalogContent(
     onSelectionChange: (key: String, value: String, multiple: Boolean) -> Unit,
     onQuery: () -> Unit,
     onLoadNext: () -> Unit,
-    onAuthenticate: ((PageSpec?, () -> Unit) -> Unit)?,
+    onAuthenticate: ((PluginPageRef, () -> Unit) -> Boolean)?,
     isTv: Boolean,
     compact: Boolean,
     focusFirstResult: Boolean,
@@ -649,7 +653,7 @@ private fun CatalogContent(
                                             // 重试后按钮会移除，先把遥控器焦点交还给结果区。
                                             if (isTv && resultFocusHistory?.restore() != true) focusQueryOrTab()
                                             if (auth != null && onAuthenticate != null) {
-                                                onAuthenticate(auth.page, auth.retry)
+                                                auth.open(onAuthenticate)
                                             } else {
                                                 onLoadNext()
                                             }

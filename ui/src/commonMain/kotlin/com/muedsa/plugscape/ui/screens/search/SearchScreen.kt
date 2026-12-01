@@ -26,6 +26,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,12 +42,14 @@ import com.muedsa.plugscape.core.SourceSearchGateway
 import com.muedsa.plugscape.core.SourceSearchResult
 import com.muedsa.plugscape.core.SourceSearchStatus
 import com.muedsa.plugscape.plugin.api.MediaRow
-import com.muedsa.plugscape.plugin.api.PageSpec
+import com.muedsa.plugscape.plugin.api.PluginPageRef
 import com.muedsa.plugscape.ui.components.MediaGridSpacing
 import com.muedsa.plugscape.ui.components.mediaGridMode
 import com.muedsa.plugscape.ui.components.mediaSection
 import com.muedsa.plugscape.ui.components.rememberTvFocus
 import com.muedsa.plugscape.ui.components.requestFocusOnPlacement
+import com.muedsa.plugscape.ui.navigation.AutoOpenPluginAuthentication
+import com.muedsa.plugscape.ui.navigation.PluginAuthenticationRequest
 import com.muedsa.plugscape.ui.screens.media.MediaTarget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -58,10 +61,11 @@ import kotlinx.coroutines.launch
 internal fun SearchScreen(
     gateway: SourceSearchGateway?,
     onOpenMedia: (MediaTarget) -> Unit,
-    onAuthenticate: ((String, PageSpec?, () -> Unit) -> Unit)?,
+    onAuthenticate: ((PluginPageRef, () -> Unit) -> Boolean)?,
     modifier: Modifier = Modifier,
     isTv: Boolean = false,
     sourceId: String? = null,
+    active: Boolean = true,
 ) {
     val scope = rememberCoroutineScope()
     val resultListState = rememberLazyListState()
@@ -144,13 +148,23 @@ internal fun SearchScreen(
         }
     }
 
-    fun loginAction(result: SourceSearchResult, page: Int): (() -> Unit)? {
-        val login = onAuthenticate?.takeIf { result.status == SourceSearchStatus.NEEDS_AUTH } ?: return null
-        val version = searchVersion
-        return { login(result.sourceId, result.authPage) { loadPage(result.sourceId, page, version) } }
-    }
-
     val current = results
+    val canOpenAuth = active && !resultListState.isScrollInProgress
+    val authActions = current.orEmpty().associate { group ->
+        val id = group.result.sourceId
+        key(id) {
+            val failure = group.pageError ?: group.result
+            val page = group.nextPage?.takeIf { group.pageError != null } ?: 1
+            val version = searchVersion
+            val request = remember(failure, page, version) {
+                failure.authPage?.takeIf { failure.status == SourceSearchStatus.NEEDS_AUTH }?.let {
+                    PluginAuthenticationRequest(it) { loadPage(id, page, version) }
+                }
+            }
+            AutoOpenPluginAuthentication(request, canOpenAuth && !group.loading, onAuthenticate)
+            id to onAuthenticate?.let { authenticate -> request?.let { { it.open(authenticate) } } }
+        }
+    }
     val firstWithMatches = if (focusResults) {
         current?.firstOrNull { it.result.sourceId == focusSourceId && it.result.hasMatches }
             ?: current?.firstOrNull { it.result.hasMatches }
@@ -256,7 +270,7 @@ internal fun SearchScreen(
                                 SearchStatusCard(
                                     result = source,
                                     isTv = isTv,
-                                    onLogin = loginAction(source, 1),
+                                    onLogin = authActions[source.sourceId],
                                     loginEnabled = !group.loading,
                                 )
                             }
@@ -268,7 +282,7 @@ internal fun SearchScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     val error = group.pageError
-                                    val login = error?.let { loginAction(it, page) }
+                                    val login = authActions[source.sourceId]
                                     TextButton(
                                         onClick = login ?: { loadPage(source.sourceId, page) },
                                         enabled = !group.loading,

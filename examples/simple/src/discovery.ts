@@ -1,6 +1,6 @@
 import { SourceError, type CatalogConfig, type CatalogPage, type ChannelContent, type MediaRow, type SearchOptions, type SearchResult } from "@plugscape/sdk";
 import { WORK_TYPES, WORKS } from "./library.js";
-import { isDemoSignedIn, loginPage } from "./login.js";
+import { isDemoSignedIn } from "./login.js";
 import { mediaRow, summarizeWork, type SpotlightLayout } from "./media.js";
 
 const CATALOG_PAGE_SIZE = 8;
@@ -82,7 +82,7 @@ export async function searchLibrary(
   const keyword = query.trim();
   if (keyword === LOGIN_QUERY) {
     if (!(await isDemoSignedIn())) {
-      throw new SourceError("AUTH_REQUIRED", "请先通过示例登录验证", { page: loginPage() });
+      throw new SourceError("AUTH_REQUIRED", "请先通过示例登录验证", { pageId: "login" });
     }
     return { items: [summarizeWork(WORKS[0], spotlightLayout)], hasMore: false };
   }

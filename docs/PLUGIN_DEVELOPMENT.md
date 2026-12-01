@@ -212,11 +212,11 @@ macOS 或 Linux 可以用 `zip -j examples/my-source/dist/my-source.zip examples
 
 通过环境变量 `NODE_AUTH_TOKEN` 提供具有 `read:packages` 权限、且可读取这两个包的 GitHub 经典个人访问令牌。在 GitHub Actions 中，如果插件仓库已有这两个包的访问权限，也可以将具有 `packages: read` 权限的 `GITHUB_TOKEN` 传给该环境变量。 [GitHub Packages 的 npm 认证说明](https://docs.github.com/packages/working-with-a-github-packages-registry/working-with-the-npm-registry#authenticating-to-github-packages)
 
-如果从上面的示例复制了 `package.json`，先移除两条 `workspace:*` 依赖。然后在插件仓库根目录安装已经发布的同一版本。以下命令以 `sdk-v1.1.0` 发布后的两个包为例。
+如果从上面的示例复制了 `package.json`，先移除两条 `workspace:*` 依赖。SDK 与测试工具使用同一版本。以下命令以 `sdk-v2.0.0` 发布后的两个包为例。
 
 ~~~sh
-pnpm add '@plugscape/sdk@npm:@muedsa/plugscape-sdk@1.1.0'
-pnpm add -D '@plugscape/testing@npm:@muedsa/plugscape-testing@1.1.0'
+pnpm add '@plugscape/sdk@npm:@muedsa/plugscape-sdk@2.0.0'
+pnpm add -D '@plugscape/testing@npm:@muedsa/plugscape-testing@2.0.0'
 ~~~
 
 通过 npm 别名，插件代码继续从 `@plugscape/sdk` 导入，Node.js 测试从 `@plugscape/testing` 导入。保留构建配置中的 `--external:@plugscape/sdk`，由应用在运行时提供 SDK。
@@ -310,29 +310,36 @@ async function requestPage(url: string) {
 1. **声明式设置。** 在清单的 `settings` 中填写字段 `key`、`type`、`label`，按需提供 `default`、`options` 和 `required`。宿主生成设置界面，用 `settings.get(key)` 读取保存后的值。
 2. **自定义页面。** 在清单的 `pages` 中声明入口。用 `getPage(pageId, args, { settings })` 返回 `PageSpec`，用 `onPageEvent(pageId, event)` 处理表单、按钮和定时轮询。页面可组合文字、图片、媒体列表和表单，也可展示二维码或验证码。
 3. **后续操作。** 在 `onPageEvent` 中返回 `update`、`openPage`、`openMedia` 或 `close`，由宿主处理导航。用 `event.state` 读回本轮的挑战 ID 等流程数据。
-4. **在业务中请求登录或验证。** 在首页、渠道、搜索、详情或取流等操作发现需要交互时，抛出含页面定义的 `SourceError("AUTH_REQUIRED", ...)`。宿主展示入口，用户完成验证后返回 `{ type: "close" }` 即可触发原操作重试。
+4. **在业务中请求登录或验证。** 在目录、搜索、详情、取流或插件页面等操作发现需要交互时，抛出 `SourceError("AUTH_REQUIRED", message, { pageId, args })`。有 `pageId` 时宿主自动打开验证页，并将 `args` 传给 `getPage`。`pageId` 为空时只显示错误。省略 `message` 时显示「需要登录或验证」。
 
 表单支持 `text`、`textarea`、`password`、`number`、`switch`、`checkbox`、`select`、`multiselect` 和 `hidden`。提交值都是字符串。多选值用 JSON 数组字符串，轮询间隔最小为 1000 毫秒。`webview` 目前显示支持提示。
 
-下面是要求用户填写验证码的页面定义。提交时在 `onPageEvent` 中用 `event.state.challengeId` 和 `event.values.code` 调用站点校验。
+目录接口收到验证码挑战后，调用 `requireVerification`。插件在 `getPage` 中通过 `args.challengeId` 找到本次挑战的图片，再用 `captchaPage` 生成页面。
 
 ~~~ts
-import { SourceError } from "@plugscape/sdk";
+import { SourceError, type PageSpec } from "@plugscape/sdk";
 
-function requireVerification(imageUrl: string, challengeId: string): never {
-  throw new SourceError("AUTH_REQUIRED", "请先完成验证", {
-    page: {
-      id: "verify",
-      type: "captcha",
-      title: "输入验证码",
-      imageUrl,
-      fields: [{ key: "code", label: "验证码", required: true }],
-      actions: [{ id: "submit", label: "验证", style: "primary" }],
-      state: { challengeId },
-    },
+function requireVerification(challengeId: string): never {
+  throw new SourceError("AUTH_REQUIRED", "目录需要验证码", {
+    pageId: "catalog-captcha",
+    args: { challengeId },
   });
 }
+
+function captchaPage(imageUrl: string, challengeId: string): PageSpec {
+  return {
+    id: "catalog-captcha",
+    type: "captcha",
+    title: "输入验证码",
+    imageUrl,
+    fields: [{ key: "code", label: "验证码", required: true }],
+    actions: [{ id: "submit", label: "验证", style: "primary" }],
+    state: { challengeId },
+  };
+}
 ~~~
+
+提交时在 `onPageEvent` 中用 `event.state.challengeId` 和 `event.values.code` 调用站点校验。成功后保存会话并返回 `{ type: "close" }`，宿主会按原筛选条件与游标重试。验证失败时可用 `{ type: "update", page }` 展示校验结果或更新验证码。
 
 [页面类型和字段说明](../sdk/src/pages.ts) · [验证码交互及登录重试测试](../plugin-runtime/src/jvmTest/kotlin/com/muedsa/plugscape/plugin/runtime/content/ExampleBundleTest.kt)
 

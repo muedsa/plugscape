@@ -2,6 +2,7 @@ package com.muedsa.plugscape.plugin.runtime
 
 import com.muedsa.js.runtime.exception.ExecutionLimitException
 import com.muedsa.plugscape.plugin.api.PluginError
+import com.muedsa.plugscape.plugin.api.PluginPageRef
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeoutOrNull
@@ -25,6 +26,50 @@ class PluginErrorMappingTest {
             assertMapped("NETWORK", PluginError.Network::class)
             assertMapped("TIMEOUT", PluginError.Timeout::class)
             assertMapped("PERMISSION_DENIED", PluginError.PermissionDenied::class)
+        }
+    }
+
+    @Test
+    fun preservesAuthenticationMessageAndOpensOnlyAnExplicitPage() = runBlocking {
+        val session = PluginSession(
+            pluginId = "com.example.catalog",
+            entrySource = """
+                import { defineSource, SourceError } from "@plugscape/sdk";
+
+                export default defineSource({
+                  catalog(selection, cursor) {
+                    if (cursor === "next") {
+                      throw new SourceError("AUTH_REQUIRED", "目录需要验证码", {
+                        pageId: "catalog-captcha",
+                        args: { challengeId: "challenge-42" },
+                      });
+                    }
+                    if (cursor === "blank") {
+                      throw new SourceError("AUTH_REQUIRED", "请检查账户", { pageId: " " });
+                    }
+                    throw new SourceError("AUTH_REQUIRED");
+                  },
+                });
+            """.trimIndent(),
+        )
+        try {
+            session.initialize()
+            val next = assertFailsWith<PluginError.AuthRequired> { session.call("catalog", """[{}, "next"]""") }
+            assertEquals("目录需要验证码", next.message)
+            assertEquals(
+                PluginPageRef("com.example.catalog", "catalog-captcha", mapOf("challengeId" to "challenge-42")),
+                next.page,
+            )
+
+            val blank = assertFailsWith<PluginError.AuthRequired> { session.call("catalog", """[{}, "blank"]""") }
+            assertEquals("请检查账户", blank.message)
+            assertNull(blank.page)
+
+            val missing = assertFailsWith<PluginError.AuthRequired> { session.call("catalog", "[{}]") }
+            assertEquals("需要登录或验证", missing.message)
+            assertNull(missing.page)
+        } finally {
+            session.close()
         }
     }
 

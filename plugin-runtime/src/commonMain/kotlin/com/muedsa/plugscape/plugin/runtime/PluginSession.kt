@@ -25,7 +25,7 @@ import com.muedsa.js.runtime.value.PropertyKey
 import com.muedsa.plugscape.core.PluginExecutionSettings
 import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
-import com.muedsa.plugscape.plugin.api.PageSpec
+import com.muedsa.plugscape.plugin.api.PluginPageRef
 import com.muedsa.plugscape.plugin.api.PluginError
 import com.muedsa.plugscape.plugin.api.PluginPermission
 import com.muedsa.plugscape.plugin.runtime.storage.PluginCookiesStorage
@@ -333,12 +333,17 @@ class PluginSession(
             (interpreter?.getProperty(objectValue, PropertyKey.Str(key)) as? JSNumber)?.value?.toLong()
 
         return when (stringProperty("code")) {
-            "AUTH_REQUIRED" -> PluginError.AuthRequired(
-                runCatchingCancellable { authPage(objectValue) }
-                    .onFailure { failure ->
-                        logFailure("Plugin/$pluginId", failure) { "解析插件提供的认证页面失败" }
-                    }.getOrNull(),
-            )
+            "AUTH_REQUIRED" -> {
+                val page = stringProperty("pageId")?.trim()?.takeIf(String::isNotEmpty)?.let { pageId ->
+                    val args = runCatchingCancellable { authenticationArgs(objectValue) }
+                        .onFailure { failure ->
+                            logFailure("Plugin/$pluginId", failure) { "解析插件的验证页面参数失败" }
+                        }.getOrDefault(emptyMap())
+                    // 插件只能指定自己的页面和参数，来源身份取自当前会话。
+                    PluginPageRef(pluginId, pageId, args)
+                }
+                PluginError.AuthRequired(page, stringProperty("message"))
+            }
             "RATE_LIMITED" -> PluginError.RateLimited(numberProperty("retryAfterMs"))
             "NOT_FOUND" -> PluginError.NotFound()
             "PARSE" -> PluginError.Parse(error)
@@ -352,15 +357,15 @@ class PluginSession(
         }
     }
 
-    /** 用 JS 的 JSON 序列化读取登录错误附带的页面定义。 */
-    private suspend fun authPage(error: JSObject): PageSpec? {
-        val current = engine ?: return null
+    /** 将认证错误携带的字符串参数读入页面引用，交给后续的 getPage 调用。 */
+    private suspend fun authenticationArgs(error: JSObject): Map<String, String> {
+        val current = engine ?: return emptyMap()
         val interpreter = current.interpreter
-        val page = interpreter.getProperty(error, PropertyKey.Str("page")) as? JSObject ?: return null
-        val json = interpreter.getProperty(current.globalObject, PropertyKey.Str("JSON")) as? JSObject ?: return null
+        val args = interpreter.getProperty(error, PropertyKey.Str("args")) as? JSObject ?: return emptyMap()
+        val json = interpreter.getProperty(current.globalObject, PropertyKey.Str("JSON")) as? JSObject ?: return emptyMap()
         val stringify = interpreter.getProperty(json, PropertyKey.Str("stringify"))
-        val encoded = interpreter.callFunction(stringify, json, listOf(page)) as? JSString ?: return null
-        return pageJson.decodeFromString<PageSpec>(encoded.value)
+        val encoded = interpreter.callFunction(stringify, json, listOf(args)) as? JSString ?: return emptyMap()
+        return Json.decodeFromString(encoded.value)
     }
 
     /** 先停止宿主异步任务并关闭 HTTP，再在取消状态下也能清理 JS 引擎。 */
@@ -378,7 +383,6 @@ class PluginSession(
     }
 
     private companion object {
-        val pageJson = Json { ignoreUnknownKeys = true }
         const val HOST_CALLBACK = "__plugscape_host_callback"
         val HOST_CALLBACK_MODULE = ModuleSource(
             id = "plugscape:host-callback",

@@ -10,7 +10,11 @@ sealed class PluginError(message: String, cause: Throwable? = null) : Exception(
 
     class Network(cause: Throwable? = null) : PluginError("Network error", cause)
 
-    class AuthRequired(val page: PageSpec? = null) : PluginError("Authentication required")
+    /** 有页面引用时可进入验证流程。文案直接来自插件，空白文案使用宿主默认提示。 */
+    class AuthRequired(
+        val page: PluginPageRef? = null,
+        message: String? = null,
+    ) : PluginError(message?.takeUnless(String::isBlank) ?: "需要登录或验证")
 
     class RateLimited(val retryAfterMs: Long? = null) : PluginError("Rate limited")
 

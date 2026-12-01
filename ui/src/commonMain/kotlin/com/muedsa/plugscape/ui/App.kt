@@ -20,7 +20,6 @@ import com.muedsa.plugscape.core.InstalledPlugin
 import com.muedsa.plugscape.core.SourceSearchGateway
 import com.muedsa.plugscape.core.WatchStore
 import com.muedsa.plugscape.plugin.api.PageResult
-import com.muedsa.plugscape.plugin.api.PageSpec
 import com.muedsa.plugscape.plugin.api.PluginPageGateway
 import com.muedsa.plugscape.plugin.api.PluginPageRef
 import com.muedsa.plugscape.plugin.api.SourceGateway
@@ -100,16 +99,23 @@ fun App(
         push(AppRoute.Media(MediaTarget(pluginId, name, mediaId, resumeEpisode)))
     }
 
-    val authenticate: ((String, PageSpec?, () -> Unit) -> Unit)? = if (pageGateway != null) {
-        { pluginId, page, onComplete ->
-            push(AppRoute.PluginPage(PluginPageRef(pluginId, page?.id ?: "login"), page) { onComplete() })
+    fun authenticateFrom(
+        entry: BackStackEntry?,
+        baseTab: AppTab? = null,
+    ): ((PluginPageRef, () -> Unit) -> Boolean)? {
+        if (pageGateway == null) return null
+        return { page, onComplete ->
+            // 用当前栈顶校验发起方，避免多个并发结果在一次重组前叠加验证页。
+            val originActive = stack.lastOrNull() === entry && (entry != null || tab == baseTab) && !installDialogVisible
+            val pageInStack = stack.any {
+                val reference = (it.route as? AppRoute.PluginPage)?.reference
+                reference != null && reference.pluginId == page.pluginId && reference.pageId == page.pageId
+            }
+            if (originActive && !pageInStack) {
+                push(AppRoute.PluginPage(page, onComplete = { onComplete() }))
+                true
+            } else false
         }
-    } else {
-        null
-    }
-
-    fun authenticateSource(pluginId: String): ((PageSpec?, () -> Unit) -> Unit)? = authenticate?.let { login ->
-        { page, onComplete -> login(pluginId, page, onComplete) }
     }
 
     PlatformBackHandler(enabled = installDialogVisible) { installDialogVisible = false }
@@ -143,7 +149,8 @@ fun App(
                                 onOpenRecent = { openMedia(it.sourceId, it.mediaId, it.episode) },
                                 onSearch = { tab = AppTab.SEARCH },
                                 onManageSources = { tab = AppTab.SOURCES },
-                                onAuthenticate = authenticate,
+                                onAuthenticate = authenticateFrom(null, AppTab.HOME),
+                                active = baseActive && !installDialogVisible,
                                 onInstall = openInstall,
                             )
 
@@ -165,7 +172,8 @@ fun App(
                                 isTv = isTv,
                                 gateway = searchGateway,
                                 onOpenMedia = { push(AppRoute.Media(it)) },
-                                onAuthenticate = authenticate,
+                                onAuthenticate = authenticateFrom(null, AppTab.SEARCH),
+                                active = baseActive && !installDialogVisible,
                             )
 
                             AppTab.SETTINGS -> SettingsScreen(settings = settings, isTv = isTv, onSaveSettings = onSaveSettings)
@@ -203,7 +211,7 @@ fun App(
                                             onOpenPage = pageGateway?.let {
                                                 { pageId -> push(AppRoute.PluginPage(PluginPageRef(route.pluginId, pageId))) }
                                             },
-                                            onAuthenticate = authenticateSource(route.pluginId),
+                                            onAuthenticate = authenticateFrom(entry),
                                         )
                                     } else {
                                         Text("插件不可用")
@@ -220,7 +228,7 @@ fun App(
                                         danmakuSettings = settings.danmaku,
                                         isTv = isTv,
                                         active = active,
-                                        onAuthenticate = authenticateSource(target.sourceId),
+                                        onAuthenticate = authenticateFrom(entry),
                                         watchStore = watchStore,
                                         favoriteStore = favoriteStore,
                                         onOpenRelated = { mediaId ->
@@ -240,10 +248,10 @@ fun App(
                                     val pluginId = route.reference.pluginId
                                     PluginPageRoute(
                                         reference = route.reference,
-                                        initialPage = route.initialPage,
                                         gateway = pageGateway,
                                         isTv = isTv,
                                         active = active,
+                                        onAuthenticate = authenticateFrom(entry),
                                         onOpenMedia = { openMedia(pluginId, it) },
                                         onResult = result@{ result ->
                                             if (stack.lastOrNull() !== entry) return@result
@@ -305,7 +313,6 @@ private sealed interface AppRoute {
     data class Media(val target: MediaTarget) : AppRoute
     data class PluginPage(
         val reference: PluginPageRef,
-        val initialPage: PageSpec? = null,
         val onComplete: ((Map<String, String>) -> Unit)? = null,
     ) : AppRoute
 }

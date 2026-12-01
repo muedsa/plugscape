@@ -60,7 +60,8 @@ describe("示例自定义页面", () => {
     expect(captcha.imageUrl).toMatch(/^data:image\/png;base64,/);
     await expect(host.call(source, "search", ["登录测试"])).rejects.toMatchObject({
       code: "AUTH_REQUIRED",
-      page: captcha,
+      message: "请先通过示例登录验证",
+      pageId: "login",
     });
 
     const wrong = { type: "update", page: { id: "login", status: "验证码不匹配，请重试" } };

@@ -44,7 +44,7 @@ Plugscape 由宿主统一提供导航、媒体卡片、播放器和本地记录�
 
 插件的 `http.fetch`、`storage` 和 `secrets` 对应清单中的 `network`、`storage` 和 `secrets` 权限。HTTP 由 Ktor 执行，响应体上限为 8 MiB。SDK 按 `responseType` 返回正文。手动重定向返回首跳状态和响应头，并处理该跳的 Cookie。自动 Cookie 按插件、域和路径匹配。图片与媒体流交给图片加载器和播放器请求。媒体请求所需的头应随播放描述提供。 [宿主桥](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/PluginSdkModule.kt) · [HTTP 客户端](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/PluginHttpClient.kt)
 
-插件通过 `getPage` 提供声明式页面，通过 `onPageEvent` 处理操作或轮询。宿主可以更新页面、打开同插件的其他页面、打开媒体详情或关闭当前页面。清单中的 `settings` 可生成宿主设置页，插件可提供同名页面接管。需要登录或验证码时，业务方法可抛出包含 `PageSpec` 的 `AUTH_REQUIRED`，用户完成交互后宿主重试原操作。 [页面类型](../sdk/src/pages.ts) · [页面运行时](../ui/src/commonMain/kotlin/com/muedsa/plugscape/ui/screens/pages/PluginPageRoute.kt)
+插件通过 `getPage` 提供声明式页面，通过 `onPageEvent` 处理操作或轮询。宿主可以更新页面、打开同插件的其他页面、打开媒体详情或关闭当前页面。清单中的 `settings` 可生成宿主设置页，插件可提供同名页面接管。需要登录或验证码时，业务方法可抛出 `AUTH_REQUIRED`。携带 `pageId` 时，宿主从当前页面自动进入验证，并把 `args` 交给该插件的 `getPage`。验证成功并关闭页面后重试原操作。省略 `pageId` 或留空时只显示错误提示。 [页面类型](../sdk/src/pages.ts) · [页面运行时](../ui/src/commonMain/kotlin/com/muedsa/plugscape/ui/screens/pages/PluginPageRoute.kt)
 
 ## 播放、进度与弹幕
 

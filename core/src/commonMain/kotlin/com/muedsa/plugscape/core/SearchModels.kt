@@ -2,7 +2,7 @@ package com.muedsa.plugscape.core
 
 import com.muedsa.plugscape.plugin.api.CardLayout
 import com.muedsa.plugscape.plugin.api.MediaSummary
-import com.muedsa.plugscape.plugin.api.PageSpec
+import com.muedsa.plugscape.plugin.api.PluginPageRef
 import kotlinx.coroutines.flow.Flow
 
 /** 单个源完成一次搜索后的状态。返回空列表仍可以是 [SUCCESS]。 */
@@ -21,7 +21,7 @@ data class SourceSearchResult(
     val status: SourceSearchStatus,
     val items: List<MediaSummary> = emptyList(),
     val error: String? = null,
-    val authPage: PageSpec? = null,
+    val authPage: PluginPageRef? = null,
     val hasMore: Boolean = false,
     val layout: CardLayout? = null,
     val title: String? = null,

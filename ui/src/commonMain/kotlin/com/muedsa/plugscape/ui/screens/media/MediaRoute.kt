@@ -35,12 +35,14 @@ import com.muedsa.plugscape.plugin.api.DanmakuComment
 import com.muedsa.plugscape.plugin.api.Episode
 import com.muedsa.plugscape.plugin.api.LiveDanmakuComment
 import com.muedsa.plugscape.plugin.api.MediaDetail
-import com.muedsa.plugscape.plugin.api.PageSpec
 import com.muedsa.plugscape.plugin.api.PlaybackDescriptor
 import com.muedsa.plugscape.plugin.api.PluginError
+import com.muedsa.plugscape.plugin.api.PluginPageRef
 import com.muedsa.plugscape.plugin.api.SourceGateway
 import com.muedsa.plugscape.ui.components.requestFocusOnPlacement
+import com.muedsa.plugscape.ui.navigation.AutoOpenPluginAuthentication
 import com.muedsa.plugscape.ui.navigation.DesktopBackPage
+import com.muedsa.plugscape.ui.navigation.PluginAuthenticationRequest
 import com.muedsa.plugscape.ui.platform.PlatformBackHandler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
@@ -70,7 +72,7 @@ internal fun MediaRoute(
     danmakuSettings: DanmakuSettings,
     isTv: Boolean,
     active: Boolean,
-    onAuthenticate: ((PageSpec?, () -> Unit) -> Unit)?,
+    onAuthenticate: ((PluginPageRef, () -> Unit) -> Boolean)?,
     watchStore: WatchStore?,
     favoriteStore: FavoriteStore?,
     onOpenRelated: (String) -> Unit,
@@ -79,7 +81,7 @@ internal fun MediaRoute(
     val scope = rememberCoroutineScope()
     var detail by remember { mutableStateOf<MediaDetail?>(null) }
     var detailError by remember { mutableStateOf<String?>(null) }
-    var detailAuth by remember { mutableStateOf<PluginError.AuthRequired?>(null) }
+    var detailAuth by remember { mutableStateOf<PluginAuthenticationRequest?>(null) }
     var retry by remember { mutableIntStateOf(0) }
     var playback by remember { mutableStateOf<MediaPlayback?>(null) }
     var lastEpisodeId by remember { mutableStateOf(target.resumeEpisode?.episodeId) }
@@ -87,7 +89,7 @@ internal fun MediaRoute(
     var pendingResume by remember { mutableStateOf(target.resumeEpisode?.resumePositionMs != null) }
     var resolving by remember { mutableStateOf(false) }
     var playError by remember { mutableStateOf<String?>(null) }
-    var playAuth by remember { mutableStateOf<PlaybackAuthRequest?>(null) }
+    var playAuth by remember { mutableStateOf<PluginAuthenticationRequest?>(null) }
     var favoriteError by remember { mutableStateOf<String?>(null) }
     val progressUpdates = remember(watchStore, target.sourceId, target.mediaId) {
         watchStore?.progress(target.sourceId, target.mediaId)?.catch { failure ->
@@ -117,8 +119,8 @@ internal fun MediaRoute(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (auth: PluginError.AuthRequired) {
-            detailError = "该来源需要登录"
-            detailAuth = auth
+            detailError = auth.message
+            detailAuth = auth.page?.let { PluginAuthenticationRequest(it) { retry++ } }
         } catch (error: Exception) {
             detailError = error.message ?: "详情加载失败"
         }
@@ -162,8 +164,9 @@ internal fun MediaRoute(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (auth: PluginError.AuthRequired) {
-                playError = "播放该剧集需要登录"
-                playAuth = PlaybackAuthRequest(episode, lineId, auth.page)
+                playError = auth.message
+                // 认证完成后保留原线路和续播进度，重新解析这一集的播放地址。
+                playAuth = auth.page?.let { PluginAuthenticationRequest(it) { play(episode, lineId, resume) } }
             } catch (error: Exception) {
                 playError = error.message?.let { "播放地址解析失败：$it" } ?: "播放地址解析失败"
             } finally {
@@ -171,6 +174,8 @@ internal fun MediaRoute(
             }
         }
     }
+
+    AutoOpenPluginAuthentication(detailAuth ?: playAuth, active, onAuthenticate)
 
     LaunchedEffect(loaded, active) {
         val media = loaded ?: return@LaunchedEffect
@@ -269,7 +274,7 @@ internal fun MediaRoute(
                     onPlay = { episode, lineId -> play(episode, lineId) },
                     onOpenMedia = onOpenRelated,
                     onPlaybackLogin = playAuth?.let { request ->
-                        onAuthenticate?.let { login -> { login(request.page) { play(request.episode, request.lineId) } } }
+                        onAuthenticate?.let { login -> { request.open(login) } }
                     },
                 )
             } else {
@@ -277,7 +282,7 @@ internal fun MediaRoute(
                     isTv = isTv,
                     error = detailError,
                     onRetry = { retry++ },
-                    onLogin = detailAuth?.let { auth -> onAuthenticate?.let { login -> { login(auth.page) { retry++ } } } },
+                    onLogin = detailAuth?.let { auth -> onAuthenticate?.let { login -> { auth.open(login) } } },
                 )
             }
         }
@@ -307,8 +312,6 @@ internal fun MediaDetail.findEpisode(progress: EpisodeProgress): Pair<Episode, S
         line.episodes.firstOrNull { it.canonicalEpisodeId == canonicalId }?.let { it to line.id }
     } ?: episodes.firstOrNull { it.canonicalEpisodeId == canonicalId }?.let { it to null }
 }
-
-private data class PlaybackAuthRequest(val episode: Episode, val lineId: String?, val page: PageSpec?)
 
 @Composable
 private fun DetailLoadingScreen(

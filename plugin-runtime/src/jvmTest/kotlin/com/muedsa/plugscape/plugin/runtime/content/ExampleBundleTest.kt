@@ -227,10 +227,12 @@ class ExampleBundleTest {
 
             val pending = SearchCoordinator(manager, service).search("登录测试", sourceId = pluginId).single()
             assertEquals(SourceSearchStatus.NEEDS_AUTH, pending.status)
-            val captcha = assertNotNull(pending.authPage)
+            assertEquals("请先通过示例登录验证", pending.error)
+            val login = assertNotNull(pending.authPage)
+            assertEquals(PluginPageRef(pluginId, "login"), login)
+            val captcha = service.getPage(login)
             assertEquals("captcha", captcha.type)
             assertTrue(captcha.imageUrl.orEmpty().startsWith("data:image/png;base64,"))
-            val login = PluginPageRef(pluginId, captcha.id)
             val wrong = assertIs<PageResult.Update>(
                 service.onPageEvent(login, PageEvent("verify", mapOf("code" to "0000"), captcha.state)),
             )

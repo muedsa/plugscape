@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -21,8 +22,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,7 +36,7 @@ import com.muedsa.plugscape.core.WatchStore
 import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.plugin.api.ChannelRef
 import com.muedsa.plugscape.plugin.api.MediaRow
-import com.muedsa.plugscape.plugin.api.PageSpec
+import com.muedsa.plugscape.plugin.api.PluginPageRef
 import com.muedsa.plugscape.plugin.api.PluginError
 import com.muedsa.plugscape.plugin.api.SourceGateway
 import com.muedsa.plugscape.ui.components.CompactPagePadding
@@ -45,6 +48,8 @@ import com.muedsa.plugscape.ui.components.mediaGridMode
 import com.muedsa.plugscape.ui.components.mediaPageHorizontalPadding
 import com.muedsa.plugscape.ui.components.mediaSection
 import com.muedsa.plugscape.ui.components.rememberTvFocus
+import com.muedsa.plugscape.ui.navigation.AutoOpenPluginAuthentication
+import com.muedsa.plugscape.ui.navigation.PluginAuthenticationRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOf
@@ -65,12 +70,14 @@ fun HomeScreen(
     onSaveChannelSubscriptions: (List<ChannelRef>) -> Unit,
     onSearch: () -> Unit = {},
     onManageSources: () -> Unit = {},
-    onAuthenticate: ((String, PageSpec?, () -> Unit) -> Unit)? = null,
+    onAuthenticate: ((PluginPageRef, () -> Unit) -> Boolean)? = null,
+    active: Boolean = true,
     onInstall: (() -> Unit)? = null,
     watchStore: WatchStore? = null,
     onOpenRecent: (RecentMedia) -> Unit = { onOpenMedia(it.sourceId, it.mediaId) },
 ) {
     var editingChannels by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
     val orderedPlugins = remember(sources, pluginOrder) {
         val positions = pluginOrder.withIndex().associate { (index, id) -> id to index }
         sources.sortedBy { positions[it.manifest.id] ?: Int.MAX_VALUE }
@@ -79,6 +86,19 @@ fun HomeScreen(
     val available = remember(sources) { availableHomeChannels(sources) }
     val subscribed = remember(available, channelSubscriptions) { subscribedHomeChannels(available, channelSubscriptions) }
     val channelLoads = if (gateway == null) emptyList() else rememberHomeChannelLoads(subscribed, gateway)
+    val canOpenAuth = active && !editingChannels && !listState.isScrollInProgress
+    val authActions = channelLoads.mapNotNull { load ->
+        val authPage = (load.result?.exceptionOrNull() as? PluginError.AuthRequired)?.page
+        authPage?.let { it to load }
+    }.groupBy({ it.first }, { it.second }).mapValues { (page, loads) ->
+        key(page) {
+            // 同一验证码页可能解锁多个渠道。关闭后重试仍在等待该验证的渠道。
+            val affectedLoads by rememberUpdatedState(loads)
+            val request = remember { PluginAuthenticationRequest(page) { affectedLoads.forEach { it.retry() } } }
+            AutoOpenPluginAuthentication(request, canOpenAuth, onAuthenticate)
+            onAuthenticate?.let { authenticate -> { request.open(authenticate) } }
+        }
+    }
     val recentUpdates = remember(watchStore) {
         watchStore?.recent(1)?.map { it.firstOrNull() }?.catch { error ->
             if (error is CancellationException) throw error
@@ -100,6 +120,7 @@ fun HomeScreen(
         val showHeading = recent == null && mode == MediaGridMode.MOBILE && !compactWindow
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
+            state = listState,
             contentPadding = PaddingValues(
                 top = if (compactWindow) 4.dp else 12.dp,
                 bottom = if (compactWindow) CompactPagePadding else 100.dp,
@@ -183,7 +204,8 @@ fun HomeScreen(
                 val key = channel.ref.homeItemKey()
                 if (content == null || content.items.isEmpty()) {
                     item(key = key) {
-                        HomeChannelFeedback(load, isTv, sectionModifier, onAuthenticate)
+                        val page = (load.result?.exceptionOrNull() as? PluginError.AuthRequired)?.page
+                        HomeChannelFeedback(load, isTv, sectionModifier, page?.let(authActions::get))
                     }
                 } else {
                     mediaSection(
@@ -218,13 +240,13 @@ fun HomeScreen(
     }
 }
 
-/** 单个渠道的加载、空列表与错误提示共用标题；登录完成只重试当前渠道。 */
+/** 单个渠道的加载、空列表与错误提示共用标题。 */
 @Composable
 private fun HomeChannelFeedback(
     load: HomeChannelLoad,
     isTv: Boolean,
     modifier: Modifier,
-    onAuthenticate: ((String, PageSpec?, () -> Unit) -> Unit)?,
+    onAuthenticate: (() -> Unit)?,
 ) {
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SectionHeader(title = load.channel.title)
@@ -234,7 +256,7 @@ private fun HomeChannelFeedback(
             val failure = load.result.exceptionOrNull()
             val message = when (failure) {
                 null -> "这个渠道暂无内容。"
-                is PluginError.AuthRequired -> "登录后可查看此渠道。"
+                is PluginError.AuthRequired -> failure.message ?: "需要登录或验证"
                 is PluginError.Timeout -> "渠道加载超时。"
                 else -> "渠道加载失败。"
             }
@@ -245,9 +267,9 @@ private fun HomeChannelFeedback(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (failure is PluginError.AuthRequired && onAuthenticate != null) {
+                if (onAuthenticate != null) {
                     TextButton(
-                        onClick = { onAuthenticate(load.channel.ref.sourceId, failure.page, load.retry) },
+                        onClick = onAuthenticate,
                         modifier = Modifier.rememberTvFocus(isTv),
                     ) { Text("登录") }
                 } else if (failure != null) {
