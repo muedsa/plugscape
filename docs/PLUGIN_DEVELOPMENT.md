@@ -67,8 +67,11 @@ examples/my-source/
 
 示例提供插件首页、聚合和单插件搜索，并发布一个可订阅的首页渠道。插件通过播放器打开一个公开的 MP4 测试流。
 
+在支持 JSON Schema 的编辑器里打开清单，可通过 `$schema` 获得字段补全、中文说明和类型校验。 [清单 Schema](../sdk/schema/plugin.schema.json)
+
 ~~~json
 {
+  "$schema": "../../sdk/schema/plugin.schema.json",
   "id": "com.example.my-source",
   "name": "我的示例源",
   "version": "0.1.0",
@@ -219,6 +222,14 @@ pnpm add -D '@plugscape/testing@npm:@muedsa/plugscape-testing@1.0.0'
 通过 npm 别名，插件代码继续从 `@plugscape/sdk` 导入，Node.js 测试从 `@plugscape/testing` 导入。保留构建配置中的 `--external:@plugscape/sdk`，由应用在运行时提供 SDK。
 
 本地验证尚未发布的 SDK 时，也可以构建后在 Plugscape 的 `sdk/` 目录执行 `pnpm pack`，然后在自己的插件工程中通过 `pnpm add /path/to/plugscape-sdk-1.0.0.tgz` 安装。
+
+独立仓库可将 `plugin.json` 顶层的 `$schema` 设为主分支的 Schema 地址。
+
+~~~text
+https://raw.githubusercontent.com/muedsa/plugscape/refs/heads/main/sdk/schema/plugin.schema.json
+~~~
+
+需要固定校验规则时，把 URL 中的 `refs/heads/main` 换成包含该文件的 SDK 发布标签，例如 `refs/tags/sdk-vX.Y.Z`。使用 npm 别名安装包含 Schema 的 SDK 后，也可以将 `$schema` 写成 `./node_modules/@plugscape/sdk/schema/plugin.schema.json`，在本地离线校验。
 
 ## 清单与会话
 

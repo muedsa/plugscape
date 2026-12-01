@@ -70,6 +70,9 @@ jobs:
             artifact_dir="$RUNNER_TEMP/$module-package"
             mkdir -p "$package_dir" "$artifact_dir"
             cp -R "$module/dist" "$module/package.json" LICENSE "$package_dir/"
+            if [[ "$module" == sdk ]]; then
+              cp -R "$module/schema" "$package_dir/"
+            fi
 
             # GitHub Packages 的 npm scope 使用仓库所有者，插件运行时仍解析 @plugscape/sdk。
             npm pkg set --prefix "$package_dir" \

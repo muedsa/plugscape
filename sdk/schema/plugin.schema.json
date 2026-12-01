@@ -1,0 +1,203 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Plugscape 插件清单",
+  "description": "插件包根目录的 plugin.json 用于声明入口、能力、权限和设置。",
+  "type": "object",
+  "required": ["id", "name", "version", "apiVersion"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "编辑器用于补全和校验清单的 Schema URL 或相对路径。"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9._-]{3,64}$",
+      "description": "插件的稳定标识，由 3–64 个小写字母、数字、点、下划线或连字符组成。插件更新时使用同一标识。",
+      "examples": ["com.example.my-source"]
+    },
+    "name": {
+      "type": "string",
+      "description": "应用中显示的插件名称。"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "\\S",
+      "description": "插件发行版本。使用 SemVer，例如 1.0.0。",
+      "examples": ["1.0.0"]
+    },
+    "apiVersion": {
+      "type": "string",
+      "pattern": "^1(?:\\.|$)",
+      "description": "插件使用的宿主 API 版本。当前填写 1.0。",
+      "examples": ["1.0"]
+    },
+    "entry": {
+      "type": "string",
+      "pattern": "\\S",
+      "default": "main.js",
+      "description": "相对于插件包根目录的入口脚本。该模块需要默认导出插件对象。"
+    },
+    "description": {
+      "type": ["string", "null"],
+      "description": "插件简介。"
+    },
+    "author": {
+      "type": ["string", "null"],
+      "description": "插件作者名称。"
+    },
+    "homepage": {
+      "type": ["string", "null"],
+      "description": "插件项目主页地址。"
+    },
+    "license": {
+      "type": ["string", "null"],
+      "description": "插件许可证，例如 MIT 或 GPL-3.0-only。"
+    },
+    "icon": {
+      "type": ["string", "null"],
+      "description": "可选的插件图标引用。"
+    },
+    "permissions": {
+      "type": "array",
+      "default": [],
+      "uniqueItems": true,
+      "description": "插件需要的宿主权限，包括网络、普通存储、凭据存储、自定义页面和 WebView。",
+      "items": {
+        "type": "string",
+        "enum": ["network", "storage", "secrets", "pages", "webview"]
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "插件提供的浏览、搜索和播放相关能力。",
+      "properties": {
+        "search": {
+          "type": "boolean",
+          "default": true,
+          "description": "启用插件内搜索。启用时需要实现 search。"
+        },
+        "globalSearch": {
+          "type": "boolean",
+          "default": true,
+          "description": "参与应用的聚合搜索。启用时需要实现 search。"
+        },
+        "home": {
+          "type": "boolean",
+          "default": false,
+          "description": "提供插件首页。"
+        },
+        "catalog": {
+          "type": "boolean",
+          "default": false,
+          "description": "提供带筛选的插件目录页。"
+        },
+        "live": {
+          "type": "boolean",
+          "default": false,
+          "description": "声明插件提供直播内容。"
+        },
+        "danmaku": {
+          "type": "array",
+          "default": [],
+          "description": "插件声明的弹幕来源类型，例如 custom。",
+          "items": { "type": "string" },
+          "examples": [["custom"]]
+        }
+      }
+    },
+    "settings": {
+      "type": "array",
+      "default": [],
+      "description": "由宿主渲染的插件设置表单。",
+      "items": { "$ref": "#/definitions/settingField" }
+    },
+    "pages": {
+      "type": "array",
+      "default": [],
+      "description": "显示在插件浏览页的自定义页面入口。页面 ID 在本插件内唯一。",
+      "items": { "$ref": "#/definitions/titledEntry" }
+    },
+    "channels": {
+      "type": "array",
+      "default": [],
+      "description": "用户可订阅到应用首页的渠道。声明渠道时需要实现 getChannel，渠道 ID 在本插件内唯一。",
+      "items": { "$ref": "#/definitions/titledEntry" }
+    }
+  },
+  "definitions": {
+    "titledEntry": {
+      "type": "object",
+      "required": ["id", "title"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "\\S",
+          "description": "宿主引用此页面或渠道时使用的标识。"
+        },
+        "title": {
+          "type": "string",
+          "pattern": "\\S",
+          "description": "面向用户显示的标题。"
+        }
+      }
+    },
+    "settingField": {
+      "type": "object",
+      "required": ["key", "type", "label"],
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "读取此配置值时使用的键。"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["text", "textarea", "password", "number", "switch", "checkbox", "select", "multiselect", "hidden"],
+          "description": "宿主渲染此字段时使用的控件类型。"
+        },
+        "label": {
+          "type": "string",
+          "description": "设置项的显示名称。"
+        },
+        "default": {
+          "type": ["string", "null"],
+          "description": "默认值以字符串保存。开关可以填写 \"true\"，多选使用 JSON 数组的字符串。",
+          "examples": ["poster", "true", "[\"hls\",\"mp4\"]"]
+        },
+        "options": {
+          "type": "array",
+          "default": [],
+          "description": "单选和多选控件可用的选项。",
+          "items": { "$ref": "#/definitions/settingOption" }
+        },
+        "required": {
+          "type": "boolean",
+          "default": false,
+          "description": "提交设置前是否必须填写此字段。"
+        },
+        "placeholder": {
+          "type": ["string", "null"],
+          "description": "输入控件为空时显示的提示。"
+        }
+      }
+    },
+    "settingOption": {
+      "type": "object",
+      "required": ["label", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "type": "string",
+          "description": "选项显示文本。"
+        },
+        "value": {
+          "type": "string",
+          "description": "选中此项时保存的值。"
+        }
+      }
+    }
+  }
+}
