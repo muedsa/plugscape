@@ -28,6 +28,7 @@ import com.muedsa.plugscape.core.FavoriteStore
 import com.muedsa.plugscape.core.RecentMedia
 import com.muedsa.plugscape.core.WatchStore
 import com.muedsa.plugscape.core.progressFor
+import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.player.PlayerState
 import com.muedsa.plugscape.plugin.api.DanmakuComment
@@ -89,7 +90,11 @@ internal fun MediaRoute(
     var playAuth by remember { mutableStateOf<PlaybackAuthRequest?>(null) }
     var favoriteError by remember { mutableStateOf<String?>(null) }
     val progressUpdates = remember(watchStore, target.sourceId, target.mediaId) {
-        watchStore?.progress(target.sourceId, target.mediaId)?.catch { emit(emptyMap()) }
+        watchStore?.progress(target.sourceId, target.mediaId)?.catch { failure ->
+            if (failure is CancellationException) throw failure
+            logFailure("Library", failure) { "读取插件 ${target.sourceId} 的播放进度失败" }
+            emit(emptyMap())
+        }
             ?: flowOf(emptyMap())
     }
     val progress by progressUpdates.collectAsState(emptyMap())
@@ -98,6 +103,7 @@ internal fun MediaRoute(
             ?.map { Result.success(it) }
             ?.catch { error ->
                 if (error is CancellationException) throw error
+                logFailure("Library", error) { "读取插件 ${target.sourceId} 的收藏状态失败" }
                 emit(Result.failure(error))
             } ?: flowOf(null)
     }
@@ -248,7 +254,8 @@ internal fun MediaRoute(
                                             coverHeaders = cover?.headers.orEmpty(),
                                         ),
                                     )
-                                }.onFailure {
+                                }.onFailure { failure ->
+                                    logFailure("Library", failure) { "更新插件 ${target.sourceId} 的收藏状态失败" }
                                     favoriteError = "更新收藏失败，请重试"
                                 }
                             }

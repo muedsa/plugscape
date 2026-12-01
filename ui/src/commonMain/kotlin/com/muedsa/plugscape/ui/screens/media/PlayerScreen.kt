@@ -48,6 +48,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.muedsa.plugscape.core.DanmakuSettings
+import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.player.PlayerState
 import com.muedsa.plugscape.player.VideoSurface
@@ -134,7 +135,10 @@ fun PlayerScreen(
             if (!latest.started || latest.live || (latest.positionMs <= 0 && !latest.ended)) return@withLock
             val checkpoint = PlaybackCheckpoint(latest.positionMs, latest.durationMs, latest.ended)
             if (savedCheckpoint == checkpoint) return@withLock
-            val result = runCatchingCancellable { save(latest) }
+            val result = runCatchingCancellable { save(latest) }.onFailure { failure ->
+                // 进度会周期性重试，连续写入失败期间只报告一次。
+                if (!progressSaveFailed) logFailure("Library", failure) { "保存播放进度失败" }
+            }
             progressSaveFailed = result.isFailure
             if (result.isSuccess) savedCheckpoint = checkpoint
         }

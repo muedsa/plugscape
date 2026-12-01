@@ -2,8 +2,10 @@
 
 package com.muedsa.plugscape.plugin.runtime
 
+import co.touchlab.kermit.Logger
 import com.muedsa.js.builtins.BuiltinHelpers
 import com.muedsa.js.host.HostModule
+import com.muedsa.js.runtime.Console
 import com.muedsa.js.runtime.CoroutineScheduler
 import com.muedsa.js.runtime.DefaultHostEnvironment
 import com.muedsa.js.runtime.Engine
@@ -20,6 +22,7 @@ import com.muedsa.js.runtime.value.JSString
 import com.muedsa.js.runtime.value.JSUndefined
 import com.muedsa.js.runtime.value.JSValue
 import com.muedsa.js.runtime.value.PropertyKey
+import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.plugin.api.PageSpec
 import com.muedsa.plugscape.plugin.api.PluginError
@@ -89,11 +92,23 @@ class PluginSession(
                 }
             }
         }
+        // JS console 和 SDK log.write 统一带上插件 ID，便于与宿主侧的失败记录对照。
+        val console = object : Console {
+            override fun log(message: String) = Logger.i(message, tag = "Plugscape/Plugin/$pluginId")
+            override fun error(message: String) = Logger.e(message, tag = "Plugscape/Plugin/$pluginId")
+        }
         val createdEngine = Engine(
-            host = DefaultHostEnvironment(scheduler = timedScheduler),
+            host = DefaultHostEnvironment(
+                console = console,
+                scheduler = timedScheduler,
+                // 插件创建的后台 Promise 可能独立于当前调用失败，同样记录它的 JS 位置。
+                unhandledRejectionHandler = { reason ->
+                    reportExecutionFailure("后台 Promise（未处理的拒绝）", JSException(reason))
+                },
+            ),
             limits = EngineLimits(maxSteps = maxExecutionSteps),
         )
-        val http = PluginHttpClient(httpClientFactory(), cookies = cookies)
+        val http = PluginHttpClient(httpClientFactory(), cookies = cookies, pluginId = pluginId)
 
         try {
             createdEngine.install(HostModule(createdEngine.eventLoop, createdEngine.host.console))
@@ -115,7 +130,6 @@ class PluginSession(
                     data = data,
                     settingDefaults = settingDefaults,
                     permissions = permissions,
-                    logger = { level, message -> println("[plugin/$pluginId][$level] $message") },
                 ),
             )
 
@@ -146,6 +160,7 @@ class PluginSession(
             httpClient = http
             hasInitializer = hasInit
         } catch (error: Throwable) {
+            reportExecutionFailure("加载入口 $entryName", error)
             scope.cancel()
             http.close()
             withContext(NonCancellable) { createdEngine.close() }
@@ -183,7 +198,10 @@ class PluginSession(
         val currentInvoke = invoke ?: error("PluginSession is not initialized")
         val args = listOf(currentSource, JSString(method), JSString(argsJson))
         return (callJs(method) { callFunction(currentInvoke, JSUndefined, args) } as? JSString)?.value
-            ?: error("plugin method '$method' did not return a JSON string")
+            ?: run {
+                logFailure("Plugin/$pluginId") { "$method 没有返回 SDK 序列化后的 JSON 字符串" }
+                error("plugin method '$method' did not return a JSON string")
+            }
     }
 
     /** 订阅期间保留引擎，取消时等待插件清理，随后交由调用方释放会话。 */
@@ -218,20 +236,41 @@ class PluginSession(
 
     private suspend fun callJs(method: String, action: suspend Interpreter.() -> JSValue): JSValue {
         val currentEngine = checkNotNull(engine)
-        return try {
-            executeBounded(method) {
-                currentEngine.runHostCallback {
-                    val raw = action()
-                    if (raw is JSPromise) {
-                        currentEngine.eventLoop.drainMicrotasks()
-                        raw.awaitResult()
-                    } else {
-                        raw
+        return runCatchingCancellable {
+            try {
+                executeBounded(method) {
+                    currentEngine.runHostCallback {
+                        val raw = action()
+                        if (raw is JSPromise) {
+                            currentEngine.eventLoop.drainMicrotasks()
+                            raw.awaitResult()
+                        } else {
+                            raw
+                        }
                     }
                 }
+            } catch (error: JSException) {
+                throw executeBounded(method) { currentEngine.runHostCallback { mapError(error) } }
             }
-        } catch (error: JSException) {
-            throw executeBounded(method) { currentEngine.runHostCallback { mapError(error) } }
+        }.onFailure { reportExecutionFailure(method, it) }.getOrThrow()
+    }
+
+    private fun reportExecutionFailure(operation: String, failure: Throwable) {
+        // 登录和内容不存在属于插件协议的业务结果。其他失败保留脚本位置，但不展开错误对象。
+        if (failure is PluginError.AuthRequired || failure is PluginError.NotFound) return
+        logFailure("Plugin/$pluginId", failure) {
+            val scriptError = (failure as? JSException) ?: (failure.cause as? JSException)
+            buildString {
+                append("执行 ").append(operation).append(" 失败")
+                scriptError?.stack?.asReversed()?.take(8)?.forEach { frame ->
+                    append("\n    JS ").append(frame.functionName).append(" (").append(frame.sourceInfo.name)
+                    frame.range?.start?.let { start ->
+                        append(':').append(start.line.toLong() + frame.sourceInfo.lineOffset)
+                        append(':').append(start.column)
+                    }
+                    append(')')
+                }
+            }
         }
     }
 
@@ -281,7 +320,10 @@ class PluginSession(
 
         return when (stringProperty("code")) {
             "AUTH_REQUIRED" -> PluginError.AuthRequired(
-                runCatchingCancellable { authPage(objectValue) }.getOrNull(),
+                runCatchingCancellable { authPage(objectValue) }
+                    .onFailure { failure ->
+                        logFailure("Plugin/$pluginId", failure) { "解析插件提供的认证页面失败" }
+                    }.getOrNull(),
             )
             "RATE_LIMITED" -> PluginError.RateLimited(numberProperty("retryAfterMs"))
             "NOT_FOUND" -> PluginError.NotFound()

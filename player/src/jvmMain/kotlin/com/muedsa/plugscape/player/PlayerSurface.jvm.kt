@@ -13,6 +13,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.skiaCanvas
+import com.muedsa.plugscape.core.httpOriginForLog
+import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.plugin.api.PlaybackDescriptor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,6 +43,7 @@ import kotlin.concurrent.withLock
 actual fun rememberPlayerController(): PlayerController {
     val controller = remember {
         runCatching { VlcjPlayerController() }.getOrElse { error ->
+            logFailure("Player/VLC", error) { "初始化 VLC 播放器失败" }
             ErrorPlayerController(error.message ?: "VLC 初始化失败")
         }
     }
@@ -98,6 +101,7 @@ class VlcjPlayerController : PlayerController {
     private var released = false
     @Volatile
     private var loadGeneration = 0L
+    private var playbackTargetForLog = ""
     @Volatile
     private var pendingStart: VlcStart? = null
 
@@ -194,6 +198,7 @@ class VlcjPlayerController : PlayerController {
                     if (released || generation != loadGeneration) return@invokeLater
                     // VLC 报错后可能已经停止。只跳过旧错误到达时新媒体仍在加载或播放的情况。
                     if (mediaPlayer.status().state() in activePlaybackStates) return@invokeLater
+                    logFailure("Player/VLC") { "VLC 报告播放失败，媒体 $playbackTargetForLog" }
                     closeHttpRelay()
                     pendingStart = null
                     _state.update { it.copy(playing = false, buffering = false, error = "视频播放失败") }
@@ -226,6 +231,7 @@ class VlcjPlayerController : PlayerController {
         // 先结束旧媒体，再释放它的 HTTP 转发与待绘制帧。重试会创建新的播放会话。
         mediaPlayer.controls().stop()
         loadGeneration++
+        playbackTargetForLog = "${descriptor.kind} ${httpOriginForLog(descriptor.url)}"
         closeHttpRelay()
         clearFrame()
         playbackClock.reset()
@@ -254,7 +260,8 @@ class VlcjPlayerController : PlayerController {
             pendingStart = null
             closeHttpRelay()
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            logFailure("Player/VLC", error) { "VLC 无法载入媒体 $playbackTargetForLog" }
             pendingStart = null
             closeHttpRelay()
             _state.update { it.copy(playing = false, buffering = false, error = "无法载入播放地址") }

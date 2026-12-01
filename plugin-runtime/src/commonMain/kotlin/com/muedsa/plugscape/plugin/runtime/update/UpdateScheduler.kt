@@ -1,5 +1,6 @@
 package com.muedsa.plugscape.plugin.runtime.update
 
+import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -59,7 +60,10 @@ class CoroutineUpdateScheduler(
     private suspend fun runCheck() {
         mutex.withLock {
             runCatchingCancellable { check() }
-                .onFailure(onError)
+                .onFailure { failure ->
+                    logFailure("PluginUpdate", failure) { "自动检查插件更新失败" }
+                    onError(failure)
+                }
         }
     }
 }

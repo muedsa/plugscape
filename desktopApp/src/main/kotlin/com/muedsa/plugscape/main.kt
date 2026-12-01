@@ -11,7 +11,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import co.touchlab.kermit.Logger
 import com.muedsa.plugscape.core.AppSettings
+import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.desktop.resources.Res
 import com.muedsa.plugscape.desktop.resources.plugscape_icon
@@ -27,6 +29,7 @@ import com.muedsa.plugscape.plugin.runtime.db.SqlWatchStore
 import com.muedsa.plugscape.plugin.runtime.install.GitPluginInstallService
 import com.muedsa.plugscape.plugin.runtime.install.GitUpdateChecker
 import com.muedsa.plugscape.plugin.runtime.install.InstallErrorCode
+import com.muedsa.plugscape.plugin.runtime.install.InstallException
 import com.muedsa.plugscape.plugin.runtime.install.InstallOutcome
 import com.muedsa.plugscape.plugin.runtime.install.NpmPluginInstallService
 import com.muedsa.plugscape.plugin.runtime.install.NpmRegistryClient
@@ -52,10 +55,12 @@ import org.jetbrains.compose.resources.painterResource
 
 /** 桌面宿主入口。初始化本机数据目录和插件服务，在 Compose 窗口中把平台能力交给共享 UI。 */
 fun main() {
-    val status = runBlockingSmoke()
-    println("[plugscape] $status")
-
     val dataDir = defaultDataDir()
+    installDesktopLogging(File(dataDir))
+
+    val status = runBlockingSmoke()
+    Logger.i(tag = "Plugscape/Desktop") { status }
+
     File(dataDir).mkdirs()
     val driver = JdbcSqliteDriver("jdbc:sqlite:${File(dataDir, "plugscape.db").absolutePath}")
     val database = PluginDatabase(driver)
@@ -163,7 +168,10 @@ fun main() {
                             manager.setEnabled(pluginId, enabled)
                             if (!enabled) contentService.releaseSession(pluginId)
                             refresh()
-                        }.onFailure { message = "保存插件状态失败：${it.message}" }
+                        }.onFailure { failure ->
+                            logFailure("Plugin/$pluginId", failure) { "切换插件启用状态失败，目标状态 $enabled" }
+                            message = "保存插件状态失败：${failure.message}"
+                        }
                     }
                 },
                 onCheckUpdates = {
@@ -183,6 +191,9 @@ fun main() {
                                 refresh()
                                 "已安装 ${installed.manifest.name} ${installed.version}"
                             }.getOrElse { error ->
+                                if (error !is InstallException) {
+                                    logFailure("PluginInstall", error) { "从本地文件安装插件失败" }
+                                }
                                 "安装失败：${error.message}"
                             }
                         }
@@ -215,6 +226,9 @@ fun main() {
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (error: Throwable) {
+                                if (error !is InstallException) {
+                                    logFailure("PluginInstall", error) { "从 URL 安装插件失败" }
+                                }
                                 "安装失败：${error.message}"
                             } finally {
                                 file.delete()
@@ -365,7 +379,10 @@ private fun runBlockingSmoke(): String = kotlinx.coroutines.runBlocking {
     runCatchingCancellable { PluginRuntimeSmoke().run() }
         .fold(
             onSuccess = { "插件链路 OK：${it.detailTitle} → ${it.playUrl}" },
-            onFailure = { "插件链路失败：${it.message}" },
+            onFailure = { failure ->
+                logFailure("Desktop", failure) { "内置插件启动检查失败" }
+                "插件链路失败：${failure.message}"
+            },
         )
 }
 

@@ -2,6 +2,8 @@
 
 package com.muedsa.plugscape.plugin.runtime.install
 
+import com.muedsa.plugscape.core.httpOriginForLog
+import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.plugin.runtime.ResponseBodyTooLarge
 import com.muedsa.plugscape.plugin.runtime.createPlatformHttpClient
@@ -59,6 +61,9 @@ class NpmRegistryClient(
                 timeout { requestTimeoutMillis = 15_000 }
             }.execute { response ->
                 if (response.status != HttpStatusCode.OK) {
+                    logFailure("NpmRegistry") {
+                        "查询 $packageName 失败，registry ${httpOriginForLog(registry)}，HTTP ${response.status.value}"
+                    }
                     throw NpmRegistryException("npm registry returned HTTP ${response.status.value}")
                 }
                 // 保留已有限制的字符数，并按 UTF-8 每个 UTF-16 码元最多三个字节限制读取。
@@ -135,6 +140,10 @@ class NpmUpdateChecker(
         val installed = SemVer.parse(installedVersion) ?: return null
         val resolved = runCatchingCancellable {
             registry.resolve(packageName, registryUrl, allowBeta = allowBeta)
+        }.onFailure { failure ->
+            logFailure("PluginUpdate", failure) {
+                "检查 npm 更新失败，registry ${httpOriginForLog(registryUrl)}，本地版本 $installedVersion"
+            }
         }.getOrNull() ?: return null
         val candidate = SemVer.parse(resolved.version) ?: return null
         if (candidate <= installed) return null
@@ -162,10 +171,11 @@ class NpmPluginInstallService(
         version: String? = null,
     ): InstallOutcome {
         val resolved = runCatchingCancellable { registry.resolve(packageName, registryUrl, version = version) }
-            .getOrElse {
+            .getOrElse { failure ->
+                logFailure("PluginInstall", failure) { "解析 npm 插件包失败，registry ${httpOriginForLog(registryUrl)}" }
                 return InstallOutcome.Failure(
                     InstallErrorCode.IO,
-                    "npm resolve failed: ${it.message}",
+                    "npm resolve failed: ${failure.message}",
                 )
             }
         return installResolved(
@@ -194,6 +204,7 @@ class NpmPluginInstallService(
                     extractTarGz(downloaded.path, extracted.toString())
                     val packageRoot = extracted / "package"
                     if (!fileSystem.exists(packageRoot / "plugin.json")) {
+                        logFailure("PluginInstall") { "npm 插件包缺少 package/plugin.json" }
                         InstallOutcome.Failure(
                             InstallErrorCode.INVALID_PACKAGE,
                             "npm package does not contain package/plugin.json",
@@ -210,10 +221,10 @@ class NpmPluginInstallService(
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (error: InstallException) {
-            InstallOutcome.Failure(error.code, error.message ?: "npm install failed")
         } catch (error: Throwable) {
-            InstallOutcome.Failure(InstallErrorCode.IO, error.message ?: "npm install failed")
+            val code = (error as? InstallException)?.code ?: InstallErrorCode.IO
+            logFailure("PluginInstall", error) { "校验或解包 npm 插件失败，错误码 $code" }
+            InstallOutcome.Failure(code, error.message ?: "npm install failed")
         } finally {
             runCatching { fileSystem.delete(tgz, mustExist = false) }
             runCatching { fileSystem.deleteRecursively(extracted, mustExist = false) }

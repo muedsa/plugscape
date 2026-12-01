@@ -20,6 +20,9 @@ kotlin {
         }
     }
     sourceSets {
+        jvmMain { kotlin.srcDir("src/jvmAndroidShared/kotlin") }
+        androidMain { kotlin.srcDir("src/jvmAndroidShared/kotlin") }
+
         commonMain.dependencies {
             api(project(":plugin-api"))
             implementation(libs.kotlinx.coroutines.core)

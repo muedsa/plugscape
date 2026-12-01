@@ -1,5 +1,7 @@
 package com.muedsa.plugscape.plugin.runtime.install
 
+import co.touchlab.kermit.Logger
+import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.plugin.api.PluginManifest
 import com.muedsa.plugscape.plugin.runtime.update.SemVer
 import kotlinx.coroutines.CancellationException
@@ -38,7 +40,7 @@ class PluginInstaller(
         sourceRef: String? = null,
         packageSubdir: String? = null,
         expectedUpdate: PluginUpdateTarget? = null,
-    ): InstallOutcome = withStaging { staging ->
+    ): InstallOutcome = withStaging("ZIP", expectedUpdate) { staging ->
         val subdir = packageSubdir?.let { packageRelativePath(it, "package subdir") }
         val raw = staging / "raw"
         extractZip(zipPath, raw.toString())
@@ -52,7 +54,7 @@ class PluginInstaller(
         sourceUrl: String? = null,
         sourceRef: String? = null,
         expectedUpdate: PluginUpdateTarget? = null,
-    ): InstallOutcome = withStaging { staging ->
+    ): InstallOutcome = withStaging("目录", expectedUpdate) { staging ->
         val raw = staging / "raw"
         val source = fileSystem.canonicalize(sourceDir.toPath())
         if (generateSequence(raw.parent) { it.parent }.any { it == source }) {
@@ -63,8 +65,10 @@ class PluginInstaller(
         installFromRoot(root, expectedSha256, sourceUrl, sourceRef, expectedUpdate)
     }
 
-    /** 统一清理暂存目录，将安装异常转成结果，并继续传播协程取消。 */
+    /** 安装结果会交给 UI。失败时保留来源类型、更新目标和安装错误码，取消则正常传播。 */
     private suspend fun withStaging(
+        packageType: String,
+        expectedUpdate: PluginUpdateTarget?,
         block: suspend (Path) -> InstallOutcome,
     ): InstallOutcome {
         return try {
@@ -78,14 +82,18 @@ class PluginInstaller(
                 } finally {
                     // 清理暂存目录失败时，不能把已提交的安装报告为失败。
                     runCatching { fileSystem.deleteRecursively(staging, mustExist = false) }
+                        .onFailure { failure -> logFailure("PluginInstall", failure) { "清理安装暂存目录失败" } }
                 }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (error: InstallException) {
-            InstallOutcome.Failure(error.code, error.message ?: "install failed")
         } catch (error: Throwable) {
-            InstallOutcome.Failure(InstallErrorCode.IO, error.message ?: "install failed")
+            val code = (error as? InstallException)?.code ?: InstallErrorCode.IO
+            logFailure("PluginInstall", error) {
+                val target = expectedUpdate?.let { "，更新目标 ${it.pluginId} ${it.version}" }.orEmpty()
+                "安装 $packageType 插件包失败，错误码 $code$target"
+            }
+            InstallOutcome.Failure(code, error.message ?: "install failed")
         }
     }
 
@@ -183,6 +191,7 @@ class PluginInstaller(
 
         // 校验通过后再裁剪历史版本，保留最近两条可用记录。
         prune(record, versionsDir)
+        Logger.i(tag = "Plugscape/PluginInstall") { "已安装插件 ${record.pluginId} ${record.version}" }
         return InstallOutcome.Success(record)
     }
 
@@ -251,6 +260,7 @@ class PluginInstaller(
                 throw InstallException(
                     InstallErrorCode.INVALID_PACKAGE,
                     "invalid plugin.json: ${it.message}",
+                    it,
                 )
             }
     }

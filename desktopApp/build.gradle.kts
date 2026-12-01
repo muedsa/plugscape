@@ -27,6 +27,7 @@ dependencies {
 
     implementation(libs.sqldelight.sqliteDriver)
     implementation(libs.jna.platform)
+    implementation(libs.kermit)
 
     implementation(compose.desktop.currentOs)
     implementation(libs.kotlinx.coroutines.swing)
@@ -65,8 +66,8 @@ compose.desktop {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Deb)
             packageName = "Plugscape"
             packageVersion = "1.0.0"
-            // SQLDelight 在桌面端通过 JDBC 初始化本地数据库，应用镜像也需要包含该模块。
-            modules("jdk.httpserver", "java.net.http", "java.sql")
+            // 运行镜像需要支持 SQLDelight 的 JDBC 数据库和桌面的文件日志。
+            modules("jdk.httpserver", "java.net.http", "java.sql", "java.logging")
 
             // Linux 安装包和 Compose 窗口共用 PNG，其他安装包使用平台的多尺寸图标。
             linux {

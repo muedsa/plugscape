@@ -1,5 +1,7 @@
 package com.muedsa.plugscape.plugin.runtime.install
 
+import com.muedsa.plugscape.core.httpOriginForLog
+import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.plugin.runtime.AcceleratorSettings
 import com.muedsa.plugscape.plugin.runtime.DownloadKind
 import com.muedsa.plugscape.plugin.runtime.DownloadUrlResolver
@@ -51,6 +53,9 @@ class PluginPackageDownloader(
             }
         }.execute { response ->
             if (response.status.value !in 200..299) {
+                logFailure("PluginDownload") {
+                    "下载插件包失败，目标 ${httpOriginForLog(response.call.request.url.toString())}，HTTP ${response.status.value}"
+                }
                 return@execute PackageDownloadResult.Failure("HTTP ${response.status.value} for $url")
             }
             withContext(Dispatchers.IO) {
@@ -72,6 +77,7 @@ class PluginPackageDownloader(
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (error: Throwable) {
+        logFailure("PluginDownload", error) { "下载插件包失败，目标 ${httpOriginForLog(url)}" }
         PackageDownloadResult.Failure(error.message ?: "download failed")
     }
 

@@ -1,11 +1,14 @@
 package com.muedsa.plugscape.plugin.runtime
 
+import co.touchlab.kermit.Logger
 import com.muedsa.js.builtins.BuiltinHelpers
 import com.muedsa.js.runtime.*
 import com.muedsa.js.runtime.value.JSPromise
 import com.muedsa.js.runtime.value.JSString
 import com.muedsa.js.runtime.value.JSUndefined
 import com.muedsa.js.runtime.value.JSValue
+import com.muedsa.plugscape.core.httpOriginForLog
+import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.plugin.api.PluginPermission
 import com.muedsa.plugscape.plugin.runtime.storage.PluginDataStores
@@ -30,7 +33,13 @@ class PluginSdkModule(
     private val settingDefaults: Map<String, String>,
     private val permissions: Set<PluginPermission>,
     private val logger: (level: String, message: String) -> Unit = { level, message ->
-        println("[plugin][$level] $message")
+        val tag = "Plugscape/Plugin/$pluginId"
+        when (level) {
+            "debug" -> Logger.d(message, tag = tag)
+            "warn" -> Logger.w(message, tag = tag)
+            "error" -> Logger.e(message, tag = tag)
+            else -> Logger.i(message, tag = tag)
+        }
     },
 ) : BuiltinModule {
 
@@ -44,13 +53,17 @@ class PluginSdkModule(
                 when {
                     required != null && required !in permissions -> {
                         val name = required.name.lowercase()
+                        logFailure("Plugin/$pluginId") { "宿主方法 $method 被拒绝，清单缺少 $name 权限" }
                         JSString(error("PERMISSION_DENIED", "清单未声明 $name 权限", permission = name))
                     }
 
                     method == "http.fetch" -> httpPromise(interpreter, payload)
                     else -> JSString(
                         runCatchingCancellable { dispatchSync(method, payload) }
-                            .getOrElse { error("UNKNOWN", it.message ?: "host bridge failure") },
+                            .getOrElse { failure ->
+                                logFailure("Plugin/$pluginId", failure) { "宿主方法 $method 执行失败" }
+                                error("UNKNOWN", failure.message ?: "host bridge failure")
+                            },
                     )
                 }
             },
@@ -81,6 +94,11 @@ class PluginSdkModule(
             val result = runCatchingCancellable { http.execute(url, init) }
             val value = result.getOrElse { failure ->
                 val code = if (failure is HttpRequestTimeoutException) "TIMEOUT" else "NETWORK"
+                // JS 桥只传错误码和简短提示，必须在 Kotlin 端保留传输层异常链。
+                val method = (init["method"] as? JsonPrimitive)?.contentOrNull?.uppercase() ?: "GET"
+                logFailure("Plugin/$pluginId", failure) {
+                    "http.fetch $method ${httpOriginForLog(url)} 失败，错误码 $code"
+                }
                 error(code, failure.message ?: "network error")
             }
             // 回到事件循环结算，保证与解释器串行、并在结算后冲刷微任务。
@@ -88,6 +106,8 @@ class PluginSdkModule(
                 engine.eventLoop.schedule(0) {
                     interpreter.callFunction(resolve, JSUndefined, listOf(JSString(value)))
                 }
+            }.onFailure { failure ->
+                logFailure("Plugin/$pluginId", failure) { "无法向 JS 交付 http.fetch 的结果" }
             }
         }
 

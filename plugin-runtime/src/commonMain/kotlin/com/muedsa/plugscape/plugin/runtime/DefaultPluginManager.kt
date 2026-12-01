@@ -3,6 +3,7 @@ package com.muedsa.plugscape.plugin.runtime
 import com.muedsa.plugscape.core.InstalledPlugin
 import com.muedsa.plugscape.core.PluginManager
 import com.muedsa.plugscape.core.SourceHealth
+import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.plugin.api.PluginError
 import com.muedsa.plugscape.plugin.api.PluginManifest
@@ -51,10 +52,16 @@ class DefaultPluginManager(
 
     override fun installed(): List<InstalledPlugin> = store.all()
         .filter { it.status == VersionStatus.ACTIVE }
-        .mapNotNull { record -> runCatching { toInstalled(record) }.getOrNull() }
+        .mapNotNull(::readInstalled)
 
     override fun installed(pluginId: String): InstalledPlugin? =
-        activeRecord(pluginId)?.let { record -> runCatching { toInstalled(record) }.getOrNull() }
+        activeRecord(pluginId)?.let(::readInstalled)
+
+    private fun readInstalled(record: PluginVersionRecord): InstalledPlugin? =
+        runCatching { toInstalled(record) }
+            .onFailure { failure ->
+                logFailure("Plugin/${record.pluginId}", failure) { "读取已安装版本 ${record.version} 的清单或状态失败" }
+            }.getOrNull()
 
     suspend fun installFromDirectory(sourceDir: String): InstalledPlugin {
         val outcome = installer.installDirectory(sourceDir)
@@ -80,11 +87,13 @@ class DefaultPluginManager(
         return entrySource(plugin)
     }
 
-    override fun entrySource(plugin: InstalledPlugin): String {
+    override fun entrySource(plugin: InstalledPlugin): String = runCatching {
         val directory = installer.installedDirectory(plugin.manifest.id, plugin.installPath)
         val entry = PluginManifestValidator.entryFile(plugin.manifest, directory, fileSystem)
-        return fileSystem.read(entry) { readUtf8() }
-    }
+        fileSystem.read(entry) { readUtf8() }
+    }.onFailure { failure ->
+        logFailure("Plugin/${plugin.manifest.id}", failure) { "读取插件 ${plugin.version} 的入口脚本失败" }
+    }.getOrThrow()
 
     fun installer(): PluginInstaller = installer
 

@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import com.muedsa.plugscape.core.EpisodeProgress
 import com.muedsa.plugscape.core.FavoriteStore
 import com.muedsa.plugscape.core.WatchStore
+import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.plugin.api.ImageRef
 import com.muedsa.plugscape.plugin.api.MediaSummary
@@ -92,6 +93,7 @@ internal fun LibraryContent(
         } ?: flowOf(emptyList())
         entries.map { Result.success(it) }.catch { error ->
             if (error is CancellationException) throw error
+            logFailure("Library", error) { "读取插件 $sourceId 的${page.title}失败" }
             emit(Result.failure(error))
         }
     }
@@ -114,7 +116,8 @@ internal fun LibraryContent(
                 }
             }.onSuccess {
                 onRemoved()
-            }.onFailure {
+            }.onFailure { failure ->
+                logFailure("Library", failure) { "插件 $sourceId 的${page.removeLabel}操作失败" }
                 error = "${page.removeLabel}失败，请重试"
             }
         }

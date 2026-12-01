@@ -2,6 +2,7 @@ package com.muedsa.plugscape.plugin.runtime.content
 
 import com.muedsa.plugscape.core.InstalledPlugin
 import com.muedsa.plugscape.core.PluginManager
+import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.plugin.api.CatalogConfig
 import com.muedsa.plugscape.plugin.api.CatalogPage
@@ -310,8 +311,16 @@ class PluginContentService(
             // 实时订阅有独立引擎，长期收集期间可以继续调用插件的普通内容方法。
             val session = openSession(plugin)
             try {
+                var invalidBatchReported = false
                 session.runDanmakuStream(json.encodeToString(episode)) { raw ->
-                    val batch = runCatchingCancellable { json.decodeFromString<List<LiveDanmakuComment>>(raw) }.getOrNull()
+                    val batch = runCatchingCancellable { json.decodeFromString<List<LiveDanmakuComment>>(raw) }
+                        .onFailure { failure ->
+                            // 同一次订阅中的错误批次可能持续到达，首条日志已能定位结构问题。
+                            if (!invalidBatchReported) {
+                                logFailure("Plugin/$sourceId", failure) { "getDanmakuStream 返回的弹幕批次无法解析" }
+                                invalidBatchReported = true
+                            }
+                        }.getOrNull()
                     if (!batch.isNullOrEmpty()) emit(batch)
                 }
             } finally {
@@ -327,7 +336,16 @@ class PluginContentService(
         method: String,
         args: String,
         noinline validate: ((InstalledPlugin) -> Unit)? = null,
-    ): T = json.decodeFromString(callRaw(plugin, method, args, validate))
+    ): T {
+        val raw = callRaw(plugin, method, args, validate)
+        // JS 方法成功返回后还需要校验结果类型。这里只记录期望类型，避免输出插件数据。
+        return runCatchingCancellable { json.decodeFromString<T>(raw) }
+            .onFailure { failure ->
+                logFailure("Plugin/${plugin.manifest.id}", failure) {
+                    "$method 返回结果无法解析为 ${T::class.simpleName}"
+                }
+            }.getOrThrow()
+    }
 
     private suspend fun callRaw(
         plugin: InstalledPlugin,

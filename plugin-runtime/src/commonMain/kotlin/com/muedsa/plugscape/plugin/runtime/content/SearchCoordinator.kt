@@ -5,6 +5,7 @@ import com.muedsa.plugscape.core.SourceHealth
 import com.muedsa.plugscape.core.SourceSearchGateway
 import com.muedsa.plugscape.core.SourceSearchResult
 import com.muedsa.plugscape.core.SourceSearchStatus
+import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.plugin.api.PluginError
 import kotlinx.coroutines.CancellationException
@@ -36,7 +37,10 @@ class SearchCoordinator(
         search(query, page, sourceId, aggregate = false)
 
     private fun search(query: String, page: Int, sourceId: String?, aggregate: Boolean): Flow<SourceSearchResult> = channelFlow {
-        val plugins = runCatchingCancellable { manager.installed() }.getOrElse { emptyList() }
+        val plugins = runCatchingCancellable { manager.installed() }.getOrElse { failure ->
+            logFailure("Search", failure) { "读取可搜索的插件列表失败" }
+            emptyList()
+        }
             .filter { plugin ->
                 val capabilities = plugin.manifest.capabilities
                 val canSearch = if (aggregate) plugin.globalSearch && capabilities.globalSearch else capabilities.search
@@ -76,12 +80,16 @@ class SearchCoordinator(
                 layout = search.layout,
                 title = search.title,
             )
-        } ?: SourceSearchResult(
-            sourceId = sourceId,
-            sourceName = sourceName,
-            status = SourceSearchStatus.TIMEOUT,
-            error = "timeout",
-        )
+        } ?: run {
+            // 搜索的时限先于插件会话生效。只在本次等待真正超时时记录，不记录退出页面的取消。
+            logFailure("Plugin/$sourceId") { "搜索超过 ${timeout.inWholeMilliseconds} 毫秒，页码 $page" }
+            SourceSearchResult(
+                sourceId = sourceId,
+                sourceName = sourceName,
+                status = SourceSearchStatus.TIMEOUT,
+                error = "timeout",
+            )
+        }
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (auth: PluginError.AuthRequired) {

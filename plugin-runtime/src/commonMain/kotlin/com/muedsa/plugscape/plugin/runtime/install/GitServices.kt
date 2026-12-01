@@ -1,5 +1,8 @@
 package com.muedsa.plugscape.plugin.runtime.install
 
+import co.touchlab.kermit.Logger
+import com.muedsa.plugscape.core.httpOriginForLog
+import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.plugin.runtime.readBoundedBody
 import com.muedsa.plugscape.plugin.runtime.update.SemVer
@@ -37,10 +40,14 @@ class GitPluginInstallService(
         subdir: String? = null,
         expectedUpdate: PluginUpdateTarget? = null,
     ): InstallOutcome {
-        val repository = GitArchives.parse(repoUrl)
-            ?: return InstallOutcome.Failure(InstallErrorCode.INVALID_PACKAGE, "invalid git repository: $repoUrl")
-        val archiveUrl = GitArchives.archiveUrl(repository, ref)
-            ?: return InstallOutcome.Failure(InstallErrorCode.INVALID_PACKAGE, "invalid git ref: $ref")
+        val repository = GitArchives.parse(repoUrl) ?: run {
+            logFailure("PluginInstall") { "安装 Git 插件失败，无法识别仓库 ${httpOriginForLog(repoUrl)}" }
+            return InstallOutcome.Failure(InstallErrorCode.INVALID_PACKAGE, "invalid git repository: $repoUrl")
+        }
+        val archiveUrl = GitArchives.archiveUrl(repository, ref) ?: run {
+            logFailure("PluginInstall") { "安装 Git 插件失败，无法构造该引用的归档地址" }
+            return InstallOutcome.Failure(InstallErrorCode.INVALID_PACKAGE, "invalid git ref: $ref")
+        }
 
         val zip = temporaryInstallPath(cacheDir, "git", ".zip")
         return try {
@@ -83,7 +90,7 @@ class GitUpdateChecker(
 
     private suspend fun checkTags(repository: GitRepository, installed: SemVer): SourceUpdate? {
         val apiUrl = GitArchives.tagsApiUrl(repository) ?: return null
-        val body = readMetadata(apiUrl) ?: return null
+        val body = readMetadata(apiUrl, "标签") ?: return null
         val tags = parseTagNames(body).mapNotNull { name ->
             SemVer.parse(name)?.let { it to name }
         }
@@ -107,12 +114,19 @@ class GitUpdateChecker(
     ): SourceUpdate? {
         for (branch in listOf("main", "master")) {
             val url = GitArchives.rawManifestUrl(repository, branch) ?: continue
-            val text = runCatchingCancellable { readMetadata(url) }.getOrNull() ?: continue
+            val text = runCatchingCancellable { readMetadata(url, "$branch 分支清单") }
+                .onFailure { failure ->
+                    logFailure("PluginUpdate", failure) {
+                        "读取 Git $branch 分支清单失败，目标 ${httpOriginForLog(url)}"
+                    }
+                }.getOrNull() ?: continue
             val version = runCatchingCancellable {
                 json.parseToJsonElement(text)
                     .jsonObject["version"]
                     ?.jsonPrimitive
                     ?.contentOrNull
+            }.onFailure { failure ->
+                logFailure("PluginUpdate", failure) { "解析 Git $branch 分支清单失败" }
             }.getOrNull() ?: continue
             val candidate = SemVer.parse(version) ?: continue
             if (candidate <= installed) continue
@@ -126,15 +140,24 @@ class GitUpdateChecker(
         return null
     }
 
-    private suspend fun readMetadata(url: String): String? = client.prepareGet(url) {
+    private suspend fun readMetadata(url: String, resource: String): String? = client.prepareGet(url) {
         timeout { requestTimeoutMillis = 15_000 }
     }.execute { response ->
-        if (response.status.value !in 200..299) return@execute null
+        val status = response.status.value
+        if (status !in 200..299) {
+            val message = "Git $resource 请求返回 HTTP $status，目标 ${httpOriginForLog(url)}"
+            // 分支不存在时会继续探测其它分支，403 等错误则可能代表限流或访问权限问题。
+            if (status == 404) Logger.d(message, tag = "Plugscape/PluginUpdate")
+            else logFailure("PluginUpdate") { message }
+            return@execute null
+        }
         response.readBoundedBody(4L * 1024 * 1024).decodeToString()
     }
 
     private fun parseTagNames(body: String): List<String> {
-        val element = runCatching { json.parseToJsonElement(body) }.getOrNull() ?: return emptyList()
+        val element = runCatching { json.parseToJsonElement(body) }
+            .onFailure { failure -> logFailure("PluginUpdate", failure) { "解析 Git 标签列表失败" } }
+            .getOrNull() ?: return emptyList()
         return when (element) {
             is JsonArray -> element.mapNotNull { item ->
                 (item as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull

@@ -2,6 +2,8 @@ package com.muedsa.plugscape.plugin.runtime.update
 
 import com.muedsa.plugscape.core.InstalledPlugin
 import com.muedsa.plugscape.core.PluginManager
+import com.muedsa.plugscape.core.httpOriginForLog
+import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.plugin.runtime.install.GitUpdateChecker
 import com.muedsa.plugscape.plugin.runtime.install.NpmUpdateChecker
@@ -32,6 +34,10 @@ class PluginUpdateCoordinator(
                     val checker = gitChecker ?: continue
                     val update = runCatchingCancellable {
                         checker.check(sourceUrl, plugin.version)
+                    }.onFailure { failure ->
+                        logFailure("PluginUpdate/${plugin.manifest.id}", failure) {
+                            "检查 Git 更新失败，仓库 ${httpOriginForLog(sourceUrl)}，本地版本 ${plugin.version}"
+                        }
                     }.getOrNull() ?: continue
                     PluginUpdateState(
                         pluginId = plugin.manifest.id,
@@ -54,6 +60,8 @@ class PluginUpdateCoordinator(
                             installedVersion = plugin.version,
                             allowBeta = allowBeta,
                         )
+                    }.onFailure { failure ->
+                        logFailure("PluginUpdate/${plugin.manifest.id}", failure) { "检查 npm 更新失败" }
                     }.getOrNull() ?: continue
                     PluginUpdateState(
                         pluginId = plugin.manifest.id,

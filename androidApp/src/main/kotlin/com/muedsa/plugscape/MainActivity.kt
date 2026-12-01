@@ -24,6 +24,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import app.cash.sqldelight.driver.android.AndroidSqliteDriver
 import com.muedsa.plugscape.core.AppSettings
+import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.plugin.runtime.AcceleratorSettings
 import com.muedsa.plugscape.plugin.runtime.DefaultPluginManager
@@ -36,6 +37,7 @@ import com.muedsa.plugscape.plugin.runtime.db.SqlWatchStore
 import com.muedsa.plugscape.plugin.runtime.install.GitPluginInstallService
 import com.muedsa.plugscape.plugin.runtime.install.GitUpdateChecker
 import com.muedsa.plugscape.plugin.runtime.install.InstallErrorCode
+import com.muedsa.plugscape.plugin.runtime.install.InstallException
 import com.muedsa.plugscape.plugin.runtime.install.InstallOutcome
 import com.muedsa.plugscape.plugin.runtime.install.NpmPluginInstallService
 import com.muedsa.plugscape.plugin.runtime.install.NpmRegistryClient
@@ -173,6 +175,9 @@ class MainActivity : ComponentActivity() {
                                 file.delete()
                             }
                         }.getOrElse { error ->
+                            if (error !is InstallException) {
+                                logFailure("PluginInstall", error) { "导入本地插件文件失败" }
+                            }
                             "安装失败：${error.message}"
                         }
                     }
@@ -196,7 +201,10 @@ class MainActivity : ComponentActivity() {
                             manager.setEnabled(pluginId, enabled)
                             if (!enabled) contentService.releaseSession(pluginId)
                             refresh()
-                        }.onFailure { message = "保存插件状态失败：${it.message}" }
+                        }.onFailure { failure ->
+                            logFailure("Plugin/$pluginId", failure) { "切换插件启用状态失败，目标状态 $enabled" }
+                            message = "保存插件状态失败：${failure.message}"
+                        }
                     }
                 },
                 onInstallFromFile = if (canPickFile) {
@@ -240,6 +248,9 @@ class MainActivity : ComponentActivity() {
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (error: Throwable) {
+                                if (error !is InstallException) {
+                                    logFailure("PluginInstall", error) { "从 URL 安装插件失败" }
+                                }
                                 "安装失败：${error.message}"
                             } finally {
                                 file.delete()

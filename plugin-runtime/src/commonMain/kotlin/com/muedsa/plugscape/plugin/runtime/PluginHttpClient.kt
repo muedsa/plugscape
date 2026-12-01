@@ -1,5 +1,7 @@
 package com.muedsa.plugscape.plugin.runtime
 
+import com.muedsa.plugscape.core.httpOriginForLog
+import com.muedsa.plugscape.core.logFailure
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.cookies.AcceptAllCookiesStorage
 import io.ktor.client.plugins.cookies.CookiesStorage
@@ -34,6 +36,7 @@ internal expect fun createPlatformHttpClient(): HttpClient
 class PluginHttpClient(
     client: HttpClient = createPlatformHttpClient(),
     cookies: CookiesStorage = AcceptAllCookiesStorage(),
+    private val pluginId: String? = null,
 ) {
 
     private val baseClient = client
@@ -99,13 +102,23 @@ class PluginHttpClient(
                 bodyText != null -> setBody(bodyText)
             }
         }.execute { response ->
+            val status = response.status.value
+            // fetch 仍向插件返回 4xx/5xx，由插件决定是否需要重试或切换登录页。
+            if (status in 400..599) {
+                logFailure("Plugin/${pluginId ?: "HTTP"}") {
+                    "http.fetch $method ${httpOriginForLog(response.call.request.url.toString())} 返回 HTTP $status"
+                }
+            }
             val bytes = try {
                 response.readBoundedBody(MAX_BODY_BYTES)
-            } catch (failure: ResponseBodyTooLarge) {
+            } catch (_: ResponseBodyTooLarge) {
+                logFailure("Plugin/${pluginId ?: "HTTP"}") {
+                    "http.fetch $method ${httpOriginForLog(response.call.request.url.toString())} 响应超过 $MAX_BODY_BYTES 字节"
+                }
                 return@execute error("PARSE", "response body exceeds $MAX_BODY_BYTES bytes")
             }
             buildJsonObject {
-                put("status", response.status.value)
+                put("status", status)
                 putJsonObject("headers") {
                     response.headers.entries().forEach { (name, values) ->
                         put(name, values.joinToString(","))

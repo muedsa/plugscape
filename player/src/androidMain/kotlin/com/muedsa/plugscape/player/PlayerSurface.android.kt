@@ -15,10 +15,13 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import com.muedsa.plugscape.core.httpOriginForLog
+import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.plugin.api.PlaybackDescriptor
 import com.muedsa.plugscape.plugin.api.StreamKind
 import kotlinx.coroutines.CoroutineScope
@@ -84,6 +87,17 @@ class Media3PlayerController(context: Context) : PlayerController {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                logFailure("Player/Media3", error) {
+                    val origin = player.currentMediaItem?.localConfiguration?.uri?.toString()?.let(::httpOriginForLog)
+                    val status = generateSequence<Throwable>(error) { it.cause }.take(8)
+                        .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+                        .firstOrNull()?.responseCode
+                    buildString {
+                        append("播放失败，错误码 ").append(error.errorCodeName)
+                        origin?.let { append("，目标 ").append(it) }
+                        status?.let { append("，HTTP ").append(it) }
+                    }
+                }
                 _state.update { it.copy(playing = false, error = error.message) }
             }
         })

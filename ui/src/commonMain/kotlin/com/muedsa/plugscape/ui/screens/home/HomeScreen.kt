@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import com.muedsa.plugscape.core.InstalledPlugin
 import com.muedsa.plugscape.core.RecentMedia
 import com.muedsa.plugscape.core.WatchStore
+import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.plugin.api.ChannelRef
 import com.muedsa.plugscape.plugin.api.MediaRow
 import com.muedsa.plugscape.plugin.api.PageSpec
@@ -81,6 +82,7 @@ fun HomeScreen(
     val recentUpdates = remember(watchStore) {
         watchStore?.recent(1)?.map { it.firstOrNull() }?.catch { error ->
             if (error is CancellationException) throw error
+            logFailure("Library", error) { "读取首页最近播放记录失败" }
             emit(null)
         } ?: flowOf(null)
     }

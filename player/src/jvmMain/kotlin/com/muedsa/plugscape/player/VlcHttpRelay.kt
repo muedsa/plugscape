@@ -1,5 +1,6 @@
 package com.muedsa.plugscape.player
 
+import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.plugin.api.PlaybackDescriptor
 import com.muedsa.plugscape.plugin.api.StreamKind
 import com.sun.net.httpserver.HttpExchange
@@ -54,6 +55,7 @@ internal class VlcHttpRelay(descriptor: PlaybackDescriptor) : AutoCloseable {
     }
 
     private fun serve(exchange: HttpExchange) {
+        var upstreamOrigin = rootOrigin
         try {
             val method = exchange.requestMethod
             if (method != "GET" && method != "HEAD") {
@@ -65,6 +67,7 @@ internal class VlcHttpRelay(descriptor: PlaybackDescriptor) : AutoCloseable {
                 exchange.sendResponseHeaders(404, -1)
                 return
             }
+            upstreamOrigin = upstream.origin()
             val first = fetch(exchange, upstream)
             val manifest = manifestKind(upstream, first.header("Content-Type").orEmpty())
             if (manifest != null) hints[upstream] = manifest
@@ -83,8 +86,11 @@ internal class VlcHttpRelay(descriptor: PlaybackDescriptor) : AutoCloseable {
             }
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
-        } catch (_: Exception) {
-            if (!closed.get() && exchange.responseCode < 0) runCatching { exchange.sendResponseHeaders(502, -1) }
+        } catch (error: Exception) {
+            if (!closed.get() && exchange.responseCode < 0) {
+                logFailure("Player/VLC", error) { "媒体转发请求失败，目标 $upstreamOrigin" }
+                runCatching { exchange.sendResponseHeaders(502, -1) }
+            }
         } finally {
             exchange.close()
         }
@@ -124,6 +130,10 @@ internal class VlcHttpRelay(descriptor: PlaybackDescriptor) : AutoCloseable {
         manifest: StreamKind?,
     ) {
         val status = response.statusCode()
+        if (status in 400..599) {
+            // 仅记录上游 origin，媒体路径可能含有临时签名。
+            logFailure("Player/VLC") { "媒体转发响应 HTTP $status，目标 ${upstream.origin()}" }
+        }
         val location = response.header("Location")
         if (status in redirectStatuses && location != null) {
             val destination = upstream.resolve(location)

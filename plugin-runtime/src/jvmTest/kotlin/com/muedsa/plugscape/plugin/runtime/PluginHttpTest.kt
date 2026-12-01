@@ -1,5 +1,8 @@
 package com.muedsa.plugscape.plugin.runtime
 
+import co.touchlab.kermit.LogWriter
+import co.touchlab.kermit.Logger
+import co.touchlab.kermit.Severity
 import com.muedsa.plugscape.plugin.api.PluginError
 import com.muedsa.plugscape.plugin.api.PluginPermission
 import com.muedsa.plugscape.plugin.runtime.storage.AesGcmPluginDataProtection
@@ -14,7 +17,10 @@ import io.ktor.http.content.OutgoingContent
 import io.ktor.http.headersOf
 import io.ktor.utils.io.ByteChannel
 import io.ktor.utils.io.writeFully
+import java.io.IOException
+import java.net.UnknownHostException
 import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.awaitCancellation
@@ -32,9 +38,69 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 
 class PluginHttpTest {
+
+    @Test
+    fun httpFailuresAreLoggedBeforeThePluginHandlesThem() = runBlocking {
+        val engine = MockEngine { request ->
+            if (request.url.encodedPath == "/forbidden") {
+                respond("private-response-body", HttpStatusCode.Forbidden)
+            } else {
+                throw IOException(
+                    "request ${request.url}\n\tat private-exception-data",
+                    UnknownHostException(request.url.host),
+                )
+            }
+        }
+        val session = PluginSession(
+            pluginId = "http-logging-test",
+            entrySource = """
+                import { defineSource, http } from "@plugscape/sdk";
+
+                export default defineSource({
+                  async search(path) {
+                    try {
+                      const response = await http.fetch(
+                        "https://example.test" + path + "?token=private-url-token",
+                        { headers: { Cookie: "session=private-cookie" } },
+                      );
+                      return response.status;
+                    } catch (error) {
+                      return error.code;
+                    }
+                  },
+                });
+            """.trimIndent(),
+            httpClientFactory = { HttpClient(engine) },
+            permissions = setOf(PluginPermission.NETWORK),
+        )
+        val messages = CopyOnWriteArrayList<String>()
+        val originalWriters = Logger.config.logWriterList
+        Logger.addLogWriter(object : LogWriter() {
+            override fun log(severity: Severity, message: String, tag: String, throwable: Throwable?) {
+                if (tag == "Plugscape/Plugin/http-logging-test") messages.add(message)
+            }
+        })
+        try {
+            session.initialize()
+            assertEquals("403", session.call("search", """["/forbidden"]"""))
+            assertEquals("\"NETWORK\"", session.call("search", """["/unreachable"]"""))
+
+            val log = messages.joinToString("\n")
+            assertTrue("http.fetch GET https://example.test:443" in log, log)
+            assertTrue("HTTP 403" in log, log)
+            assertTrue("IOException -> UnknownHostException" in log, log)
+            // 插件能自行捕获错误，但宿主仍保留根因，且不把原始请求和正文写入日志。
+            assertFalse("private-" in log, log)
+        } finally {
+            Logger.setLogWriters(originalWriters)
+            session.close()
+            engine.close()
+        }
+    }
 
     @Test
     fun rejectsOversizedResponseBeforeTheServerEndsTheBody() = runBlocking {
