@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 正式窗口和启动屏与 PlugscapeTheme 的深色界面共用底色。 -->
+    <color name="plugscape_window_background">#111318</color>
+    <color name="plugscape_icon_blue">#293D75</color>
+
+    <style name="Theme.Plugscape" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/plugscape_window_background</item>
+    </style>
+
+    <style name="Theme.Plugscape.Starting" parent="Theme.SplashScreen.IconBackground">
+        <item name="windowSplashScreenBackground">@color/plugscape_window_background</item>
+        <!-- 复用留有安全区的 P 字标前景，由系统和兼容库绘制蓝色圆底。 -->
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="windowSplashScreenIconBackgroundColor">@color/plugscape_icon_blue</item>
+        <item name="postSplashScreenTheme">@style/Theme.Plugscape</item>
+    </style>
+</resources>

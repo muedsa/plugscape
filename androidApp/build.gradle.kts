@@ -23,9 +23,13 @@ dependencies {
     implementation(libs.sqldelight.androidDriver)
 
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.core.splashscreen)
 
     implementation(libs.compose.uiToolingPreview)
     debugImplementation(libs.compose.uiTooling)
+
+    implementation(libs.okio)
+    implementation(libs.ktor.client.core)
 }
 
 val keystorePropertiesFile = rootProject.file("keystore.properties")

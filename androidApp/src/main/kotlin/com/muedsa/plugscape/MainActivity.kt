@@ -21,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import app.cash.sqldelight.driver.android.AndroidSqliteDriver
 import com.muedsa.plugscape.core.AppSettings
 import com.muedsa.plugscape.core.runCatchingCancellable
@@ -59,6 +60,8 @@ import kotlinx.coroutines.withContext
 /** Android 宿主入口。组装数据库、插件服务和系统文件选择器，再把状态与操作回调交给共享 UI。 */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        // 先切换到正式主题，再让系统栏和 Compose 使用该主题初始化。
+        installSplashScreen()
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -202,7 +205,7 @@ class MainActivity : ComponentActivity() {
                             installLauncher.launch(
                                 arrayOf("application/zip", "application/octet-stream"),
                             )
-                        } catch (error: ActivityNotFoundException) {
+                        } catch (_: ActivityNotFoundException) {
                             message = "系统没有文件选择器，请改用 URL 安装"
                         }
                     }

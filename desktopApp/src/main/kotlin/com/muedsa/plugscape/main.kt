@@ -13,6 +13,8 @@ import androidx.compose.ui.window.application
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.muedsa.plugscape.core.AppSettings
 import com.muedsa.plugscape.core.runCatchingCancellable
+import com.muedsa.plugscape.desktop.resources.Res
+import com.muedsa.plugscape.desktop.resources.plugscape_icon
 import com.muedsa.plugscape.plugin.runtime.AcceleratorSettings
 import com.muedsa.plugscape.plugin.runtime.DefaultPluginManager
 import com.muedsa.plugscape.plugin.runtime.DownloadUrlResolver
@@ -46,6 +48,7 @@ import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
+import org.jetbrains.compose.resources.painterResource
 
 /** 桌面宿主入口。初始化本机数据目录和插件服务，在 Compose 窗口中把平台能力交给共享 UI。 */
 fun main() {
@@ -143,6 +146,7 @@ fun main() {
         Window(
             onCloseRequest = ::exitApplication,
             title = "Plugscape",
+            icon = painterResource(Res.drawable.plugscape_icon),
         ) {
             App(
                 status = status,

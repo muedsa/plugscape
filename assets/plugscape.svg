@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
+  <title id="title">Plugscape</title>
+  <desc id="desc">首字母 P 中嵌入播放三角的应用标志。</desc>
+  <defs>
+    <linearGradient id="background" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0" stop-color="#5274B8"/>
+      <stop offset="1" stop-color="#293D75"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#background)"/>
+  <rect x="4.5" y="4.5" width="119" height="119" rx="27.5" fill="none" stroke="#CDDDFF" stroke-opacity="0.22"/>
+  <path fill="#F1F5FF" fill-rule="evenodd" d="M46 31h20c17.5 0 30 10.8 30 26S83.5 83 66 83H51v9a6 6 0 0 1-6 6h-8a6 6 0 0 1-6-6V46a15 15 0 0 1 15-15Zm7 15v22a2.7 2.7 0 0 0 4.1 2.3L75 59.3a2.7 2.7 0 0 0 0-4.6l-17.9-11A2.7 2.7 0 0 0 53 46Z"/>
+</svg>
