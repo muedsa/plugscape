@@ -212,16 +212,16 @@ macOS 或 Linux 可以用 `zip -j examples/my-source/dist/my-source.zip examples
 
 通过环境变量 `NODE_AUTH_TOKEN` 提供具有 `read:packages` 权限、且可读取这两个包的 GitHub 经典个人访问令牌。在 GitHub Actions 中，如果插件仓库已有这两个包的访问权限，也可以将具有 `packages: read` 权限的 `GITHUB_TOKEN` 传给该环境变量。 [GitHub Packages 的 npm 认证说明](https://docs.github.com/packages/working-with-a-github-packages-registry/working-with-the-npm-registry#authenticating-to-github-packages)
 
-如果从上面的示例复制了 `package.json`，先移除两条 `workspace:*` 依赖。然后在插件仓库根目录安装同一版本的两个包。以下命令以 `1.0.0` 为例。
+如果从上面的示例复制了 `package.json`，先移除两条 `workspace:*` 依赖。然后在插件仓库根目录安装已经发布的同一版本。以下命令以 `sdk-v1.1.0` 发布后的两个包为例。
 
 ~~~sh
-pnpm add '@plugscape/sdk@npm:@muedsa/plugscape-sdk@1.0.0'
-pnpm add -D '@plugscape/testing@npm:@muedsa/plugscape-testing@1.0.0'
+pnpm add '@plugscape/sdk@npm:@muedsa/plugscape-sdk@1.1.0'
+pnpm add -D '@plugscape/testing@npm:@muedsa/plugscape-testing@1.1.0'
 ~~~
 
 通过 npm 别名，插件代码继续从 `@plugscape/sdk` 导入，Node.js 测试从 `@plugscape/testing` 导入。保留构建配置中的 `--external:@plugscape/sdk`，由应用在运行时提供 SDK。
 
-本地验证尚未发布的 SDK 时，也可以构建后在 Plugscape 的 `sdk/` 目录执行 `pnpm pack`，然后在自己的插件工程中通过 `pnpm add /path/to/plugscape-sdk-1.0.0.tgz` 安装。
+本地验证尚未发布的 SDK 时，也可以构建后在 Plugscape 的 `sdk/` 目录执行 `pnpm pack`，然后在自己的插件工程中通过 `pnpm add /path/to/plugscape-sdk-1.1.0.tgz` 安装。
 
 独立仓库可将 `plugin.json` 顶层的 `$schema` 设为主分支的 Schema 地址。
 

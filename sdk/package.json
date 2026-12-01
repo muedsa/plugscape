@@ -1,6 +1,6 @@
 {
   "name": "@plugscape/sdk",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Plugscape plugin SDK: defineSource, host bridge and capabilities",
   "type": "module",
   "main": "./dist/index.js",
