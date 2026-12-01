@@ -47,7 +47,7 @@ import com.muedsa.plugscape.ui.theme.PlugscapeTheme
  */
 @Composable
 fun App(
-    status: String = "骨架就绪",
+    status: String = "准备就绪",
     sources: List<InstalledPlugin> = emptyList(),
     updateVersions: Map<String, String> = emptyMap(),
     checkingUpdates: Boolean = false,

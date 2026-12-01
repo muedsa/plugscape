@@ -61,7 +61,6 @@ fun main() {
     installDesktopLogging(File(dataDir))
 
     val status = runBlockingSmoke()
-    Logger.i(tag = "Plugscape/Desktop") { status }
 
     File(dataDir).mkdirs()
     val driver = JdbcSqliteDriver("jdbc:sqlite:${File(dataDir, "plugscape.db").absolutePath}")
@@ -382,14 +381,19 @@ private fun initializeSchema(driver: JdbcSqliteDriver, database: PluginDatabase)
     }
 }
 
-/** 窗口打开前运行内置插件的最小内容链路，将结果作为桌面状态文字。 */
+/** 窗口打开前检查内置插件。界面显示简短提示，检查细节写入日志。 */
 private fun runBlockingSmoke(): String = kotlinx.coroutines.runBlocking {
     runCatchingCancellable { PluginRuntimeSmoke().run() }
         .fold(
-            onSuccess = { "插件链路 OK：${it.detailTitle} → ${it.playUrl}" },
+            onSuccess = { result ->
+                Logger.i(tag = "Plugscape/Desktop") {
+                    "内置插件启动检查通过，作品 ${result.detailTitle}，播放地址 ${result.playUrl}"
+                }
+                "准备就绪"
+            },
             onFailure = { failure ->
                 logFailure("Desktop", failure) { "内置插件启动检查失败" }
-                "插件链路失败：${failure.message}"
+                "插件启动时遇到问题"
             },
         )
 }

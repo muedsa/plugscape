@@ -192,7 +192,6 @@ class MainActivity : ComponentActivity() {
             }
 
             App(
-                status = "Android 就绪",
                 watchStore = watchStore,
                 favoriteStore = favoriteStore,
                 isTv = (resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) ==
