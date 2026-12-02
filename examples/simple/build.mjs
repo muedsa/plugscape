@@ -11,8 +11,8 @@ const archiveName = "simple.zip";
 
 /** 通过 CLI 构建，子进程继承标准输入输出，避免 esbuild JS API 的管道依赖。 */
 function runEsbuild() {
+  const cli = join(sourceDir, "node_modules", "esbuild", "bin", "esbuild");
   const args = [
-    join(sourceDir, "node_modules", "esbuild", "bin", "esbuild"),
     "src/index.ts",
     "--bundle",
     "--platform=browser",
@@ -23,8 +23,12 @@ function runEsbuild() {
     "--legal-comments=none",
     `--outfile=dist/${entryName}`,
   ];
+  // Windows 保留 Node 启动脚本。其他平台直接执行 CLI，支持原生二进制文件和带 shebang 的脚本。
+  const onWindows = process.platform === "win32";
+  const command = onWindows ? process.execPath : cli;
+  const commandArgs = onWindows ? [cli, ...args] : args;
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, args, { cwd: sourceDir, stdio: "inherit", windowsHide: true });
+    const child = spawn(command, commandArgs, { cwd: sourceDir, stdio: "inherit", windowsHide: true });
     child.once("error", reject);
     child.once("close", (code, signal) => {
       if (code === 0) resolve();
