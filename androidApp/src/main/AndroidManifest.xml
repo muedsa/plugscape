@@ -3,6 +3,8 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Android 17+ 在电视接收手机关键词时，按需请求局域网访问。 -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 
     <!-- 对应 ZIP 导入支持的两种 MIME 类型，让启动前的查询可以发现文件选择器。 -->
     <queries>

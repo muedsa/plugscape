@@ -30,6 +30,9 @@ dependencies {
 
     implementation(libs.okio)
     implementation(libs.ktor.client.core)
+    implementation(libs.ktor.server.cio)
+
+    testImplementation(libs.junit)
 }
 
 val keystorePropertiesFile = rootProject.file("keystore.properties")

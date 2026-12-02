@@ -48,6 +48,7 @@ import com.muedsa.plugscape.plugin.runtime.update.CoroutineUpdateScheduler
 import com.muedsa.plugscape.plugin.runtime.update.PluginUpdateCoordinator
 import com.muedsa.plugscape.plugin.runtime.update.ReleaseUpdateChecker
 import com.muedsa.plugscape.plugin.runtime.update.SqlPluginUpdateStore
+import com.muedsa.plugscape.search.rememberPhoneSearchInput
 import com.muedsa.plugscape.ui.App
 import java.io.File
 import kotlin.time.Duration.Companion.hours
@@ -199,11 +200,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val isTv = (resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) ==
+                Configuration.UI_MODE_TYPE_TELEVISION
             App(
                 watchStore = watchStore,
                 favoriteStore = favoriteStore,
-                isTv = (resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) ==
-                    Configuration.UI_MODE_TYPE_TELEVISION,
+                isTv = isTv,
+                phoneSearchInput = if (isTv) rememberPhoneSearchInput(this@MainActivity) else null,
                 sources = sources,
                 updateVersions = updates.mapValues { it.value.latestVersion.orEmpty() },
                 releaseUpdatesNeedingAsset = updates.mapNotNull { (id, update) ->

@@ -56,6 +56,7 @@ import com.muedsa.plugscape.plugin.api.PageBlock
 import com.muedsa.plugscape.plugin.api.PageField
 import com.muedsa.plugscape.plugin.api.PageSpec
 import com.muedsa.plugscape.ui.components.CompactPagePadding
+import com.muedsa.plugscape.ui.components.QrCode
 import com.muedsa.plugscape.ui.components.isCompactWindow
 import com.muedsa.plugscape.ui.components.mediaGridMode
 import com.muedsa.plugscape.ui.components.mediaSection
@@ -138,7 +139,7 @@ internal fun PluginPageScreen(
                                     if (image != null) {
                                         PageImage(image, "登录二维码", Modifier.size(224.dp))
                                     } else {
-                                        PageQrCode(qr.data)
+                                        QrCode(qr.data, description = "登录二维码")
                                     }
                                 }
                             }

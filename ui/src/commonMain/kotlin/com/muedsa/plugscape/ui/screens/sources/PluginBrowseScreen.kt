@@ -81,6 +81,7 @@ import com.muedsa.plugscape.ui.navigation.PluginAuthenticationRequest
 import com.muedsa.plugscape.ui.platform.PlatformBackHandler
 import com.muedsa.plugscape.ui.screens.library.LibraryContent
 import com.muedsa.plugscape.ui.screens.library.LibraryPage
+import com.muedsa.plugscape.ui.screens.search.PhoneSearchInput
 import com.muedsa.plugscape.ui.screens.search.SearchScreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
@@ -110,6 +111,7 @@ internal fun PluginBrowseScreen(
     onAuthenticate: ((PluginPageRef, () -> Unit) -> Boolean)?,
     active: Boolean,
     isTv: Boolean = false,
+    phoneSearchInput: PhoneSearchInput? = null,
 ) {
     val sourceId = plugin.manifest.id
     val capabilities = plugin.manifest.capabilities
@@ -353,6 +355,7 @@ internal fun PluginBrowseScreen(
                             active = active,
                             onOpenMedia = { onOpenMedia(it.mediaId, null) },
                             onAuthenticate = onAuthenticate,
+                            phoneSearchInput = phoneSearchInput,
                         )
 
                         BrowseTab.CATALOG -> CatalogContent(

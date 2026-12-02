@@ -38,6 +38,7 @@ import com.muedsa.plugscape.ui.screens.home.HomeScreen
 import com.muedsa.plugscape.ui.screens.media.MediaRoute
 import com.muedsa.plugscape.ui.screens.media.MediaTarget
 import com.muedsa.plugscape.ui.screens.pages.PluginPageRoute
+import com.muedsa.plugscape.ui.screens.search.PhoneSearchInput
 import com.muedsa.plugscape.ui.screens.search.SearchScreen
 import com.muedsa.plugscape.ui.screens.settings.SettingsScreen
 import com.muedsa.plugscape.ui.screens.sources.InstallPluginDialog
@@ -73,6 +74,7 @@ fun App(
     isTv: Boolean = false,
     watchStore: WatchStore? = null,
     favoriteStore: FavoriteStore? = null,
+    phoneSearchInput: PhoneSearchInput? = null,
 ) {
     var installRequest by remember { mutableStateOf<InstallRequest?>(null) }
     var stack by remember { mutableStateOf<List<BackStackEntry>>(emptyList()) }
@@ -209,6 +211,7 @@ fun App(
                                 onOpenMedia = { push(AppRoute.Media(it)) },
                                 onAuthenticate = authenticateFrom(null, AppTab.SEARCH),
                                 active = baseActive && installRequest == null,
+                                phoneSearchInput = phoneSearchInput,
                             )
 
                             AppTab.SETTINGS -> SettingsScreen(settings = settings, isTv = isTv, onSaveSettings = onSaveSettings)
@@ -242,6 +245,7 @@ fun App(
                                             watchStore = watchStore,
                                             isTv = isTv,
                                             active = active,
+                                            phoneSearchInput = phoneSearchInput,
                                             onOpenMedia = { mediaId, episode -> openMedia(route.pluginId, mediaId, episode) },
                                             onOpenPage = pageGateway?.let {
                                                 { pageId -> push(AppRoute.PluginPage(PluginPageRef(route.pluginId, pageId))) }

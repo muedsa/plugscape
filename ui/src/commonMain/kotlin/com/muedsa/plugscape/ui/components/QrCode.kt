@@ -1,4 +1,4 @@
-package com.muedsa.plugscape.ui.screens.pages
+package com.muedsa.plugscape.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
@@ -14,17 +14,17 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlin.math.floor
 
-internal expect fun encodePageQrCode(data: String): List<BooleanArray>
+internal expect fun encodeQrCode(data: String): List<BooleanArray>
 
 /** 用整像素绘制二维码区块，保留编码器提供的留白，方便 TV 上扫码。 */
 @Composable
-internal fun PageQrCode(data: String) {
-    val rows = remember(data) { runCatching { encodePageQrCode(data) }.getOrNull() }
+internal fun QrCode(data: String, description: String) {
+    val rows = remember(data) { runCatching { encodeQrCode(data) }.getOrNull() }
     if (rows.isNullOrEmpty()) {
         Text("二维码无法生成")
         return
     }
-    Canvas(Modifier.size(224.dp).semantics { contentDescription = "登录二维码" }) {
+    Canvas(Modifier.size(224.dp).semantics { contentDescription = description }) {
         val moduleSize = floor(size.minDimension / rows.size)
         if (moduleSize < 1f) return@Canvas
         val extent = moduleSize * rows.size
