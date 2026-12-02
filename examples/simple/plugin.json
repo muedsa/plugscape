@@ -20,7 +20,8 @@
   "pages": [
     { "id": "spotlight", "title": "作品专题" },
     { "id": "about", "title": "关于示例" },
-    { "id": "login", "title": "示例登录" }
+    { "id": "login", "title": "示例登录" },
+    { "id": "performance", "title": "性能测试" }
   ],
   "settings": [
     {

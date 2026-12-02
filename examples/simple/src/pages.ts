@@ -2,6 +2,7 @@ import { SourceError, type PageEvent, type PageResult, type PageSpec } from "@pl
 import { WORKS } from "./library.js";
 import { handleLoginEvent, isDemoSignedIn, loginPage } from "./login.js";
 import { POSTER_ASPECT, STILL_ASPECT, studioImage, summarizeWork, type SpotlightLayout } from "./media.js";
+import { performancePage, runPerformanceTest } from "./performance.js";
 
 function spotlightPage(layout: SpotlightLayout): PageSpec {
   return {
@@ -91,6 +92,8 @@ export async function renderPage(
       };
     case "login":
       return loginPage(await isDemoSignedIn());
+    case "performance":
+      return performancePage();
     default:
       throw new SourceError("NOT_FOUND", `找不到页面 ${id}`);
   }
@@ -112,6 +115,9 @@ export function handlePageEvent(id: string, event: PageEvent): PageResult | Prom
   }
   if (id === "login") {
     return handleLoginEvent(event);
+  }
+  if (id === "performance" && event.actionId === "run-benchmark") {
+    return runPerformanceTest().then((page) => ({ type: "update", page }));
   }
   throw new SourceError("NOT_FOUND", `找不到页面操作 ${event.actionId}`);
 }

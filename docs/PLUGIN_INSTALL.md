@@ -15,31 +15,14 @@ Android 的文件入口依赖系统提供的 `ACTION_OPEN_DOCUMENT` 文件选择
 
 ## 打包并安装 Simple
 
-在仓库根目录安装依赖并编译 TypeScript 示例。
+在仓库根目录安装依赖并构建 TypeScript 示例。构建脚本会生成插件 ZIP。
 
 ~~~sh
 pnpm install --frozen-lockfile
 pnpm --filter @plugscape/example-simple build
 ~~~
 
-再将清单和编译后的入口放进 ZIP 根目录。
-
-### Windows PowerShell
-
-~~~powershell
-$source = 'examples/simple'
-Compress-Archive -LiteralPath "$source/plugin.json","$source/dist/main.js" -DestinationPath "$source/dist/simple.zip" -Force
-~~~
-
-### macOS 或 Linux
-
-需要系统安装 `zip` 命令。
-
-~~~sh
-zip -j examples/simple/dist/simple.zip examples/simple/plugin.json examples/simple/dist/main.js
-~~~
-
-生成的文件在 `examples/simple/dist/simple.zip`，插件版本来自包内的 `plugin.json`。
+生成的 `examples/simple/dist/simple.zip` 可以直接安装。包内的 `plugin.json` 声明插件版本和入口 `main.js`，同时附带项目与第三方许可证。
 
 1. **桌面**在安装对话框中选择生成的 ZIP。
 2. **Android 手机**可以先用 `adb push examples/simple/dist/simple.zip /sdcard/Download/` 传入设备，再选择该文件。

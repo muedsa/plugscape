@@ -14,8 +14,6 @@ import com.muedsa.plugscape.plugin.runtime.storage.AesGcmPluginDataProtection
 import com.muedsa.plugscape.plugin.runtime.storage.PluginDataStores
 import java.io.File
 import java.nio.file.Files
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.flow.single
 import kotlinx.coroutines.flow.first
@@ -36,29 +34,20 @@ class ExampleBundleTest {
     fun packagedSimplePluginRuns() = runBlocking {
         val sourceDir = listOf(File("examples/simple"), File("../examples/simple"))
             .first { it.resolve("plugin.json").isFile }
-        val script = sourceDir.resolve("dist/main.js")
-        check(script.isFile) { "找不到 Simple 插件的编译入口，请先在仓库根目录运行 pnpm run build。" }
+        val zip = sourceDir.resolve("dist/simple.zip")
+        check(zip.isFile) { "找不到 Simple 插件包，请先运行 pnpm --filter @plugscape/example-simple build。" }
         val root = Files.createTempDirectory("plugscape-simple").toFile()
         val manager = DefaultPluginManager(dataDir = root.resolve("data").absolutePath)
         val service = PluginContentService(manager)
         try {
-            val zip = root.resolve("simple.zip")
-            // ZIP 根目录中的入口名由清单定义，源码目录中的编译入口位于 dist。
-            val entries = mapOf("plugin.json" to sourceDir.resolve("plugin.json"), "main.js" to script)
-            ZipOutputStream(zip.outputStream().buffered()).use { output ->
-                for ((name, file) in entries) {
-                    output.putNextEntry(ZipEntry(name))
-                    file.inputStream().use { it.copyTo(output) }
-                    output.closeEntry()
-                }
-            }
-
+            // 测试直接安装用户拿到的 ZIP，覆盖脚本实际生成的清单、入口与压缩格式。
             val plugin = manager.installFromZip(zip.absolutePath)
 
             val rows = service.home(plugin).rows
             assertEquals(listOf(CardLayout.POSTER, CardLayout.WIDE, CardLayout.COMPACT), rows.map { it.layout })
             assertEquals(listOf(0.707, 16.0 / 9.0, 1.5), rows.map { it.aspect })
             assertEquals(rows.map { it.id }, plugin.manifest.channels.map { it.id })
+            assertTrue(plugin.manifest.pages.any { it.id == "performance" })
             for ((row, channel) in rows.zip(plugin.manifest.channels)) {
                 assertEquals(row.title, channel.title)
                 assertEquals(
@@ -223,6 +212,18 @@ class ExampleBundleTest {
             assertEquals(
                 PageResult.OpenMedia("big-buck-bunny"),
                 service.onPageEvent(PluginPageRef(pluginId, "about"), PageEvent("show-film")),
+            )
+
+            // 用安装后的 bundle 和默认执行额度验证 Noble 库和页面事件，避免仅在 Node 测试中通过。
+            val benchmark = PluginPageRef(pluginId, "performance")
+            assertTrue(service.getPage(benchmark).blocks.isEmpty())
+            val benchmarkResult = assertIs<PageResult.Update>(
+                service.onPageEvent(benchmark, PageEvent("run-benchmark")),
+            )
+            assertTrue(assertNotNull(benchmarkResult.page.status).startsWith("计算总耗时"))
+            assertEquals(
+                listOf("SHA-256 · @noble/hashes", "AES-128-GCM 加密 · @noble/ciphers", "AES-128-GCM 解密 · @noble/ciphers"),
+                benchmarkResult.page.blocks.map { assertIs<PageBlock.Text>(it).text.substringBefore('\n') },
             )
 
             val pending = SearchCoordinator(manager, service).search("登录测试", sourceId = pluginId).single()

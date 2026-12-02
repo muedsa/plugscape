@@ -13,7 +13,7 @@ pnpm --filter @plugscape/example-simple typecheck
 pnpm --filter @plugscape/example-simple test
 ~~~
 
-构建产物为 `dist/main.js`，应用在运行时提供 `@plugscape/sdk`。安装时，把 `plugin.json` 和编译后的 `main.js` 放在 ZIP 根目录。 [打包和安装步骤](../../docs/PLUGIN_INSTALL.md#打包并安装-simple)
+构建脚本生成 `dist/main.js` 和可直接安装的 `dist/simple.zip`。ZIP 包含清单、入口脚本和许可证，应用在运行时提供 `@plugscape/sdk`。 [打包和安装步骤](../../docs/PLUGIN_INSTALL.md#打包并安装-simple)
 
 ## 源码结构
 
