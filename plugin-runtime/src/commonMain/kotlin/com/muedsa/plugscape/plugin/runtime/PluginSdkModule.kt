@@ -16,6 +16,7 @@ import io.ktor.client.plugins.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
+import kotlin.coroutines.EmptyCoroutineContext
 
 /**
  * 向 JS 引擎注入宿主桥 `__plugscape_call(method, payloadJson)`。
@@ -90,7 +91,9 @@ class PluginSdkModule(
         val promise = JSPromise(interpreter.intrinsics.promisePrototype)
         val (resolve, _) = PromiseSupport.createResolvingFunctions(interpreter, promise)
 
-        scope.launch {
+        // JS Promise 可能在独立事件循环中发起 HTTP。把请求发起时的计时归属带进会话协程。
+        val timing = http.activeCallTiming
+        scope.launch(timing ?: EmptyCoroutineContext) {
             val result = runCatchingCancellable { http.execute(url, init) }
             val value = result.getOrElse { failure ->
                 val code = if (failure is HttpRequestTimeoutException) "TIMEOUT" else "NETWORK"

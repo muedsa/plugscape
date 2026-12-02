@@ -1,5 +1,8 @@
 package com.muedsa.plugscape.plugin.runtime.content
 
+import co.touchlab.kermit.LogWriter
+import co.touchlab.kermit.Logger
+import co.touchlab.kermit.Severity
 import com.muedsa.plugscape.core.InstalledPlugin
 import com.muedsa.plugscape.core.PluginManager
 import com.muedsa.plugscape.plugin.api.PageEvent
@@ -15,17 +18,21 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
@@ -170,6 +177,69 @@ class PluginInitTest {
         } finally {
             service.close()
             http.close()
+        }
+    }
+
+    @Test
+    fun slowCallsSeparateColdAndReusedSessionsAndCountTheirParallelRequests() = runBlocking {
+        val manager = managerFor(
+            """
+            import { defineSource, http } from "@plugscape/sdk";
+
+            export default defineSource({
+              async init() { await http.fetch("https://example.test/init"); },
+              async search() {
+                const [first, second] = await Promise.all([
+                  http.fetch("https://example.test/videos?token=fixture-one"),
+                  http.fetch("https://example.test/videos?token=fixture-two"),
+                ]);
+                return { items: [{ id: "result", title: first.text + second.text }] };
+              },
+            });
+            """.trimIndent(),
+            permissions = setOf(PluginPermission.NETWORK),
+        )
+        val body = "fixture-response-body"
+        val engine = MockEngine { request ->
+            // 只在业务请求中等待，使两次调用都超过慢调用阈值，同时验证 init 的请求仅计入第一次。
+            if (request.url.encodedPath == "/videos") delay(1_100)
+            respond(body)
+        }
+        val service = PluginContentService(manager, httpClientFactory = { HttpClient(engine) })
+        val logs = CopyOnWriteArrayList<String>()
+        val writers = Logger.config.logWriterList
+        Logger.addLogWriter(object : LogWriter() {
+            override fun log(severity: Severity, message: String, tag: String, throwable: Throwable?) {
+                if (tag == "Plugscape/Plugin/Perf") logs += message
+            }
+        })
+        try {
+            val id = manager.installed().single().manifest.id
+            repeat(2) { assertEquals(body + body, service.search(id, "fixture-search").items.single().title) }
+
+            assertEquals(2, logs.size)
+            val (cold, warm) = logs
+            for (phase in listOf("会话 新建", "排队", "读取入口", "加载入口", "init", "业务执行", "结果解码")) {
+                assertContains(cold, "，$phase")
+            }
+            assertContains(cold, "HTTP 3 次（已结束 3 次，按请求累计")
+            assertContains(cold, "${body.length * 3} 字节")
+            assertContains(warm, "会话 复用")
+            assertFalse("加载入口" in warm)
+            assertFalse("，init " in warm)
+            assertContains(warm, "HTTP 2 次（已结束 2 次，按请求累计")
+            assertContains(warm, "${body.length * 2} 字节")
+            for (entry in logs) {
+                assertContains(entry, "$id search 完成")
+                assertContains(entry, "等待响应头")
+                assertContains(entry, "正文读取")
+                assertContains(entry, "响应封装")
+                assertFalse("fixture-" in entry)
+            }
+        } finally {
+            Logger.setLogWriters(writers)
+            service.close()
+            engine.close()
         }
     }
 

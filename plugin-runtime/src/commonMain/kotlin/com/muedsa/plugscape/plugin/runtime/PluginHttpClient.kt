@@ -17,6 +17,7 @@ import io.ktor.http.Url
 import io.ktor.http.parseClientCookiesHeader
 import io.ktor.http.renderCookieHeader
 import io.ktor.util.AttributeKey
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -24,7 +25,10 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import kotlin.concurrent.Volatile
 import kotlin.io.encoding.Base64
+import kotlin.time.Duration
+import kotlin.time.TimeSource
 
 /**
  * 插件会话使用的 HTTP 客户端。同一插件的内容与页面调用可共用 Cookie 存储。
@@ -36,6 +40,10 @@ class PluginHttpClient(
     cookies: CookiesStorage = AcceptAllCookiesStorage(),
     private val pluginId: String? = null,
 ) {
+
+    /** 由会话在持有执行锁时更新，供引擎事件循环发起请求时读取。 */
+    @Volatile
+    internal var activeCallTiming: PluginCallTiming? = null
 
     private val baseClient = client
     private val followClient = configureClient(cookies)
@@ -81,7 +89,7 @@ class PluginHttpClient(
         val responseType = init["responseType"]?.jsonPrimitive?.contentOrNull ?: "text"
         val client = if (init["redirect"]?.jsonPrimitive?.contentOrNull == "manual") manualClient else followClient
 
-        return client.prepareRequest(url) {
+        val request = client.prepareRequest(url) {
             this.method = HttpMethod(method)
             headers?.forEach { (key, value) ->
                 value.jsonPrimitive.contentOrNull?.let { text ->
@@ -99,36 +107,56 @@ class PluginHttpClient(
                 bodyBytes != null -> setBody(bodyBytes)
                 bodyText != null -> setBody(bodyText)
             }
-        }.execute { response ->
-            val status = response.status.value
-            // fetch 仍向插件返回 4xx/5xx，由插件决定是否需要重试或切换登录页。
-            if (status in 400..599) {
-                logFailure("Plugin/${pluginId ?: "HTTP"}") {
-                    "http.fetch $method ${httpOriginForLog(response.call.request.url.toString())} 返回 HTTP $status"
-                }
-            }
-            val bytes = try {
-                response.readBoundedBody(MAX_BODY_BYTES)
-            } catch (_: ResponseBodyTooLarge) {
-                logFailure("Plugin/${pluginId ?: "HTTP"}") {
-                    "http.fetch $method ${httpOriginForLog(response.call.request.url.toString())} 响应超过 $MAX_BODY_BYTES 字节"
-                }
-                return@execute error("PARSE", "response body exceeds $MAX_BODY_BYTES bytes")
-            }
-            buildJsonObject {
-                put("status", status)
-                putJsonObject("headers") {
-                    response.headers.entries().forEach { (name, values) ->
-                        put(name, values.joinToString(","))
+        }
+        val timing = currentCoroutineContext()[PluginCallTiming]
+        val started = timing?.let { TimeSource.Monotonic.markNow() }
+        timing?.startedHttpRequest()
+        var headerWait: Duration? = null
+        var bodyRead = Duration.ZERO
+        var responseEncoding = Duration.ZERO
+        var bodyBytesRead = 0
+        try {
+            return request.execute { response ->
+                headerWait = started?.elapsedNow()
+                val status = response.status.value
+                // fetch 仍向插件返回 4xx/5xx，由插件决定是否需要重试或切换登录页。
+                if (status in 400..599) {
+                    logFailure("Plugin/${pluginId ?: "HTTP"}") {
+                        "http.fetch $method ${httpOriginForLog(response.call.request.url.toString())} 返回 HTTP $status"
                     }
                 }
-                put("finalUrl", response.call.request.url.toString())
-                when (responseType) {
-                    "json" -> put("jsonText", bytes.decodeToString())
-                    "bytes" -> put("bytesBase64", Base64.encode(bytes))
-                    else -> put("text", bytes.decodeToString())
+                val bytes = try {
+                    measurePluginStage(timing != null, { bodyRead = it }) { response.readBoundedBody(MAX_BODY_BYTES) }
+                } catch (_: ResponseBodyTooLarge) {
+                    logFailure("Plugin/${pluginId ?: "HTTP"}") {
+                        "http.fetch $method ${httpOriginForLog(response.call.request.url.toString())} 响应超过 $MAX_BODY_BYTES 字节"
+                    }
+                    return@execute error("PARSE", "response body exceeds $MAX_BODY_BYTES bytes")
                 }
-            }.toString()
+                // 直接复用已读正文的长度。计时不复制缓冲区，也不需要读取任何额外内容。
+                bodyBytesRead = bytes.size
+                measurePluginStage(timing != null, { responseEncoding = it }) {
+                    buildJsonObject {
+                        put("status", status)
+                        putJsonObject("headers") {
+                            response.headers.entries().forEach { (name, values) ->
+                                put(name, values.joinToString(","))
+                            }
+                        }
+                        put("finalUrl", response.call.request.url.toString())
+                        when (responseType) {
+                            "json" -> put("jsonText", bytes.decodeToString())
+                            "bytes" -> put("bytesBase64", Base64.encode(bytes))
+                            else -> put("text", bytes.decodeToString())
+                        }
+                    }.toString()
+                }
+            }
+        } finally {
+            if (timing != null && started != null) {
+                // 连响应头都未收到时，将失败前的耗时记在等待响应头阶段。
+                timing.finishedHttpRequest(headerWait ?: started.elapsedNow(), bodyRead, responseEncoding, bodyBytesRead)
+            }
         }
     }
 

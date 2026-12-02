@@ -134,7 +134,7 @@ class PluginSession(
                 ),
             )
 
-            val (defaultExport, invokeFunction, hasInit) = executeBounded("插件入口") {
+            val (defaultExport, invokeFunction, hasInit) = executeBounded("插件入口", client = http) {
                 val namespace = createdEngine.runModule(
                     entry = ModuleSource(
                         id = PLUGIN_ENTRY_ID,
@@ -191,7 +191,8 @@ class PluginSession(
     suspend fun call(method: String, argsJson: String = "[]"): String {
         require(method != "init") { "'init' is managed by the session" }
         start()
-        return invokeMethod(method, argsJson)
+        val timing = currentCoroutineContext()[PluginCallTiming]
+        return measurePluginStage(timing != null, { timing?.executionTime = it }) { invokeMethod(method, argsJson) }
     }
 
     private suspend fun invokeMethod(method: String, argsJson: String): String {
@@ -288,15 +289,27 @@ class PluginSession(
         }
     }
 
-    private suspend fun <T : Any> executeBounded(method: String, block: suspend () -> T): T =
-        withContext(Dispatchers.Default) {
-            try {
-                withPluginTimeoutOrNull(callTimeout) { executionLock.withLock { block() } }
-                    ?: throw PluginError.Timeout(method)
-            } catch (error: ExecutionLimitException) {
-                throw PluginError.Timeout(method, error)
-            }
+    private suspend fun <T : Any> executeBounded(
+        method: String,
+        client: PluginHttpClient? = httpClient,
+        block: suspend () -> T,
+    ): T = withContext(Dispatchers.Default) {
+        try {
+            withPluginTimeoutOrNull(callTimeout) {
+                executionLock.withLock {
+                    // JS 异步回调通过事件循环运行，可能脱离调用协程。会话在有效执行区间内暴露计时归属。
+                    client?.activeCallTiming = currentCoroutineContext()[PluginCallTiming]
+                    try {
+                        block()
+                    } finally {
+                        client?.activeCallTiming = null
+                    }
+                }
+            } ?: throw PluginError.Timeout(method)
+        } catch (error: ExecutionLimitException) {
+            throw PluginError.Timeout(method, error)
         }
+    }
 
     /**
      * Vibe 在模块执行期间持有步数预算并允许事件循环推进，因此异步结果也在预算内等待。

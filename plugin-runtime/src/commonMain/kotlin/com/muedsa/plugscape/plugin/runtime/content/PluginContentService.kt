@@ -24,8 +24,10 @@ import com.muedsa.plugscape.plugin.api.PluginPageGateway
 import com.muedsa.plugscape.plugin.api.PluginPageRef
 import com.muedsa.plugscape.plugin.api.SearchResult
 import com.muedsa.plugscape.plugin.api.SourceGateway
+import com.muedsa.plugscape.plugin.runtime.PluginCallTiming
 import com.muedsa.plugscape.plugin.runtime.PluginSession
 import com.muedsa.plugscape.plugin.runtime.createPlatformHttpClient
+import com.muedsa.plugscape.plugin.runtime.measurePluginStage
 import com.muedsa.plugscape.plugin.runtime.storage.PluginDataStores
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CancellationException
@@ -336,25 +338,40 @@ class PluginContentService(
         args: String,
         noinline validate: ((InstalledPlugin) -> Unit)? = null,
     ): T {
-        val raw = callRaw(plugin, method, args, validate)
-        // JS 方法成功返回后还需要校验结果类型。这里只记录期望类型，避免输出插件数据。
-        return runCatchingCancellable { json.decodeFromString<T>(raw) }
-            .onFailure { failure ->
-                logFailure("Plugin/${plugin.manifest.id}", failure) {
-                    "$method 返回结果无法解析为 ${T::class.simpleName}"
+        val timing = PluginCallTiming(plugin.manifest.id, method)
+        return withContext(timing) {
+            var failure: Throwable? = null
+            try {
+                val raw = callRaw(plugin, method, args, validate, timing)
+                measurePluginStage(onElapsed = { timing.decodeTime = it }) {
+                    // JS 方法成功返回后还需要校验结果类型。这里只记录期望类型，避免输出插件数据。
+                    runCatchingCancellable { json.decodeFromString<T>(raw) }
+                        .onFailure { error ->
+                            logFailure("Plugin/${plugin.manifest.id}", error) {
+                                "$method 返回结果无法解析为 ${T::class.simpleName}"
+                            }
+                        }.getOrThrow()
                 }
-            }.getOrThrow()
+            } catch (error: Throwable) {
+                failure = error
+                throw error
+            } finally {
+                timing.logIfSlow(failure)
+            }
+        }
     }
 
     private suspend fun callRaw(
         plugin: InstalledPlugin,
         method: String,
         args: String,
-        validate: ((InstalledPlugin) -> Unit)? = null,
+        validate: ((InstalledPlugin) -> Unit)?,
+        timing: PluginCallTiming,
     ): String = withContext(Dispatchers.IO) {
         val pluginId = plugin.manifest.id
         val slot = sessionSlot(pluginId)
         val transient = slot.mutex.withLock {
+            timing.acquiredSessionLock()
             check(!slot.closed) { "插件运行时已关闭" }
             // 排队期间可能完成升级或禁用，使用当前激活实例的清单与入口。
             val active = manager.installed(pluginId)
@@ -363,7 +380,9 @@ class PluginContentService(
             check(active.enabled) { "插件已禁用：$pluginId" }
             validate?.invoke(active)
 
-            val session = slot.reusable?.session ?: openSession(active)
+            val reusable = slot.reusable?.session
+            timing.sessionReused = reusable != null
+            val session = reusable ?: openSession(active)
             if (!session.hasInitializer) return@withLock session
 
             slot.reusable = ReusableSession(active, session)
@@ -388,9 +407,13 @@ class PluginContentService(
     }
 
     private suspend fun openSession(plugin: InstalledPlugin): PluginSession {
+        val timing = currentCoroutineContext()[PluginCallTiming]
+        val entry = measurePluginStage(timing != null, { timing?.entryReadTime = it }) {
+            manager.entrySource(plugin)
+        }
         val session = PluginSession(
             pluginId = plugin.manifest.id,
-            entrySource = manager.entrySource(plugin),
+            entrySource = entry,
             entryName = plugin.manifest.entry,
             callTimeout = executionSettings.timeout,
             httpClientFactory = httpClientFactory,
@@ -400,8 +423,8 @@ class PluginContentService(
             maxExecutionSteps = executionSettings.maxSteps,
         )
         try {
-            session.initialize()
-            session.start()
+            measurePluginStage(timing != null, { timing?.entryLoadTime = it }) { session.initialize() }
+            measurePluginStage(timing != null && session.hasInitializer, { timing?.initTime = it }) { session.start() }
             return session
         } catch (error: Throwable) {
             session.close()
