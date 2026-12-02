@@ -9,7 +9,7 @@ Plugscape 由宿主统一提供导航、媒体卡片、播放器和本地记录�
 | `:plugin-api` | 插件清单、媒体、弹幕和页面模型，定义内容与页面访问接口 |
 | `:core` | 应用设置、收藏、播放记录和插件管理等数据接口 |
 | `:plugin-runtime` | 版本安装与更新、vibe-js 会话、SDK 宿主桥、内容服务、SQLDelight 存储 |
-| `:player` | 公共播放状态和控制接口，Android 实现使用 Media3，桌面实现使用 VLCJ |
+| `:player` | 公共播放状态和控制接口，Android 实现使用 Media3，桌面实现使用 libmpv |
 | `:ui` | 共用主题、应用导航与页面，依照设备和窗口尺寸选择布局 |
 | `:androidApp`、`:desktopApp` | 组装数据存储、插件服务和界面，并连接平台入口 |
 | `sdk/`、`testing/` | 插件作者使用的 TypeScript 契约和 Node 测试宿主 |
@@ -63,8 +63,16 @@ flowchart LR
 
 - 线路属于作品，可包含各自的剧集。同一作品的每条线路可重复使用剧集 ID。播放时传入完整 `Episode`，并用 `lineId` 和 `episode.extras` 查找对应资源。
 - 进度范围为插件及作品。有 `canonicalEpisodeId` 时，同一作品中声明相同 ID 的剧集共享进度。省略时按线路和剧集 ID 区分。插件可省略参考时长，实际进度以播放器为准。
-- `PlaybackDescriptor.alternatives` 是同一播放描述的备用地址。选中备用地址会重新加载对应流和该地址自己的请求头。点播切换时延续当前进度，直播从新地址起播。桌面 VLCJ 使用本机 libVLC，必要时通过本地 HTTP 转发处理包含自定义请求头的媒体请求。
+- `PlaybackDescriptor.alternatives` 是同一播放描述的备用地址。选中备用地址会重新加载对应流和该地址自己的请求头。点播切换时延续当前进度，直播从新地址起播。
 - 播放时控件在空闲三秒后自动收起。TV 按返回会先收起控件，在短时间内再次按返回可离开播放页。桌面播放页也提供返回入口。
+
+### 桌面播放器
+
+桌面通过 JNA 使用 libmpv 客户端 ABI 2。播放器线程处理原生事件和软件渲染，通过异步命令控制播放。Compose 按窗口大小绘制视频帧，弹幕和控件可叠加在同一个画布上。软件渲染在 CPU 上完成，高清视频全屏播放时的负载随画面大小增加。 [libmpv 渲染接口](https://github.com/mpv-player/mpv/blob/6a981983120a7008d206bfd754837749ab8ea128/include/mpv/render.h)
+
+每次载入地址创建独立的播放会话。带自定义请求头的 HTTP 媒体经回环地址转发，保留 Range 请求，并改写 HLS 和 DASH 清单中的子资源地址。Cookie 和 Authorization 仅发往原始媒体的同源地址。 [媒体转发](../player/src/jvmMain/kotlin/com/muedsa/plugscape/player/PlaybackHttpRelay.kt)
+
+Gradle 将固定版本的 x64 DLL 解包到 Windows 应用的 `mpv/` 资源目录。Linux 和 macOS 加载系统安装的 libmpv。 [桌面播放依赖](../README.md#桌面端播放依赖) · [Windows 原生库来源与许可](../desktopApp/packaging/mpv/NOTICE.txt)
 - 开播前可用 `getDanmaku` 批量加载静态弹幕，播放中可用 `getDanmakuStream` 接收实时弹幕。剧集级声明优先于作品级。静态弹幕使用视频时间轴，实时批次对齐接收时的播放位置。渲染由 tdanmaku 完成，设置支持 10%–250% 字号缩放、0%–100% 屏占比和 0%–100% 透明度。
 
 [媒体路由](../ui/src/commonMain/kotlin/com/muedsa/plugscape/ui/screens/media/MediaRoute.kt) · [播放页](../ui/src/commonMain/kotlin/com/muedsa/plugscape/ui/screens/media/PlayerScreen.kt) · [弹幕契约](../sdk/src/playback.ts)

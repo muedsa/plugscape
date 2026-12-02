@@ -26,10 +26,10 @@ import javax.xml.transform.dom.DOMSource
 import javax.xml.transform.stream.StreamResult
 
 /**
- * VLC 的 HTTP 选项只支持少数头。其余请求头由本次播放独占的回环服务转发，
- * 播放器仍负责解复用、缓冲和跳转。媒体正文直接传输，仅 HLS/DASH 清单需要改写子资源地址。
+ * 本次播放独占的回环服务负责转发自定义请求头，并在跨源请求中去掉登录凭据。
+ * 播放器负责解复用、缓冲和跳转。媒体正文直接传输，仅 HLS/DASH 清单需要改写子资源地址。
  */
-internal class VlcHttpRelay(descriptor: PlaybackDescriptor) : AutoCloseable {
+internal class PlaybackHttpRelay(descriptor: PlaybackDescriptor) : AutoCloseable {
     private val root = URI(descriptor.url).also { require(it.isHttp()) }
     private val headers = descriptor.headers.mapKeys { (name, _) ->
         name.lowercase().let { if (it == "referrer") "referer" else it }
@@ -88,7 +88,7 @@ internal class VlcHttpRelay(descriptor: PlaybackDescriptor) : AutoCloseable {
             Thread.currentThread().interrupt()
         } catch (error: Exception) {
             if (!closed.get() && exchange.responseCode < 0) {
-                logFailure("Player/VLC", error) { "媒体转发请求失败，目标 $upstreamOrigin" }
+                logFailure("Player/HTTP", error) { "媒体转发请求失败，目标 $upstreamOrigin" }
                 runCatching { exchange.sendResponseHeaders(502, -1) }
             }
         } finally {
@@ -132,7 +132,7 @@ internal class VlcHttpRelay(descriptor: PlaybackDescriptor) : AutoCloseable {
         val status = response.statusCode()
         if (status in 400..599) {
             // 仅记录上游 origin，媒体路径可能含有临时签名。
-            logFailure("Player/VLC") { "媒体转发响应 HTTP $status，目标 ${upstream.origin()}" }
+            logFailure("Player/HTTP") { "媒体转发响应 HTTP $status，目标 ${upstream.origin()}" }
         }
         val location = response.header("Location")
         if (status in redirectStatuses && location != null) {
@@ -179,7 +179,7 @@ internal class VlcHttpRelay(descriptor: PlaybackDescriptor) : AutoCloseable {
             exchange.responseBody.write(rewritten)
         } else {
             val length = response.header("Content-Length")?.toLongOrNull() ?: -1L
-            // 206、Content-Range 和原始长度遵循上游响应，供 VLC 正常定位。
+            // 206、Content-Range 和原始长度遵循上游响应，供播放器正常定位。
             exchange.sendResponseHeaders(status, if (length == 0L) -1 else length.coerceAtLeast(0))
             if (length != 0L) input.copyTo(exchange.responseBody)
         }
@@ -233,7 +233,7 @@ internal class VlcHttpRelay(descriptor: PlaybackDescriptor) : AutoCloseable {
             baseUrls.forEach { it.textContent = rewriteUrl(parentBase, it.textContent.trim()) }
             for (name in dashUrlAttributes) {
                 val value = element.getAttribute(name)
-                // 相对模板由 VLC 相对于改写后的 BaseURL 解析，保留 $Number$ 等占位符。
+                // 播放器按改写后的 BaseURL 解析相对模板，保留 $Number$ 等占位符。
                 if (value.startsWith('/') || value.startsWith("http:", true) || value.startsWith("https:", true)) {
                     element.setAttribute(name, rewriteUrl(base, value))
                 }
@@ -250,7 +250,7 @@ internal class VlcHttpRelay(descriptor: PlaybackDescriptor) : AutoCloseable {
         val root = document.documentElement
         rewrite(root, upstream)
         if ((0 until root.childNodes.length).none { root.childNodes.item(it).localName == "BaseURL" }) {
-            // VLC 可能沿用重定向前的地址解析相对模板。显式指定有效清单的目录。
+            // 播放器可能沿用重定向前的地址解析相对模板。显式指定有效清单的目录。
             val base = document.createElementNS(root.namespaceURI, "BaseURL")
             base.textContent = relayUrl(upstream.resolve("."), null)
             root.insertBefore(base, root.firstChild)
@@ -268,7 +268,7 @@ internal class VlcHttpRelay(descriptor: PlaybackDescriptor) : AutoCloseable {
 
     @Synchronized
     private fun relayUrl(uri: URI, kind: StreamKind?): String {
-        // 按来源保留原 URL 的层级和模板，VLC 可以继续按相对路径解析 DASH 分片。
+        // 按来源保留原 URL 的层级和模板，播放器可以继续按相对路径解析 DASH 分片。
         val origin = uri.origin()
         val index = origins.indexOf(origin).takeIf { it >= 0 } ?: origins.size.also { origins += origin }
         if (kind == StreamKind.HLS || kind == StreamKind.DASH) hints[uri] = kind

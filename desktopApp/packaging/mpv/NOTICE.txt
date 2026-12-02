@@ -1,0 +1,24 @@
+Plugscape Windows x64 播放组件
+
+windows-x64.zip 包含以下原版动态库。应用从 mpv 资源目录加载，可替换为兼容的 x64 动态库。更新归档时保留以下来源信息和库的许可文件。
+
+libmpv-2.dll
+  zhongfly/mpv-winbuild 的普通 x86_64 LGPL 构建（2026-11-30，客户端 ABI 2.7）
+  上游归档 mpv-dev-lgpl-x86_64-20261130-git-6a98198312.7z
+  归档 SHA-256 dce3508ee0e3ce68eaad794059ebb819fc06c184239749d7f0abebc636df0734
+  DLL SHA-256 4e617d1867ec70d61c87fb5c625c0f9fabb885cc4655cf896344b5841594789c
+  发布记录 https://github.com/zhongfly/mpv-winbuild/releases/tag/2026-11-30-6a98198312
+  mpv 源码 https://github.com/mpv-player/mpv/tree/6a981983120a7008d206bfd754837749ab8ea128
+  FFmpeg 源码 https://github.com/FFmpeg/FFmpeg/tree/b26a28e9f138e96b05ade2210bc5da3cb6752a93
+  构建脚本与补丁 https://github.com/zhongfly/mpv-winbuild/tree/afac330aa7ef39b43defd36bf288e8d4b90873b4
+  构建记录 https://github.com/zhongfly/mpv-winbuild/actions/runs/46414485295/job/141833660387
+  mpv 版权和 LGPL 2.1、FFmpeg LGPL 3.0 文本见 licenses 目录。
+
+vulkan-1.dll
+  LunarG Vulkan Runtime 1.4.363.0 的 x64 Vulkan loader
+  上游归档 VulkanRT-X64-1.4.363.0-Components.zip
+  归档 SHA-256 a25a927aa8b9f0371048f1861cf88ac3b9bc9b1fb332c42d897c8ab32695769a
+  DLL SHA-256 e1fcfc9489beefa6a6d9d11d6c7517f6a2b7f16e0d3fb8f4103bee0210f314a3
+  下载 https://sdk.lunarg.com/sdk/download/1.4.363.0/windows/VulkanRT-X64-1.4.363.0-Components.zip
+  源码 https://github.com/KhronosGroup/Vulkan-Loader/tree/vulkan-sdk-1.4.363.0
+  Runtime 版权声明及 loader 许可证见 licenses 目录。

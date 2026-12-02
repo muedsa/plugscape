@@ -1,0 +1,429 @@
+package com.muedsa.plugscape.player
+
+import androidx.compose.ui.unit.IntSize
+import com.muedsa.plugscape.core.httpOriginForLog
+import com.muedsa.plugscape.core.logFailure
+import com.muedsa.plugscape.plugin.api.PlaybackDescriptor
+import com.sun.jna.Memory
+import com.sun.jna.Pointer
+import com.sun.jna.StringArray
+import com.sun.jna.ptr.PointerByReference
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.roundToLong
+
+/** 同一线程分派异步命令、处理事件和渲染。原生回调只通知线程有新的工作。 */
+internal class MpvPlayerController : PlayerController {
+    private val dispatcher = Executors.newSingleThreadExecutor { work ->
+        Thread(work, "Plugscape libmpv").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    private val disposed = AtomicBoolean(false)
+    private val signals = Channel<Unit>(Channel.CONFLATED)
+    private val wakeup = MpvWakeup { signals.trySend(Unit) }
+    private val viewport = AtomicReference(IntSize.Zero)
+    private val playbackClock = DesktopPlaybackClock()
+    private val _state = MutableStateFlow(PlayerState())
+    override val state: StateFlow<PlayerState> = _state
+    internal val frames = MpvVideoFrames()
+
+    private var session: MpvPlaybackSession? = null
+    private var speed = 1f
+    private var volume = 1f
+    private var mediaOrigin = ""
+
+    override val currentPositionMs: Long
+        get() {
+            val current = state.value
+            val playing = current.playing && !current.buffering && !current.ended && current.error == null
+            val estimated = playbackClock.positionAt(
+                reportedMs = current.positionMs,
+                playbackSpeed = current.speed,
+                playing = playing,
+                nowNanos = System.nanoTime(),
+            )
+            // 暂停时切换地址应沿用播放器报告的实际位置，避免沿用上一帧的外推值。
+            return (if (playing) estimated else current.positionMs).coerceIn(0, current.durationMs ?: Long.MAX_VALUE)
+        }
+
+    init {
+        scope.launch {
+            for (ignored in signals) {
+                if (disposed.get()) break
+                session?.let { active ->
+                    try {
+                        readEvents(active)
+                        active.renderFrame(viewport.get(), frames)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        fail(error)
+                    }
+                }
+            }
+        }
+    }
+
+    fun resize(size: IntSize) {
+        if (viewport.getAndSet(size) != size) signals.trySend(Unit)
+    }
+
+    override suspend fun load(descriptor: PlaybackDescriptor, playWhenReady: Boolean) {
+        if (disposed.get()) return
+        withContext(dispatcher) {
+            if (disposed.get()) return@withContext
+            closeSession()
+            playbackClock.reset()
+            mediaOrigin = "${descriptor.kind} ${httpOriginForLog(descriptor.url)}"
+            _state.value = PlayerState(live = descriptor.live, buffering = true, speed = speed)
+
+            try {
+                // 每次载入独立会话，备用地址和重试不继承上一条流的事件、请求头或缓冲区。
+                val active = MpvPlaybackSession.open(
+                    DesktopMpv.library, descriptor, playWhenReady, speed, volume, wakeup,
+                )
+                session = active
+                currentCoroutineContext().ensureActive()
+                if (disposed.get()) {
+                    closeSession()
+                    return@withContext
+                }
+                active.command(MpvCommand.LOAD, active.playUrl, "replace")
+                signals.trySend(Unit)
+            } catch (cancelled: CancellationException) {
+                closeSession()
+                throw cancelled
+            } catch (error: Exception) {
+                fail(error)
+            } catch (error: LinkageError) {
+                fail(error)
+            }
+        }
+    }
+
+    override fun play() = control { active ->
+        if (state.value.ended && state.value.seekable) {
+            active?.command(MpvCommand.SEEK, "0", "absolute+exact")
+        }
+        active?.command(MpvCommand.PAUSE, "pause", "no")
+    }
+
+    override fun pause() = control { active ->
+        active?.command(MpvCommand.PAUSE, "pause", "yes")
+    }
+
+    override fun seekTo(positionMs: Long) = control { active ->
+        if (active != null && state.value.seekable) {
+            active.command(MpvCommand.SEEK, (positionMs.coerceAtLeast(0L) / 1000.0).toString(), "absolute+exact")
+        }
+    }
+
+    override fun setSpeed(speed: Float) = control { active ->
+        if (speed in 0.01f..100f) {
+            active?.command(MpvCommand.SPEED, "speed", speed.toString())
+            // 设置异步生效，快速切换流时新会话也应从用户已经选择的倍速开始。
+            this.speed = speed
+        }
+    }
+
+    override fun setVolume(volume: Float) = control { active ->
+        if (volume.isFinite()) {
+            val ratio = volume.coerceIn(0f, 1f)
+            active?.command(MpvCommand.VOLUME, "volume", (ratio * 100).toString())
+            this.volume = ratio
+        }
+    }
+
+    override fun release() {
+        if (!disposed.compareAndSet(false, true)) return
+        scope.launch {
+            try {
+                closeSession()
+            } finally {
+                signals.close()
+                scope.cancel()
+                dispatcher.close()
+            }
+        }
+    }
+
+    private fun control(change: (MpvPlaybackSession?) -> Unit) {
+        if (disposed.get()) return
+        scope.launch {
+            if (disposed.get()) return@launch
+            try {
+                change(session)
+            } catch (error: Exception) {
+                logMpvFailure(error, "执行播放控制失败")
+            }
+        }
+    }
+
+    private fun readEvents(active: MpvPlaybackSession) {
+        var next = state.value
+        while (!disposed.get()) {
+            // mpv 事件的数据仅可使用到下一次 wait_event。此处只把读出的数值保存到状态。
+            val event = MpvEvent(active.api.mpv_wait_event(active.handle, 0.0))
+            when (event.eventId) {
+                MpvEvent.NONE -> break
+                MpvEvent.SHUTDOWN -> error("mpv 会话已结束")
+                MpvEvent.COMMAND_REPLY -> {
+                    if (event.error >= 0) continue
+                    val command = MpvCommand.entries.getOrNull((event.replyUserData - 1).toInt()) ?: continue
+                    if (command == MpvCommand.LOAD) active.api.checkStatus(event.error, command.label)
+                    logFailure("Player/mpv") {
+                        "${command.label}失败（${event.error}，${active.api.mpv_error_string(event.error)}），媒体 $mediaOrigin"
+                    }
+                }
+                MpvEvent.END_FILE -> {
+                    val data = requireNotNull(event.data)
+                    // mpv_event_end_file 的前两个字段是 reason 和 error。
+                    when (data.getInt(0)) {
+                        0 -> next = next.markEnded() // MPV_END_FILE_REASON_EOF
+                        4 -> active.api.checkStatus(data.getInt(4), "播放") // MPV_END_FILE_REASON_ERROR
+                        else -> active.fileLoaded = false
+                    }
+                }
+                MpvEvent.FILE_LOADED -> {
+                    active.fileLoaded = true
+                    next = next.copy(started = true)
+                }
+                MpvEvent.PLAYBACK_RESTART -> playbackClock.reset()
+                MpvEvent.PROPERTY_CHANGE -> {
+                    val property = MpvProperty.entries.getOrNull((event.replyUserData - 1).toInt()) ?: continue
+                    val value = event.data?.let(::MpvPropertyValue)
+                    val data = value?.data?.takeIf { value.format == property.format }
+                    next = active.readProperty(property, data, next)
+                }
+            }
+        }
+        _state.value = next.copy(
+            playing = active.fileLoaded && !active.paused && !next.ended,
+            buffering = (!active.fileLoaded || active.waitingForCache || active.seeking) && !next.ended,
+        )
+    }
+
+    private fun fail(error: Throwable) {
+        logMpvFailure(error, "桌面播放失败")
+        closeSession()
+        _state.value = state.value.copy(
+            playing = false,
+            buffering = false,
+            error = (error as? MpvUnavailable)?.message ?: "视频播放失败",
+        )
+    }
+
+    private fun logMpvFailure(error: Throwable, action: String) {
+        logFailure("Player/mpv", error) {
+            val detail = when (error) {
+                is MpvNativeFailure, is MpvUnavailable -> "，${error.message}"
+                else -> ""
+            }
+            "$action，媒体 $mediaOrigin$detail"
+        }
+    }
+
+    private fun closeSession() {
+        val previous = session
+        session = null
+        try {
+            previous?.close()
+        } finally {
+            frames.clear()
+        }
+    }
+}
+
+private enum class MpvCommand(val commandName: String, val label: String) {
+    LOAD("loadfile", "载入媒体"),
+    SEEK("seek", "跳转播放位置"),
+    PAUSE("set", "切换暂停状态"),
+    SPEED("set", "设置播放速度"),
+    VOLUME("set", "设置音量"),
+}
+
+private enum class MpvProperty(val propertyName: String, val format: Int) {
+    // 格式值来自 client.h：3 为 flag，4 为 int64，5 为 double。
+    POSITION("time-pos", 5),
+    DURATION("duration", 5),
+    SPEED("speed", 5),
+    PAUSE("pause", 3),
+    SEEKABLE("seekable", 3),
+    CACHE("paused-for-cache", 3),
+    SEEKING("seeking", 3),
+    EOF("eof-reached", 3),
+    WIDTH("dwidth", 4),
+    HEIGHT("dheight", 4),
+}
+
+private class MpvPlaybackSession(
+    val api: LibMpv,
+    val handle: Pointer,
+    private val context: Pointer,
+    private val relay: PlaybackHttpRelay?,
+    val playUrl: String,
+    var paused: Boolean,
+) : AutoCloseable {
+    var fileLoaded = false
+    var waitingForCache = false
+    var seeking = false
+    private var videoWidth = 0
+    private var videoHeight = 0
+    private var target: MpvRenderTarget? = null
+    private var needsFrame = true
+
+    fun command(command: MpvCommand, vararg arguments: String) {
+        // 渲染线程不能同步等待 mpv 核心，否则核心可能正在等这一线程取帧。
+        val args = StringArray(arrayOf(command.commandName, *arguments), "UTF-8")
+        api.checkStatus(api.mpv_command_async(handle, command.ordinal + 1L, args), command.label)
+    }
+
+    fun readProperty(property: MpvProperty, data: Pointer?, current: PlayerState): PlayerState {
+        return when (property) {
+            MpvProperty.POSITION -> {
+                val position = data.secondsToMillis()
+                if (current.ended || position == null) current else current.copy(positionMs = position)
+            }
+            MpvProperty.DURATION -> current.copy(durationMs = data.secondsToMillis()?.takeIf { it > 0L })
+            MpvProperty.SPEED -> current.copy(speed = data?.getDouble(0)?.toFloat() ?: current.speed)
+            MpvProperty.SEEKABLE -> current.copy(seekable = data?.getInt(0) == 1)
+            MpvProperty.EOF -> when (data?.getInt(0)) {
+                1 -> current.markEnded()
+                0 -> current.copy(ended = false)
+                else -> current
+            }
+            MpvProperty.PAUSE -> {
+                paused = data?.getInt(0)?.let { it != 0 } ?: paused
+                current
+            }
+            MpvProperty.CACHE -> {
+                waitingForCache = data?.getInt(0) == 1
+                current
+            }
+            MpvProperty.SEEKING -> {
+                seeking = data?.getInt(0) == 1
+                current
+            }
+            MpvProperty.WIDTH -> {
+                videoWidth = data?.getLong(0)?.toInt() ?: 0
+                current
+            }
+            MpvProperty.HEIGHT -> {
+                videoHeight = data?.getLong(0)?.toInt() ?: 0
+                current
+            }
+        }
+    }
+
+    fun renderFrame(viewport: IntSize, frames: MpvVideoFrames) {
+        // 更新事件可能先于视频尺寸到达。等目标尺寸可用再绘制，也支持暂停时调整窗口。
+        if (api.mpv_render_context_update(context) and 1L != 0L) needsFrame = true
+        val size = mpvFrameSize(IntSize(videoWidth, videoHeight), viewport) ?: return
+        if (target?.size != size) {
+            target?.close()
+            target = null
+            target = MpvRenderTarget(size)
+            needsFrame = true
+        }
+        if (needsFrame) {
+            val output = requireNotNull(target)
+            api.checkStatus(api.mpv_render_context_render(context, output.params), "渲染视频帧")
+            needsFrame = false
+            frames.offer(output)
+        }
+    }
+
+    override fun close() {
+        try {
+            api.mpv_set_wakeup_callback(handle, null, null)
+            api.mpv_render_context_set_update_callback(context, null, null)
+            api.mpv_render_context_free(context)
+        } finally {
+            try {
+                api.mpv_terminate_destroy(handle)
+            } finally {
+                target?.close()
+                relay?.close()
+            }
+        }
+    }
+
+    companion object {
+        fun open(
+            api: LibMpv,
+            descriptor: PlaybackDescriptor,
+            playWhenReady: Boolean,
+            speed: Float,
+            volume: Float,
+            wakeup: MpvWakeup,
+        ): MpvPlaybackSession {
+            val http = descriptor.url.startsWith("https://", ignoreCase = true) ||
+                descriptor.url.startsWith("http://", ignoreCase = true)
+            val relay = if (http && descriptor.headers.isNotEmpty()) PlaybackHttpRelay(descriptor) else null
+            var handle: Pointer? = null
+            var context: Pointer? = null
+            try {
+                val player = requireNotNull(api.mpv_create())
+                handle = player
+                val options = mapOf(
+                    "config" to "no", "load-scripts" to "no", "ytdl" to "no",
+                    "vo" to "libmpv", "terminal" to "no", "osc" to "no", "osd-level" to "0",
+                    "idle" to "yes", "keep-open" to "yes",
+                    "pause" to if (playWhenReady) "no" else "yes",
+                    "speed" to speed.toString(), "volume" to (volume * 100).toString(),
+                )
+                for ((name, value) in options) {
+                    api.checkStatus(api.mpv_set_option_string(player, name, value), "配置 $name")
+                }
+                if (descriptor.startPositionMs > 0 && !descriptor.live) {
+                    val position = (descriptor.startPositionMs / 1000.0).toString()
+                    api.checkStatus(api.mpv_set_option_string(player, "start", position), "设置起播位置")
+                }
+                api.checkStatus(api.mpv_initialize(player), "初始化 mpv")
+                for (property in MpvProperty.entries) {
+                    val id = property.ordinal + 1L
+                    val status = api.mpv_observe_property(player, id, property.propertyName, property.format)
+                    api.checkStatus(status, "观察 ${property.propertyName}")
+                }
+                val renderContext = Memory(3).use { type ->
+                    type.setString(0, "sw")
+                    val result = PointerByReference()
+                    // 1 是 render.h 中的 MPV_RENDER_PARAM_API_TYPE。
+                    api.checkStatus(api.mpv_render_context_create(result, player, mpvRenderParams(1 to type)), "创建软件渲染器")
+                    requireNotNull(result.value)
+                }
+                context = renderContext
+                api.mpv_set_wakeup_callback(player, wakeup, null)
+                api.mpv_render_context_set_update_callback(renderContext, wakeup, null)
+                return MpvPlaybackSession(api, player, renderContext, relay, relay?.url ?: descriptor.url, !playWhenReady)
+            } catch (error: Throwable) {
+                try {
+                    context?.let(api::mpv_render_context_free)
+                    handle?.let(api::mpv_terminate_destroy)
+                } finally {
+                    relay?.close()
+                }
+                throw error
+            }
+        }
+    }
+}
+
+private fun Pointer?.secondsToMillis(): Long? =
+    this?.getDouble(0)?.takeIf { it.isFinite() && it >= 0.0 }?.let { (it * 1000).roundToLong() }
+
+private fun PlayerState.markEnded(): PlayerState =
+    copy(ended = true, positionMs = maxOf(positionMs, durationMs ?: 0L))

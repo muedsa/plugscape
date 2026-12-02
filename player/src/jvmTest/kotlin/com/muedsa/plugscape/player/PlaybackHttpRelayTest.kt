@@ -16,7 +16,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 
-class VlcHttpRelayTest {
+class PlaybackHttpRelayTest {
     @Test
     fun forwardsHeadersAndPartialContentAndReleasesPortOnClose() {
         val requests = ConcurrentLinkedQueue<List<String?>>()
@@ -35,7 +35,7 @@ class VlcHttpRelayTest {
                 "${origin.url}/clip.mp4",
                 headers = mapOf("X-Media-Token" to "test", "Origin" to "https://example.com"),
             )
-            val relay = VlcHttpRelay(descriptor)
+            val relay = PlaybackHttpRelay(descriptor)
             relay.use {
                 val headers = request(it.url, method = "HEAD")
                 assertEquals("6", headers.header("Content-Length"))
@@ -73,7 +73,7 @@ class VlcHttpRelayTest {
                     else -> exchange.sendResponseHeaders(404, -1)
                 }
             }.use { origin ->
-                VlcHttpRelay(PlaybackDescriptor(
+                PlaybackHttpRelay(PlaybackDescriptor(
                     url = "${origin.url}/signed",
                     kind = StreamKind.HLS,
                     headers = mapOf("X-Media-Token" to "test", "Authorization" to "Bearer sample", "Cookie" to "id=sample"),
@@ -118,7 +118,7 @@ class VlcHttpRelayTest {
                 else -> exchange.sendResponseHeaders(404, -1)
             }
         }.use { origin ->
-            VlcHttpRelay(PlaybackDescriptor("${origin.url}/manifest", kind = StreamKind.DASH)).use { relay ->
+            PlaybackHttpRelay(PlaybackDescriptor("${origin.url}/manifest", kind = StreamKind.DASH)).use { relay ->
                 val response = request(relay.url)
                 assertEquals("application/dash+xml", response.header("Content-Type"))
                 val document = DocumentBuilderFactory.newInstance().newDocumentBuilder()

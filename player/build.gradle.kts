@@ -37,7 +37,7 @@ kotlin {
             implementation(libs.media3.ui)
         }
         jvmMain.dependencies {
-            implementation(libs.vlcj)
+            implementation(libs.jna.core)
             implementation(compose.desktop.currentOs)
         }
         commonTest.dependencies {

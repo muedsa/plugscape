@@ -2,8 +2,8 @@ package com.muedsa.plugscape.player
 
 import kotlin.math.abs
 
-/** 将 VLC 3 的稀疏时间读数外推为连续播放位置，在界面线程采样。 */
-internal class VlcPlaybackClock {
+/** 在播放器事件之间外推播放位置，供界面逐帧采样弹幕时使用。 */
+internal class DesktopPlaybackClock {
     private var lastFrameNanos: Long? = null
     private var lastSampleNanos = 0L
     private var lastReportedMs = 0L
@@ -11,6 +11,7 @@ internal class VlcPlaybackClock {
     private var speed = 0.0
     private var rate = 0.0
 
+    @Synchronized
     fun positionAt(reportedMs: Long, playbackSpeed: Float, playing: Boolean, nowNanos: Long): Long {
         val nextSpeed = if (playing && playbackSpeed.isFinite() && playbackSpeed > 0) {
             playbackSpeed.toDouble()
@@ -19,7 +20,7 @@ internal class VlcPlaybackClock {
         }
         val lastFrame = lastFrameNanos
         if (lastFrame != null) {
-            // VLC 正常约每 250–500 毫秒更新一次。超过观察窗口仍无读数时停止外推。
+            // 长时间收不到原生位置时停止外推，避免缓冲期间弹幕继续前进。
             val advanceNanos = (minOf(nowNanos, lastSampleNanos + MAX_SAMPLE_GAP_NANOS) - lastFrame)
                 .coerceAtLeast(0L)
             estimatedMs += advanceNanos / 1_000_000.0 * rate
@@ -46,6 +47,8 @@ internal class VlcPlaybackClock {
         return estimatedMs.toLong()
     }
 
+    /** 载入和跳转在播放器线程发起，与界面的采样互斥。 */
+    @Synchronized
     fun reset() {
         lastFrameNanos = null
     }

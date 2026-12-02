@@ -7,20 +7,18 @@ Plugscape 是一款使用 Kotlin Multiplatform 和 Compose Multiplatform 构建�
 - 在详情页选择剧集和播放线路，在播放页切换同一剧集的备用地址。插件也可提供静态和实时弹幕。
 - 通过本地 ZIP、ZIP 下载地址、GitHub 或 Gitee 发布附件、npm 包安装插件。
 
-## 桌面端安装 VLC
+## 桌面端播放依赖
 
-Plugscape 桌面版使用系统安装的 libVLC 播放视频。首次播放前，请安装与 Plugscape 同架构的 VLC 3.x。已经安装匹配版本的用户可以直接使用。
+Plugscape 桌面版使用 libmpv 播放视频，要求客户端 ABI 2（mpv 0.35 或更新版本）。
 
-- **Windows** 下载与 Plugscape 架构匹配的 VLC 安装程序，按向导安装到默认位置。Windows x64 版 Plugscape 对应 VLC 的 64 位（x64）安装程序。 [VideoLAN Windows 下载](https://www.videolan.org/vlc/download-windows.html)
-- **macOS** 下载匹配 Apple 芯片或 Intel 架构的 VLC，打开 `.dmg` 后把 `VLC.app` 拖入「应用程序」。 [VideoLAN macOS 下载](https://www.videolan.org/vlc/download-macosx.html)
-- **Linux** 使用发行版的系统软件包管理器安装 VLC，让 Plugscape 能加载系统中的 libVLC。Debian 和 Ubuntu 可以运行以下命令。 [Debian 安装说明](https://www.videolan.org/vlc/download-debian.html) · [Ubuntu 安装说明](https://www.videolan.org/vlc/download-ubuntu.html)
+| 系统 | 播放前的准备 |
+| --- | --- |
+| Windows x64 | 安装或解压 Plugscape 后即可播放，应用包内含 `libmpv-2.dll` 及其 Vulkan loader。 |
+| Debian / Ubuntu | 运行 `sudo apt install libmpv2`。 [Debian 软件包](https://packages.debian.org/bookworm/libmpv2) · [Ubuntu 软件包](https://packages.ubuntu.com/noble/libmpv2) |
+| Fedora | 运行 `sudo dnf install mpv-libs`。 [Fedora 软件包](https://packages.fedoraproject.org/pkgs/mpv/mpv-libs/) |
+| macOS | 用与 Plugscape 同架构的 Homebrew 运行 `brew install mpv`。 [Homebrew 软件包](https://formulae.brew.sh/formula/mpv) |
 
-  ~~~sh
-  sudo apt update
-  sudo apt install vlc
-  ~~~
-
-安装后重新启动 Plugscape，再打开一个视频验证播放。如果仍提示 VLC 初始化失败，请检查安装的 VLC 版本和架构。
+其他 Linux 发行版请安装提供 `libmpv.so.2` 的包。安装后重新打开视频即可重试。
 
 ## 试用 Simple 插件
 
@@ -33,7 +31,7 @@ Plugscape 桌面版使用系统安装的 libVLC 播放视频。首次播放前�
 | JDK 21 | Gradle Wrapper 和 Kotlin 构建。Gradle Daemon 工具链配置为 Azul 21 |
 | Node.js 24、pnpm 12.4.2 | 构建 SDK、测试工具和示例插件 |
 | Android SDK API 37 | 构建手机与 TV 共用的 APK。应用的最低 Android API 为 24 |
-| VLC 3.x | 桌面播放的系统依赖。 [桌面端安装 VLC](#桌面端安装-vlc) |
+| libmpv | 桌面播放依赖。 [各平台安装方法](#桌面端播放依赖) |
 
 可以通过 Android Studio 的 SDK Manager 安装 Android SDK。用 `ANDROID_HOME` 指定 SDK 目录，或在仓库根目录的本地 `local.properties` 中设置 `sdk.dir`。
 
@@ -79,7 +77,7 @@ bash ./gradlew :androidApp:assembleDebug
 
 调试 APK 位于 `androidApp/build/outputs/apk/debug/`，文件名为 `plugscape-<版本号>-debug.apk`。调试密钥由 Android Gradle Plugin 管理。构建 Release 时，在仓库根目录的 `keystore.properties` 中填写 `muedsa.signingConfig.` 前缀下的 `storeFile`、`storePassword`、`keyAlias` 和 `keyPassword`。`storeFile` 的相对路径以 `androidApp/` 为基准。
 
-Windows 可用以下命令生成桌面分发目录。首次下载 WiX 时使用该参数关闭 Gradle 配置缓存。
+Windows 可用以下命令生成 x64 桌面分发目录。Gradle 自动从仓库内的原生库归档准备播放资源。首次下载 WiX 时使用该参数关闭 Gradle 配置缓存。
 
 ~~~powershell
 .\gradlew.bat :desktopApp:createDistributable --no-configuration-cache
@@ -104,7 +102,7 @@ pnpm run typecheck
 | `ui/` | 共享 Compose 界面、主题、导航与平台交互 |
 | `core/`、`plugin-api/` | 应用数据接口、插件契约与媒体模型 |
 | `plugin-runtime/` | 插件安装和更新、JS 会话、宿主桥、SQLDelight 存储 |
-| `player/` | Android Media3 和桌面 VLCJ 的播放器实现 |
+| `player/` | Android Media3 和桌面 libmpv 的播放器实现 |
 | `sdk/`、`testing/` | TypeScript 插件 SDK 与 Node 测试工具 |
 | `examples/simple/` | 带测试的 TypeScript 插件示例，覆盖渠道、双线路、自定义页面和弹幕 |
 
@@ -116,4 +114,4 @@ pnpm run typecheck
 
 ## 许可证
 
-Plugscape 采用 GNU General Public License v3.0（`GPL-3.0-only`）。弹幕渲染库 tdanmaku 使用 GPLv3。 [项目许可证](LICENSE) · [tdanmaku 许可证](ui/libs/tdanmaku-LICENSE) · [tdanmaku 源码和重建方法](docs/DESIGN.md#弹幕依赖的来源与构建)
+Plugscape 采用 GNU General Public License v3.0（`GPL-3.0-only`）。弹幕渲染库 tdanmaku 使用 GPLv3。Windows 桌面包附带 libmpv 的 LGPL 构建及 Vulkan loader 的许可文件。 [项目许可证](LICENSE) · [tdanmaku 源码和重建方法](docs/DESIGN.md#弹幕依赖的来源与构建) · [Windows 原生库来源与许可](desktopApp/packaging/mpv/NOTICE.txt)

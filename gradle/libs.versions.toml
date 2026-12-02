@@ -25,7 +25,6 @@ navigation = "2.10.0"
 okio = "3.9.1"
 sqldelight = "2.4.1"
 vibe-js = "0.0.0-SNAPSHOT"
-vlcj = "4.12.1"
 jna = "5.16.0"
 zxing = "3.5.4"
 
@@ -88,7 +87,7 @@ media3-exoplayer-dash = { module = "androidx.media3:media3-exoplayer-dash", vers
 media3-ui-compose = { module = "androidx.media3:media3-ui-compose", version.ref = "media3" }
 media3-ui = { module = "androidx.media3:media3-ui", version.ref = "media3" }
 
-vlcj = { module = "uk.co.caprica:vlcj", version.ref = "vlcj" }
+jna-core = { module = "net.java.dev.jna:jna-jpms", version.ref = "jna" }
 jna-platform = { module = "net.java.dev.jna:jna-platform-jpms", version.ref = "jna" }
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 

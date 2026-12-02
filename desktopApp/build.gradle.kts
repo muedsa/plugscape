@@ -43,11 +43,36 @@ compose.resources {
     packageOfResClass = "com.muedsa.plugscape.desktop.resources"
 }
 
+val isWindows = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
+val isX64 = System.getProperty("os.arch").lowercase() in setOf("amd64", "x86_64")
+val desktopResources = layout.buildDirectory.dir("generated/desktopAppResources")
+
+if (isWindows) {
+    val mpvResources = tasks.register<Sync>("prepareWindowsMpvResources") {
+        check(isX64) { "Windows 桌面分发目前只支持 x64，请使用 x64 JDK 构建和运行。" }
+        // 保存固定版本的原生库，GitHub 日构建清理后仍能从源码打包。
+        from(zipTree(layout.projectDirectory.file("packaging/mpv/windows-x64.zip")))
+        from("packaging/mpv") {
+            include("NOTICE.txt", "licenses/**")
+        }
+        // LGPL 3.0 引用了 GPL 3.0 正文，随动态库一并提供。
+        from(rootProject.layout.projectDirectory.file("LICENSE")) {
+            into("licenses")
+            rename { "GPL-3.0.txt" }
+        }
+        into(desktopResources.map { it.dir("windows-x64/mpv") })
+    }
+    // Compose 为开发运行、应用目录和安装包使用同一个资源准备任务。
+    tasks.matching { it.name == "prepareAppResources" }.configureEach {
+        dependsOn(mpvResources)
+    }
+}
+
 compose.desktop {
     application {
         mainClass = "com.muedsa.plugscape.MainKt"
 
-        // JNA 会通过反射创建本地类型并调用 VLCJ 回调，桌面 Release 需要保留完整依赖。
+        // JNA 通过反射绑定 libmpv 的结构体和回调，桌面 Release 保留完整依赖。
         buildTypes.release.proguard.isEnabled.set(false)
 
         jvmArgs += listOf(
@@ -61,8 +86,8 @@ compose.desktop {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Deb)
             packageName = "Plugscape"
             packageVersion = "1.0.0"
-            // 运行镜像需要支持 SQLDelight 的 JDBC 数据库和桌面的文件日志。
-            // VLCJ 分配视频缓冲区时还需要 jdk.unsupported 提供 sun.misc.Unsafe。
+            if (isWindows) appResourcesRootDir.set(desktopResources)
+            // 运行镜像保留媒体转发、JDBC、本地日志和 JNA 所需的模块。
             modules("jdk.httpserver", "java.net.http", "java.sql", "java.logging", "jdk.unsupported")
 
             // Linux 安装包和 Compose 窗口共用 PNG，其他安装包使用平台的多尺寸图标。
