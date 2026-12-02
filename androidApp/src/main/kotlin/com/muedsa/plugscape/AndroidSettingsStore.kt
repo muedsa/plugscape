@@ -33,6 +33,7 @@ class AndroidSettingsStore(context: Context) {
         ),
         autoCheckUpdates = preferences.getBoolean("update.autoCheck", true),
         allowBetaUpdates = preferences.getBoolean("update.allowBeta", false),
+        httpDebugLogging = preferences.getBoolean("network.httpDebugLogging", false),
         githubAcceleratorEnabled = preferences.getBoolean("accelerator.github", false),
         githubAcceleratorPrefix = preferences.getString(
             "accelerator.githubPrefix",
@@ -58,6 +59,7 @@ class AndroidSettingsStore(context: Context) {
             putInt("plugin.maxStepsMillions", settings.pluginExecution.maxStepsMillions)
             putBoolean("update.autoCheck", settings.autoCheckUpdates)
             putBoolean("update.allowBeta", settings.allowBetaUpdates)
+            putBoolean("network.httpDebugLogging", settings.httpDebugLogging)
             putBoolean("accelerator.github", settings.githubAcceleratorEnabled)
             putString("accelerator.githubPrefix", settings.githubAcceleratorPrefix)
             putBoolean("accelerator.npm", settings.npmMirrorEnabled)

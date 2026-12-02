@@ -4,7 +4,9 @@ import android.content.Context
 import androidx.annotation.OptIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
@@ -36,9 +38,10 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 @Composable
-actual fun rememberPlayerController(): PlayerController {
+actual fun rememberPlayerController(httpDebugLogging: Boolean): PlayerController {
     val context = LocalContext.current
-    val controller = remember(context) { Media3PlayerController(context) }
+    val enabled by rememberUpdatedState(httpDebugLogging)
+    val controller = remember(context) { Media3PlayerController(context) { enabled } }
     DisposableEffect(controller) {
         onDispose { controller.release() }
     }
@@ -62,7 +65,10 @@ actual fun VideoSurface(controller: PlayerController, modifier: Modifier) {
 
 /** Android 播放实现。Media3 监听器更新即时状态，主线程协程在播放期间定时采样位置和时长。 */
 @OptIn(UnstableApi::class)
-class Media3PlayerController(context: Context) : PlayerController {
+class Media3PlayerController(
+    context: Context,
+    private val httpDebugEnabled: () -> Boolean = { false },
+) : PlayerController {
 
     val player: ExoPlayer = ExoPlayer.Builder(context)
         .setRenderersFactory(
@@ -140,7 +146,9 @@ class Media3PlayerController(context: Context) : PlayerController {
                 else -> Unit
             }
         }.build()
-        val mediaSource = DefaultMediaSourceFactory(dataSourceFactory)
+        val mediaSource = DefaultMediaSourceFactory(
+            Media3HttpDebugDataSource.factory(dataSourceFactory, descriptor.headers, httpDebugEnabled),
+        )
             .createMediaSource(mediaItem)
         _state.value = PlayerState(live = descriptor.live)
         // 初始位置随媒体源提交，Media3 在解析时间线后定位；未指定时使用流的默认起点。

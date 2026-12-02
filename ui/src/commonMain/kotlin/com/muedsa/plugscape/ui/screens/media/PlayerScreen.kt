@@ -87,12 +87,13 @@ fun PlayerScreen(
     onProgress: (suspend (PlayerState) -> Unit)? = null,
     danmakuStream: Flow<List<LiveDanmakuComment>>? = null,
     danmakuSettings: DanmakuSettings = DanmakuSettings(),
+    httpDebugLogging: Boolean = false,
 ) {
     ImmersivePlayerMode(enabled = true)
 
     val colors = MaterialTheme.colorScheme
     val controlsBackground = colors.surface.copy(alpha = 0.94f)
-    val controller = rememberPlayerController()
+    val controller = rememberPlayerController(httpDebugLogging)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val state by controller.state.collectAsState()
     val duration = state.durationMs

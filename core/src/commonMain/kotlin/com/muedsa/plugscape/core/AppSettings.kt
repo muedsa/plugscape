@@ -18,6 +18,7 @@ data class AppSettings(
     val developerMode: Boolean = false,
     val autoCheckUpdates: Boolean = true,
     val allowBetaUpdates: Boolean = false,
+    val httpDebugLogging: Boolean = false,
     val githubAcceleratorEnabled: Boolean = false,
     val githubAcceleratorPrefix: String = "https://gh-proxy.org/",
     val npmMirrorEnabled: Boolean = false,

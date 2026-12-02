@@ -10,11 +10,14 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URI
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.Element
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
 
 class PlaybackHttpRelayTest {
     @Test
@@ -51,6 +54,46 @@ class PlaybackHttpRelayTest {
             listOf(listOf("test", "https://example.com", null), listOf("test", "https://example.com", "bytes=2-4")),
             requests.toList(),
         )
+    }
+
+    @Test
+    fun logsRawHttpMetadataOnlyWhileDebugging() {
+        val enabled = AtomicBoolean(false)
+        val logs = ConcurrentLinkedQueue<String>()
+        TestOrigin { exchange ->
+            exchange.responseHeaders.set("Content-Range", "bytes 2-4/6")
+            exchange.responseHeaders.set("Set-Cookie", "session=raw+value; Path=/")
+            // 分块响应由转发器关闭后才读完，测试可直接检查传输结束日志，无需等待后台线程。
+            exchange.sendResponseHeaders(206, 0)
+            exchange.responseBody.write("cde".encodeToByteArray())
+        }.use { origin ->
+            val url = "${origin.url}/clip.mp4?signature=a%2Fb"
+            val descriptor = PlaybackDescriptor(url, headers = mapOf("Authorization" to "Bearer raw-token"))
+            val range = mapOf("Range" to "bytes=2-4")
+            PlaybackHttpRelay(descriptor, debugEnabled = enabled::get, debugLog = { logs += it }).use { relay ->
+                assertEquals("cde", request(relay.url, headers = range).body)
+                assertTrue(logs.isEmpty())
+
+                enabled.set(true)
+                val partial = request(relay.url, headers = range)
+                assertEquals(206, partial.status)
+                assertEquals("cde", partial.body)
+                val entries = logs.toList()
+                assertEquals(3, entries.size)
+                assertContains(entries[0], "GET $url")
+                assertContains(entries[0], "authorization: Bearer raw-token", ignoreCase = true)
+                assertContains(entries[0], "range: bytes=2-4", ignoreCase = true)
+                assertContains(entries[1], "HTTP 206 $url")
+                assertContains(entries[1], "content-range: bytes 2-4/6", ignoreCase = true)
+                assertContains(entries[1], "set-cookie: session=raw+value; Path=/", ignoreCase = true)
+                assertContains(entries[2], "$url 传输结束，3 字节，")
+
+                enabled.set(false)
+                logs.clear()
+                assertEquals("cde", request(relay.url, headers = range).body)
+                assertTrue(logs.isEmpty())
+            }
+        }
     }
 
     @Test

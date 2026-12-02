@@ -43,6 +43,7 @@ internal fun ColumnScope.SettingsScreen(
     var pluginExecution by remember(settings) { mutableStateOf(settings.pluginExecution) }
     var autoCheck by remember(settings) { mutableStateOf(settings.autoCheckUpdates) }
     var allowBeta by remember(settings) { mutableStateOf(settings.allowBetaUpdates) }
+    var httpDebugLogging by remember(settings) { mutableStateOf(settings.httpDebugLogging) }
     var githubEnabled by remember(settings) { mutableStateOf(settings.githubAcceleratorEnabled) }
     var githubPrefix by remember(settings) { mutableStateOf(settings.githubAcceleratorPrefix) }
     var npmEnabled by remember(settings) { mutableStateOf(settings.npmMirrorEnabled) }
@@ -96,7 +97,8 @@ internal fun ColumnScope.SettingsScreen(
         SettingSwitch("接收 NPM 测试版（beta）", allowBeta, isTv) { allowBeta = it }
 
         Spacer(Modifier.height(4.dp))
-        Text("网络加速", style = MaterialTheme.typography.titleMedium)
+        Text("网络", style = MaterialTheme.typography.titleMedium)
+        SettingSwitch("HTTP 调试日志", httpDebugLogging, isTv) { httpDebugLogging = it }
         SettingSwitch("GitHub 查询与下载加速", githubEnabled, isTv) { githubEnabled = it }
         OutlinedTextField(
             value = githubPrefix,
@@ -126,6 +128,7 @@ internal fun ColumnScope.SettingsScreen(
                         pluginExecution = pluginExecution,
                         autoCheckUpdates = autoCheck,
                         allowBetaUpdates = allowBeta,
+                        httpDebugLogging = httpDebugLogging,
                         githubAcceleratorEnabled = githubEnabled,
                         githubAcceleratorPrefix = githubPrefix.trim(),
                         npmMirrorEnabled = npmEnabled,

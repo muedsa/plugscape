@@ -26,8 +26,6 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import kotlin.io.encoding.Base64
 
-internal expect fun createPlatformHttpClient(): HttpClient
-
 /**
  * 插件会话使用的 HTTP 客户端。同一插件的内容与页面调用可共用 Cookie 存储。
  *

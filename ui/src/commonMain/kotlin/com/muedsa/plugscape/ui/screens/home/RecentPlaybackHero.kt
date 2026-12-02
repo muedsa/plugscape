@@ -29,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import com.muedsa.plugscape.ui.components.currentMediaImageLoader
 import com.muedsa.plugscape.core.RecentMedia
 import com.muedsa.plugscape.plugin.api.ImageRef
 import com.muedsa.plugscape.ui.components.ProgressLine
@@ -93,6 +94,7 @@ internal fun RecentPlaybackHero(
                         // 剧照铺满横幅。旧记录仅有竖版封面时，在右侧保留封面的完整构图。
                         AsyncImage(
                             model = rememberMediaImage(artwork),
+                            imageLoader = currentMediaImageLoader(),
                             contentDescription = null,
                             contentScale = if (wideArtwork) ContentScale.Crop else ContentScale.Fit,
                             alignment = if (wideArtwork) Alignment.Center else Alignment.CenterEnd,

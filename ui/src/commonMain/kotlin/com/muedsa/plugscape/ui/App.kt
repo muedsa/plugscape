@@ -7,6 +7,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -27,6 +28,8 @@ import com.muedsa.plugscape.plugin.api.PageResult
 import com.muedsa.plugscape.plugin.api.PluginPageGateway
 import com.muedsa.plugscape.plugin.api.PluginPageRef
 import com.muedsa.plugscape.plugin.api.SourceGateway
+import com.muedsa.plugscape.ui.components.LocalMediaImageLoader
+import com.muedsa.plugscape.ui.components.rememberAppImageLoader
 import com.muedsa.plugscape.ui.navigation.AppTab
 import com.muedsa.plugscape.ui.navigation.DesktopBackPage
 import com.muedsa.plugscape.ui.navigation.FocusRestoringScreen
@@ -145,7 +148,7 @@ fun App(
         top?.let { pop(it) }
     }
 
-    PlugscapeTheme(isTv = isTv) {
+    val appContent: @Composable () -> Unit = {
         val colors = MaterialTheme.colorScheme
         Surface(
             modifier = Modifier.fillMaxSize(),
@@ -265,6 +268,7 @@ fun App(
                                         target = target,
                                         gateway = sourceGateway,
                                         danmakuSettings = settings.danmaku,
+                                        httpDebugLogging = settings.httpDebugLogging,
                                         isTv = isTv,
                                         active = active,
                                         onAuthenticate = authenticateFrom(entry),
@@ -366,6 +370,9 @@ fun App(
                 )
             }
         }
+    }
+    CompositionLocalProvider(LocalMediaImageLoader provides rememberAppImageLoader(settings.httpDebugLogging)) {
+        PlugscapeTheme(isTv = isTv, content = appContent)
     }
 }
 

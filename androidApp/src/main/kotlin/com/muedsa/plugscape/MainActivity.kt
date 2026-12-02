@@ -31,6 +31,7 @@ import com.muedsa.plugscape.plugin.runtime.DefaultPluginManager
 import com.muedsa.plugscape.plugin.runtime.DownloadUrlResolver
 import com.muedsa.plugscape.plugin.runtime.content.PluginContentService
 import com.muedsa.plugscape.plugin.runtime.content.SearchCoordinator
+import com.muedsa.plugscape.plugin.runtime.createAppHttpClient
 import com.muedsa.plugscape.plugin.runtime.db.SqlFavoriteStore
 import com.muedsa.plugscape.plugin.runtime.db.SqlWatchStore
 import com.muedsa.plugscape.plugin.runtime.install.InstallErrorCode
@@ -76,21 +77,27 @@ class MainActivity : ComponentActivity() {
         val favoriteStore = SqlFavoriteStore(database, imageProtection = androidPluginDataProtection)
         val settingsStore = AndroidSettingsStore(this)
         val settingsState = MutableStateFlow(settingsStore.load())
+        val httpClientFactory = { createAppHttpClient { settingsState.value.httpDebugLogging } }
+        // 安装和更新共用同一个客户端，随发行版服务一起释放。插件会话各自拥有客户端与 Cookie。
+        val installHttpClient = httpClientFactory()
+        val npmRegistry = NpmRegistryClient(installHttpClient)
         val manager = DefaultPluginManager(
             dataDir = filesDir.absolutePath,
             store = SqlPluginVersionStore(database),
             executionSettings = { settingsState.value.pluginExecution },
+            httpClientFactory = httpClientFactory,
         )
         val releases = ReleasePluginService(
             installer = manager.installer(),
             cacheDir = cacheDir.absolutePath,
             settings = { settingsState.value.toAccelerator() },
+            client = installHttpClient,
         )
         val coordinator = PluginUpdateCoordinator(
             manager = manager,
             store = SqlPluginUpdateStore(database),
             releaseChecker = ReleaseUpdateChecker(releases),
-            npmChecker = NpmUpdateChecker(NpmRegistryClient()),
+            npmChecker = NpmUpdateChecker(npmRegistry),
         )
 
         setContent {
@@ -149,7 +156,9 @@ class MainActivity : ComponentActivity() {
             val execution = settings.pluginExecution
             // 将新限制应用到新会话，同时复用插件数据仓库以维持 Cookie 和设置的串行读写。
             val contentService = remember(execution) {
-                PluginContentService(manager, executionSettings = execution, data = data)
+                PluginContentService(
+                    manager, executionSettings = execution, data = data, httpClientFactory = httpClientFactory,
+                )
             }
             val searchCoordinator = remember(contentService) {
                 SearchCoordinator(manager, contentService, timeout = execution.timeout)
@@ -251,7 +260,7 @@ class MainActivity : ComponentActivity() {
                             message = try {
                                 when (
                                     val download = withContext(Dispatchers.IO) {
-                                        PluginPackageDownloader().download(url, file.absolutePath)
+                                        PluginPackageDownloader(installHttpClient).download(url, file.absolutePath)
                                     }
                                 ) {
                                     is PackageDownloadResult.Failure ->
@@ -298,8 +307,9 @@ class MainActivity : ComponentActivity() {
                         message = null
                         val outcome = withContext(Dispatchers.IO) {
                             NpmPluginInstallService(
-                                registry = NpmRegistryClient(),
+                                registry = npmRegistry,
                                 downloader = PluginPackageDownloader(
+                                    client = installHttpClient,
                                     resolver = DownloadUrlResolver(settings.toAccelerator()),
                                 ),
                                 installer = manager.installer(),
@@ -342,8 +352,9 @@ class MainActivity : ComponentActivity() {
                                     } else {
                                         withContext(Dispatchers.IO) {
                                             NpmPluginInstallService(
-                                                registry = NpmRegistryClient(),
+                                                registry = npmRegistry,
                                                 downloader = PluginPackageDownloader(
+                                                    client = installHttpClient,
                                                     resolver = DownloadUrlResolver(settings.toAccelerator()),
                                                 ),
                                                 installer = manager.installer(),

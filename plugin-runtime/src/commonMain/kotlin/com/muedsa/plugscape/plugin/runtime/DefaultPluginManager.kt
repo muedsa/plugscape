@@ -19,6 +19,7 @@ import com.muedsa.plugscape.plugin.runtime.install.PluginVersionStore
 import com.muedsa.plugscape.plugin.runtime.install.VersionStatus
 import com.muedsa.plugscape.plugin.runtime.install.checkPackagePath
 import com.muedsa.plugscape.plugin.runtime.storage.FilePluginDataStore
+import io.ktor.client.HttpClient
 import kotlinx.serialization.json.Json
 import okio.FileSystem
 import okio.Path
@@ -41,6 +42,7 @@ class DefaultPluginManager(
         fileSystem = fileSystem,
     ),
     private val executionSettings: () -> PluginExecutionSettings = { PluginExecutionSettings.Default },
+    private val httpClientFactory: () -> HttpClient = ::createPlatformHttpClient,
 ) : PluginManager {
 
     private val pluginState = FilePluginDataStore(dataDir.toPath() / "plugin-state", fileSystem = fileSystem)
@@ -147,6 +149,7 @@ class DefaultPluginManager(
             entrySource = source,
             entryName = manifest.entry,
             callTimeout = execution.timeout,
+            httpClientFactory = httpClientFactory,
             permissions = manifest.permissions,
             maxExecutionSteps = execution.maxSteps,
         )

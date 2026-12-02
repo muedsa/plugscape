@@ -57,6 +57,7 @@ import com.muedsa.plugscape.plugin.api.PageField
 import com.muedsa.plugscape.plugin.api.PageSpec
 import com.muedsa.plugscape.ui.components.CompactPagePadding
 import com.muedsa.plugscape.ui.components.QrCode
+import com.muedsa.plugscape.ui.components.currentMediaImageLoader
 import com.muedsa.plugscape.ui.components.isCompactWindow
 import com.muedsa.plugscape.ui.components.mediaGridMode
 import com.muedsa.plugscape.ui.components.mediaSection
@@ -358,6 +359,12 @@ private fun PageActionButton(action: PageAction, isTv: Boolean, enabled: Boolean
 private fun PageImage(url: String, description: String?, modifier: Modifier) {
     val supported = url.startsWith("https://") || url.startsWith("http://") || url.startsWith("data:image/")
     if (supported) {
-        AsyncImage(model = url, contentDescription = description, modifier = modifier, contentScale = ContentScale.Fit)
+        AsyncImage(
+            model = url,
+            imageLoader = currentMediaImageLoader(),
+            contentDescription = description,
+            modifier = modifier,
+            contentScale = ContentScale.Fit,
+        )
     }
 }

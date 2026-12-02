@@ -20,19 +20,13 @@ import kotlinx.coroutines.withContext
 import okio.FileSystem
 
 /** 三端共用的发行版查询和安装入口。保存平台及附件标识，每次安装重新解析下载地址。 */
-class ReleasePluginService internal constructor(
+class ReleasePluginService(
     private val installer: PluginInstaller,
     private val cacheDir: String,
-    private val settings: () -> AcceleratorSettings,
-    private val client: HttpClient,
+    private val settings: () -> AcceleratorSettings = { AcceleratorSettings() },
+    private val client: HttpClient = createPlatformHttpClient(),
     private val fileSystem: FileSystem = FileSystem.SYSTEM,
 ) : PluginReleaseCatalog {
-
-    constructor(
-        installer: PluginInstaller,
-        cacheDir: String,
-        settings: () -> AcceleratorSettings = { AcceleratorSettings() },
-    ) : this(installer, cacheDir, settings, createPlatformHttpClient())
 
     private val api = ReleaseApiClient(client, settings)
     private val adapters: Map<String, ReleaseProvider> = listOf(

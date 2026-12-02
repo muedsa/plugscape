@@ -110,6 +110,7 @@ fun MediaCard(
                     item.cover?.takeIf { it.url.isNotBlank() }?.let { cover ->
                         AsyncImage(
                             model = rememberMediaImage(cover),
+                            imageLoader = currentMediaImageLoader(),
                             contentDescription = item.title,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),

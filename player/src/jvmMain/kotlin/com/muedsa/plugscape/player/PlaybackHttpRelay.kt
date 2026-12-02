@@ -1,6 +1,6 @@
 package com.muedsa.plugscape.player
 
-import com.muedsa.plugscape.core.logFailure
+import com.muedsa.plugscape.core.logHttpDebug
 import com.muedsa.plugscape.plugin.api.PlaybackDescriptor
 import com.muedsa.plugscape.plugin.api.StreamKind
 import com.sun.net.httpserver.HttpExchange
@@ -24,12 +24,17 @@ import javax.xml.parsers.DocumentBuilderFactory
 import javax.xml.transform.TransformerFactory
 import javax.xml.transform.dom.DOMSource
 import javax.xml.transform.stream.StreamResult
+import kotlin.time.TimeSource
 
 /**
  * 本次播放独占的回环服务负责转发自定义请求头，并在跨源请求中去掉登录凭据。
  * 播放器负责解复用、缓冲和跳转。媒体正文直接传输，仅 HLS/DASH 清单需要改写子资源地址。
  */
-internal class PlaybackHttpRelay(descriptor: PlaybackDescriptor) : AutoCloseable {
+internal class PlaybackHttpRelay(
+    descriptor: PlaybackDescriptor,
+    private val debugEnabled: () -> Boolean = { false },
+    private val debugLog: (String) -> Unit = { logHttpDebug("Player/HTTP", it) },
+) : AutoCloseable {
     private val root = URI(descriptor.url).also { require(it.isHttp()) }
     private val headers = descriptor.headers.mapKeys { (name, _) ->
         name.lowercase().let { if (it == "referrer") "referer" else it }
@@ -55,7 +60,8 @@ internal class PlaybackHttpRelay(descriptor: PlaybackDescriptor) : AutoCloseable
     }
 
     private fun serve(exchange: HttpExchange) {
-        var upstreamOrigin = rootOrigin
+        var target: URI? = null
+        val started = if (debugEnabled()) TimeSource.Monotonic.markNow() else null
         try {
             val method = exchange.requestMethod
             if (method != "GET" && method != "HEAD") {
@@ -67,7 +73,7 @@ internal class PlaybackHttpRelay(descriptor: PlaybackDescriptor) : AutoCloseable
                 exchange.sendResponseHeaders(404, -1)
                 return
             }
-            upstreamOrigin = upstream.origin()
+            target = upstream
             val first = fetch(exchange, upstream)
             val manifest = manifestKind(upstream, first.header("Content-Type").orEmpty())
             if (manifest != null) hints[upstream] = manifest
@@ -79,7 +85,12 @@ internal class PlaybackHttpRelay(descriptor: PlaybackDescriptor) : AutoCloseable
             response.body().use { input ->
                 openBodies += input
                 try {
-                    if (!closed.get()) respond(exchange, response, upstream, manifest)
+                    if (!closed.get()) {
+                        val bytes = respond(exchange, response, upstream, manifest)
+                        if (bytes != null && started != null && debugEnabled()) {
+                            debugLog("$upstream 传输结束，$bytes 字节，${started.elapsedNow().inWholeMilliseconds} ms")
+                        }
+                    }
                 } finally {
                     openBodies -= input
                 }
@@ -87,8 +98,10 @@ internal class PlaybackHttpRelay(descriptor: PlaybackDescriptor) : AutoCloseable
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         } catch (error: Exception) {
+            if (!closed.get() && started != null && debugEnabled()) {
+                debugLog("${target ?: root} 转发失败，${started.elapsedNow().inWholeMilliseconds} ms，$error")
+            }
             if (!closed.get() && exchange.responseCode < 0) {
-                logFailure("Player/HTTP", error) { "媒体转发请求失败，目标 $upstreamOrigin" }
                 runCatching { exchange.sendResponseHeaders(502, -1) }
             }
         } finally {
@@ -120,7 +133,18 @@ internal class PlaybackHttpRelay(descriptor: PlaybackDescriptor) : AutoCloseable
                 exchange.requestHeaders.getFirst(name)?.let { request.setHeader(name, it) }
             }
         }
-        return httpClient.send(request.build(), HttpResponse.BodyHandlers.ofInputStream())
+        val outgoing = request.build()
+        val started = if (debugEnabled()) TimeSource.Monotonic.markNow() else null
+        if (started != null) debugLog(buildString {
+            append("${outgoing.method()} ${outgoing.uri()}")
+            appendHeaders(outgoing.headers().map())
+        })
+        return httpClient.send(outgoing, HttpResponse.BodyHandlers.ofInputStream()).also { response ->
+            if (started != null && debugEnabled()) debugLog(buildString {
+                append("HTTP ${response.statusCode()} ${response.uri()} 响应头用时 ${started.elapsedNow().inWholeMilliseconds} ms")
+                appendHeaders(response.headers().map())
+            })
+        }
     }
 
     private fun respond(
@@ -128,19 +152,15 @@ internal class PlaybackHttpRelay(descriptor: PlaybackDescriptor) : AutoCloseable
         response: HttpResponse<InputStream>,
         upstream: URI,
         manifest: StreamKind?,
-    ) {
+    ): Long? {
         val status = response.statusCode()
-        if (status in 400..599) {
-            // 仅记录上游 origin，媒体路径可能含有临时签名。
-            logFailure("Player/HTTP") { "媒体转发响应 HTTP $status，目标 ${upstream.origin()}" }
-        }
         val location = response.header("Location")
         if (status in redirectStatuses && location != null) {
             val destination = upstream.resolve(location)
             require(destination.isHttp())
             exchange.responseHeaders.set("Location", relayUrl(destination, manifest))
             exchange.sendResponseHeaders(status, -1)
-            return
+            return null
         }
         for (name in forwardedResponseHeaders) {
             response.header(name)?.let { exchange.responseHeaders.set(name, it) }
@@ -159,7 +179,7 @@ internal class PlaybackHttpRelay(descriptor: PlaybackDescriptor) : AutoCloseable
         }
         if (exchange.requestMethod == "HEAD" || status == 204 || status == 304) {
             exchange.sendResponseHeaders(status, -1)
-            return
+            return null
         }
         val input = response.body()
         if (status == 200 && manifest != null) {
@@ -177,15 +197,20 @@ internal class PlaybackHttpRelay(descriptor: PlaybackDescriptor) : AutoCloseable
             exchange.responseHeaders.remove("Content-Encoding")
             exchange.sendResponseHeaders(status, rewritten.size.toLong())
             exchange.responseBody.write(rewritten)
+            return rewritten.size.toLong()
         } else {
             val length = response.header("Content-Length")?.toLongOrNull() ?: -1L
             // 206、Content-Range 和原始长度遵循上游响应，供播放器正常定位。
             exchange.sendResponseHeaders(status, if (length == 0L) -1 else length.coerceAtLeast(0))
-            if (length != 0L) input.copyTo(exchange.responseBody)
+            return if (length != 0L) input.copyTo(exchange.responseBody) else 0L
         }
     }
 
     private fun HttpResponse<*>.header(name: String): String? = headers().firstValue(name).orElse(null)
+
+    private fun StringBuilder.appendHeaders(headers: Map<String, List<String>>) {
+        for ((name, values) in headers) for (value in values) append("\n$name: $value")
+    }
 
     private fun manifestKind(uri: URI, contentType: String = ""): StreamKind? {
         hints[uri]?.let { return it }

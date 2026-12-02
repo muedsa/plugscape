@@ -70,6 +70,7 @@ internal fun MediaRoute(
     target: MediaTarget,
     gateway: SourceGateway,
     danmakuSettings: DanmakuSettings,
+    httpDebugLogging: Boolean,
     isTv: Boolean,
     active: Boolean,
     onAuthenticate: ((PluginPageRef, () -> Unit) -> Boolean)?,
@@ -200,6 +201,7 @@ internal fun MediaRoute(
                 danmaku = playing.danmaku,
                 danmakuStream = playing.danmakuStream,
                 danmakuSettings = danmakuSettings,
+                httpDebugLogging = httpDebugLogging,
                 isTv = isTv,
                 active = active,
                 onProgress = watchStore?.takeUnless { loaded.disableProgress || playing.descriptor.live }?.let { store ->

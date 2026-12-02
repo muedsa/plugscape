@@ -3,6 +3,7 @@ package com.muedsa.plugscape.plugin.runtime
 import co.touchlab.kermit.LogWriter
 import co.touchlab.kermit.Logger
 import co.touchlab.kermit.Severity
+import com.muedsa.plugscape.core.installHttpDebugLogging
 import com.muedsa.plugscape.plugin.api.PluginError
 import com.muedsa.plugscape.plugin.api.PluginPermission
 import com.muedsa.plugscape.plugin.runtime.storage.AesGcmPluginDataProtection
@@ -25,6 +26,8 @@ import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -42,6 +45,60 @@ import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 
 class PluginHttpTest {
+
+    @Test
+    fun httpDebugLoggingFollowsTheSettingAndKeepsTheRawExchange() = runBlocking {
+        val enabled = MutableStateFlow(false)
+        val messages = Channel<String>(Channel.UNLIMITED)
+        val engine = MockEngine {
+            respond(
+                "fixture-response-body",
+                HttpStatusCode.Accepted,
+                headersOf(HttpHeaders.SetCookie, "session=fixture-response-cookie"),
+            )
+        }
+        val client = PluginHttpClient(HttpClient(engine) {
+            installHttpDebugLogging({ enabled.value }) { messages.trySend(it) }
+        })
+        val request = Json.parseToJsonElement(
+            """{
+                "method":"POST",
+                "headers":{"Authorization":"Bearer fixture-auth", "Cookie":"session=fixture-request-cookie"},
+                "body":"fixture-request-body",
+                "redirect":"manual"
+            }""".trimIndent(),
+        ).jsonObject
+        try {
+            // 使用同一个会话切换开关，同时验证 Ktor 配置传入了手动重定向客户端。
+            client.execute("https://example.test/api?token=logging-disabled", request)
+            assertTrue(messages.tryReceive().isFailure)
+
+            enabled.value = true
+            val response = Json.parseToJsonElement(
+                client.execute("https://example.test/api?token=fixture-url-token", request),
+            ).jsonObject
+            assertEquals(202, response.getValue("status").jsonPrimitive.int)
+            assertEquals("fixture-response-body", response.getValue("text").jsonPrimitive.content)
+            val log = withTimeout(5.seconds) {
+                buildList { repeat(3) { add(messages.receive()) } }.joinToString("\n")
+            }
+            for (value in listOf(
+                "https://example.test/api?token=fixture-url-token", "Bearer fixture-auth",
+                "fixture-request-cookie", "fixture-response-cookie", "fixture-request-body", "fixture-response-body",
+                "HTTP 202 响应头用时",
+            )) {
+                assertTrue(value in log, log)
+            }
+
+            enabled.value = false
+            client.execute("https://example.test/api?token=logging-disabled-again", request)
+            assertTrue(messages.tryReceive().isFailure)
+        } finally {
+            client.close()
+            engine.close()
+            messages.close()
+        }
+    }
 
     @Test
     fun httpFailuresAreLoggedBeforeThePluginHandlesThem() = runBlocking {

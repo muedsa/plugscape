@@ -24,6 +24,7 @@ import com.muedsa.plugscape.plugin.runtime.DownloadUrlResolver
 import com.muedsa.plugscape.plugin.runtime.PluginRuntimeSmoke
 import com.muedsa.plugscape.plugin.runtime.content.PluginContentService
 import com.muedsa.plugscape.plugin.runtime.content.SearchCoordinator
+import com.muedsa.plugscape.plugin.runtime.createAppHttpClient
 import com.muedsa.plugscape.plugin.runtime.db.PluginDatabase
 import com.muedsa.plugscape.plugin.runtime.db.SqlFavoriteStore
 import com.muedsa.plugscape.plugin.runtime.db.SqlWatchStore
@@ -72,26 +73,32 @@ fun main() {
 
     val settingsStore = DesktopSettingsStore(File(dataDir, "settings.properties"))
     val settingsState = MutableStateFlow(settingsStore.load())
+    val httpClientFactory = { createAppHttpClient { settingsState.value.httpDebugLogging } }
+    // 发行版服务负责关闭安装和更新共用的客户端。内容会话仍由各自的生命周期管理。
+    val installHttpClient = httpClientFactory()
+    val npmRegistry = NpmRegistryClient(installHttpClient)
     val manager = DefaultPluginManager(
         dataDir = dataDir,
         store = SqlPluginVersionStore(database),
         executionSettings = { settingsState.value.pluginExecution },
+        httpClientFactory = httpClientFactory,
     )
 
     val releases = ReleasePluginService(
         installer = manager.installer(),
         cacheDir = "$dataDir/cache",
         settings = { settingsState.value.toAccelerator() },
+        client = installHttpClient,
     )
     val coordinator = PluginUpdateCoordinator(
         manager = manager,
         store = SqlPluginUpdateStore(database),
         releaseChecker = ReleaseUpdateChecker(releases),
-        npmChecker = NpmUpdateChecker(NpmRegistryClient()),
+        npmChecker = NpmUpdateChecker(npmRegistry),
     )
 
     fun downloaderFor(settings: AppSettings): PluginPackageDownloader =
-        PluginPackageDownloader(resolver = DownloadUrlResolver(settings.toAccelerator()))
+        PluginPackageDownloader(installHttpClient, DownloadUrlResolver(settings.toAccelerator()))
 
     application {
         DisposableEffect(releases) {
@@ -149,7 +156,9 @@ fun main() {
         val execution = settings.pluginExecution
         // 引擎的步数预算在会话创建时确定。修改设置后回收旧会话，复用同一份插件数据仓库。
         val contentService = remember(execution) {
-            PluginContentService(manager, executionSettings = execution, data = data)
+            PluginContentService(
+                manager, executionSettings = execution, data = data, httpClientFactory = httpClientFactory,
+            )
         }
         val searchCoordinator = remember(contentService) {
             SearchCoordinator(manager, contentService, timeout = execution.timeout)
@@ -273,7 +282,7 @@ fun main() {
                     launchChecking {
                         message = null
                         val outcome = NpmPluginInstallService(
-                            registry = NpmRegistryClient(),
+                            registry = npmRegistry,
                             downloader = downloaderFor(settings),
                             installer = manager.installer(),
                             cacheDir = "$dataDir/cache",
@@ -308,7 +317,7 @@ fun main() {
                                         )
                                     } else {
                                         NpmPluginInstallService(
-                                            registry = NpmRegistryClient(),
+                                            registry = npmRegistry,
                                             downloader = downloaderFor(settings),
                                             installer = manager.installer(),
                                             cacheDir = "$dataDir/cache",

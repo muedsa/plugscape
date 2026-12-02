@@ -43,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import com.muedsa.plugscape.ui.components.currentMediaImageLoader
 import com.muedsa.plugscape.core.EpisodeProgress
 import com.muedsa.plugscape.core.EpisodeProgressKey
 import com.muedsa.plugscape.core.progressFor
@@ -360,6 +361,7 @@ private fun DetailBackdrop(image: ImageRef, modifier: Modifier) {
     Box(modifier) {
         AsyncImage(
             model = rememberMediaImage(image, crossfade = true),
+            imageLoader = currentMediaImageLoader(),
             contentDescription = null,
             modifier = Modifier.matchParentSize(),
             contentScale = ContentScale.Crop,

@@ -26,7 +26,9 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToLong
 
 /** 同一线程分派异步命令、处理事件和渲染。原生回调只通知线程有新的工作。 */
-internal class MpvPlayerController : PlayerController {
+internal class MpvPlayerController(
+    private val httpDebugEnabled: () -> Boolean = { false },
+) : PlayerController {
     private val dispatcher = Executors.newSingleThreadExecutor { work ->
         Thread(work, "Plugscape libmpv").apply { isDaemon = true }
     }.asCoroutineDispatcher()
@@ -93,7 +95,7 @@ internal class MpvPlayerController : PlayerController {
             try {
                 // 每次载入独立会话，备用地址和重试不继承上一条流的事件、请求头或缓冲区。
                 val active = MpvPlaybackSession.open(
-                    DesktopMpv.library, descriptor, playWhenReady, speed, volume, wakeup,
+                    DesktopMpv.library, descriptor, playWhenReady, speed, volume, wakeup, httpDebugEnabled,
                 )
                 session = active
                 currentCoroutineContext().ensureActive()
@@ -369,10 +371,14 @@ private class MpvPlaybackSession(
             speed: Float,
             volume: Float,
             wakeup: MpvWakeup,
+            httpDebugEnabled: () -> Boolean,
         ): MpvPlaybackSession {
             val http = descriptor.url.startsWith("https://", ignoreCase = true) ||
                 descriptor.url.startsWith("http://", ignoreCase = true)
-            val relay = if (http && descriptor.headers.isNotEmpty()) PlaybackHttpRelay(descriptor) else null
+            // 调试时让普通 HTTP/S 地址也经过转发，记录实际的上游响应、重定向和分片请求。
+            val relay = if (http && (descriptor.headers.isNotEmpty() || httpDebugEnabled())) {
+                PlaybackHttpRelay(descriptor, httpDebugEnabled)
+            } else null
             var handle: Pointer? = null
             var context: Pointer? = null
             try {

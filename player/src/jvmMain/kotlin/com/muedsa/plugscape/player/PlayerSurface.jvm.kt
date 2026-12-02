@@ -9,14 +9,16 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.skiaCanvas
 import androidx.compose.ui.layout.onSizeChanged
 
 @Composable
-actual fun rememberPlayerController(): PlayerController {
-    val controller = remember { MpvPlayerController() }
+actual fun rememberPlayerController(httpDebugLogging: Boolean): PlayerController {
+    val enabled by rememberUpdatedState(httpDebugLogging)
+    val controller = remember { MpvPlayerController { enabled } }
     DisposableEffect(controller) {
         onDispose { controller.release() }
     }
