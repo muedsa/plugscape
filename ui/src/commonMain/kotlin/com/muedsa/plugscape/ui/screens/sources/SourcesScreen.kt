@@ -21,9 +21,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -48,6 +48,8 @@ internal fun ColumnScope.SourcesScreen(
     onCheckUpdates: () -> Unit,
     onInstall: (() -> Unit)?,
     onUpdateSource: ((String) -> Unit)?,
+    rebindableSources: Set<String>,
+    onRebindSource: (String) -> Unit,
 ) {
     val compact = !isTv && isCompactWindow()
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -88,7 +90,7 @@ internal fun ColumnScope.SourcesScreen(
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = if (onInstall != null) {
-                        "点击右上角“安装插件”，选择 zip 或输入下载 URL。"
+                        "点击“安装插件”，选择 ZIP、发布附件或 NPM 包。"
                     } else {
                         "安装入口还在接线中；当前可通过安装器 API 安装 zip。"
                     },
@@ -113,6 +115,9 @@ internal fun ColumnScope.SourcesScreen(
                     onUpdate = onUpdateSource?.let { callback ->
                         { callback(source.manifest.id) }
                     },
+                    onRebind = if (source.manifest.id in rebindableSources) {
+                        { onRebindSource(source.manifest.id) }
+                    } else null,
                 )
             }
         }
@@ -137,6 +142,7 @@ private fun SourceRow(
     onToggle: (Boolean) -> Unit,
     onOpen: () -> Unit,
     onUpdate: (() -> Unit)?,
+    onRebind: (() -> Unit)?,
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -191,6 +197,11 @@ private fun SourceRow(
                     style = MaterialTheme.typography.labelSmall,
                     color = healthColor(source.health),
                 )
+                if (onRebind != null) {
+                    TextButton(onClick = onRebind, modifier = Modifier.rememberTvFocus(isTv)) {
+                        Text("绑定发布来源")
+                    }
+                }
             }
             OutlinedButton(
                 onClick = onOpen,

@@ -31,7 +31,7 @@ data class ResolvedUrl(
 )
 
 /**
- * 为符合条件的 GitHub 下载加代理前缀，或把 npm 官方 registry 地址换成镜像。
+ * 为公开的 GitHub 请求加代理前缀，或把 npm 官方 registry 地址换成镜像。
  * 由调用方通过 hasCredentials 标记含凭据请求以强制直连。加速配置无效时也使用原地址。
  * 允许回退时一并返回原地址，由发起请求的服务决定何时重试。
  */
@@ -47,17 +47,18 @@ class DownloadUrlResolver(
         if (hasCredentials) return direct(url)
 
         return when (kind) {
-            DownloadKind.GITHUB_DOWNLOAD -> resolveGitHub(url)
+            DownloadKind.GITHUB_DOWNLOAD -> resolveGitHub(url, GITHUB_DOWNLOAD_HOSTS)
+            DownloadKind.GITHUB_API -> resolveGitHub(url, GITHUB_API_HOSTS)
             DownloadKind.NPM_REGISTRY -> resolveNpm(url)
             else -> direct(url)
         }
     }
 
-    private fun resolveGitHub(url: String): ResolvedUrl {
+    private fun resolveGitHub(url: String, allowedHosts: Set<String>): ResolvedUrl {
         if (!settings.githubEnabled) return direct(url)
         val prefix = normalizePrefix(settings.githubPrefix) ?: return direct(url)
         val host = hostOf(url) ?: return direct(url)
-        if (host !in GITHUB_DOWNLOAD_HOSTS) return direct(url)
+        if (host !in allowedHosts) return direct(url)
 
         return ResolvedUrl(
             primary = prefix + url,
@@ -108,6 +109,8 @@ class DownloadUrlResolver(
 
     private companion object {
         const val OFFICIAL_NPM_REGISTRY = "https://registry.npmjs.org"
+
+        val GITHUB_API_HOSTS = setOf("api.github.com")
 
         val GITHUB_DOWNLOAD_HOSTS = setOf(
             "github.com",

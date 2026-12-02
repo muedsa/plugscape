@@ -17,6 +17,10 @@ import com.muedsa.plugscape.core.AppSettings
 import com.muedsa.plugscape.core.EpisodeProgress
 import com.muedsa.plugscape.core.FavoriteStore
 import com.muedsa.plugscape.core.InstalledPlugin
+import com.muedsa.plugscape.core.PluginReleaseCatalog
+import com.muedsa.plugscape.core.ReleaseAssetRef
+import com.muedsa.plugscape.core.ReleaseRef
+import com.muedsa.plugscape.core.ReleaseRepositoryRef
 import com.muedsa.plugscape.core.SourceSearchGateway
 import com.muedsa.plugscape.core.WatchStore
 import com.muedsa.plugscape.plugin.api.PageResult
@@ -50,6 +54,7 @@ fun App(
     status: String = "准备就绪",
     sources: List<InstalledPlugin> = emptyList(),
     updateVersions: Map<String, String> = emptyMap(),
+    releaseUpdatesNeedingAsset: Map<String, ReleaseRef> = emptyMap(),
     checkingUpdates: Boolean = false,
     updateMessage: String? = null,
     settings: AppSettings = AppSettings(),
@@ -57,9 +62,10 @@ fun App(
     onCheckUpdates: () -> Unit = {},
     onInstallFromFile: (() -> Unit)? = null,
     onInstallFromUrl: ((String) -> Unit)? = null,
-    onInstallGit: ((String, String, String?) -> Unit)? = null,
+    releaseCatalog: PluginReleaseCatalog? = null,
+    onInstallRelease: ((ReleaseAssetRef, String?) -> Unit)? = null,
     onInstallNpm: ((String, String?) -> Unit)? = null,
-    onUpdateSource: ((String) -> Unit)? = null,
+    onUpdateSource: ((String, ReleaseAssetRef?) -> Unit)? = null,
     onSaveSettings: (AppSettings) -> Unit = {},
     sourceGateway: SourceGateway? = null,
     pageGateway: PluginPageGateway? = null,
@@ -68,17 +74,31 @@ fun App(
     watchStore: WatchStore? = null,
     favoriteStore: FavoriteStore? = null,
 ) {
-    var installDialogVisible by remember { mutableStateOf(false) }
+    var installRequest by remember { mutableStateOf<InstallRequest?>(null) }
     var stack by remember { mutableStateOf<List<BackStackEntry>>(emptyList()) }
     var tab by remember { mutableStateOf(AppTab.HOME) }
     val top = stack.lastOrNull()
     val baseActive = top == null
     val openInstall: (() -> Unit)? = if (
-        onInstallFromFile != null || onInstallFromUrl != null || onInstallGit != null || onInstallNpm != null
+        onInstallFromFile != null || onInstallFromUrl != null || onInstallNpm != null ||
+        (releaseCatalog != null && onInstallRelease != null)
     ) {
-        { installDialogVisible = true }
+        { installRequest = InstallRequest.New }
     } else {
         null
+    }
+    val repositoriesToRebind = remember(sources, releaseCatalog, onInstallRelease != null) {
+        if (releaseCatalog == null || onInstallRelease == null) {
+            emptyMap()
+        } else {
+            sources.mapNotNull { plugin ->
+                // 旧仓库安装有 ref，但还没有附件来源。仅为能识别平台和仓库的记录预填入口。
+                val url = plugin.sourceUrl ?: return@mapNotNull null
+                if (plugin.sourceRef == null || plugin.releaseOrigin != null) return@mapNotNull null
+                releaseCatalog.providers.firstNotNullOfOrNull { releaseCatalog.parseRepository(it.id, url) }
+                    ?.let { plugin.manifest.id to it }
+            }.toMap()
+        }
     }
 
     fun push(route: AppRoute) {
@@ -106,7 +126,7 @@ fun App(
         if (pageGateway == null) return null
         return { page, onComplete ->
             // 用当前栈顶校验发起方，避免多个并发结果在一次重组前叠加验证页。
-            val originActive = stack.lastOrNull() === entry && (entry != null || tab == baseTab) && !installDialogVisible
+            val originActive = stack.lastOrNull() === entry && (entry != null || tab == baseTab) && installRequest == null
             val pageInStack = stack.any {
                 val reference = (it.route as? AppRoute.PluginPage)?.reference
                 reference != null && reference.pluginId == page.pluginId && reference.pageId == page.pageId
@@ -118,8 +138,8 @@ fun App(
         }
     }
 
-    PlatformBackHandler(enabled = installDialogVisible) { installDialogVisible = false }
-    PlatformBackHandler(enabled = top != null && top.route !is AppRoute.Media && !installDialogVisible) {
+    PlatformBackHandler(enabled = installRequest != null) { installRequest = null }
+    PlatformBackHandler(enabled = top != null && top.route !is AppRoute.Media && installRequest == null) {
         top?.let { pop(it) }
     }
 
@@ -150,7 +170,7 @@ fun App(
                                 onSearch = { tab = AppTab.SEARCH },
                                 onManageSources = { tab = AppTab.SOURCES },
                                 onAuthenticate = authenticateFrom(null, AppTab.HOME),
-                                active = baseActive && !installDialogVisible,
+                                active = baseActive && installRequest == null,
                                 onInstall = openInstall,
                             )
 
@@ -164,7 +184,22 @@ fun App(
                                 onOpenSource = ::openSource,
                                 onCheckUpdates = onCheckUpdates,
                                 onInstall = openInstall,
-                                onUpdateSource = onUpdateSource,
+                                onUpdateSource = onUpdateSource?.let { update ->
+                                    { pluginId ->
+                                        val release = releaseUpdatesNeedingAsset[pluginId]
+                                        if (release != null && releaseCatalog != null) {
+                                            installRequest = InstallRequest.Update(pluginId, release)
+                                        } else {
+                                            update(pluginId, null)
+                                        }
+                                    }
+                                },
+                                rebindableSources = repositoriesToRebind.keys,
+                                onRebindSource = { pluginId ->
+                                    repositoriesToRebind[pluginId]?.let { repository ->
+                                        installRequest = InstallRequest.Rebind(pluginId, repository)
+                                    }
+                                },
                             )
 
                             AppTab.SEARCH -> SearchScreen(
@@ -173,7 +208,7 @@ fun App(
                                 gateway = searchGateway,
                                 onOpenMedia = { push(AppRoute.Media(it)) },
                                 onAuthenticate = authenticateFrom(null, AppTab.SEARCH),
-                                active = baseActive && !installDialogVisible,
+                                active = baseActive && installRequest == null,
                             )
 
                             AppTab.SETTINGS -> SettingsScreen(settings = settings, isTv = isTv, onSaveSettings = onSaveSettings)
@@ -277,35 +312,63 @@ fun App(
                 }
             }
 
-            if (installDialogVisible && baseActive) {
+            val request = installRequest
+            if (request != null && baseActive) key(request) {
+                val newInstall = request == InstallRequest.New
                 InstallPluginDialog(
-                    canPickFile = onInstallFromFile != null,
+                    canPickFile = newInstall && onInstallFromFile != null,
                     npmRegistry = settings.npmRegistry,
+                    isTv = isTv,
                     onPickFile = {
-                        installDialogVisible = false
+                        installRequest = null
                         onInstallFromFile?.invoke()
                     },
-                    onInstallUrl = { url ->
-                        installDialogVisible = false
-                        onInstallFromUrl?.invoke(url)
-                    },
-                    onInstallGit = onInstallGit?.let { callback ->
-                        { repo, ref, subdir ->
-                            installDialogVisible = false
-                            callback(repo, ref, subdir)
+                    onInstallUrl = onInstallFromUrl?.takeIf { newInstall }?.let { callback ->
+                        { url ->
+                            installRequest = null
+                            callback(url)
                         }
                     },
-                    onInstallNpm = onInstallNpm?.let { callback ->
+                    releaseCatalog = releaseCatalog,
+                    onInstallRelease = when (request) {
+                        InstallRequest.New -> onInstallRelease?.let { callback ->
+                            { asset ->
+                                installRequest = null
+                                callback(asset, null)
+                            }
+                        }
+                        is InstallRequest.Rebind -> onInstallRelease?.let { callback ->
+                            { asset ->
+                                installRequest = null
+                                callback(asset, request.pluginId)
+                            }
+                        }
+                        is InstallRequest.Update -> onUpdateSource?.let { callback ->
+                            { asset ->
+                                installRequest = null
+                                callback(request.pluginId, asset)
+                            }
+                        }
+                    },
+                    onInstallNpm = onInstallNpm?.takeIf { newInstall }?.let { callback ->
                         { pkg, version ->
-                            installDialogVisible = false
+                            installRequest = null
                             callback(pkg, version)
                         }
                     },
-                    onDismiss = { installDialogVisible = false },
+                    initialRepository = (request as? InstallRequest.Rebind)?.repository,
+                    lockedRelease = (request as? InstallRequest.Update)?.release,
+                    onDismiss = { installRequest = null },
                 )
             }
         }
     }
+}
+
+private sealed interface InstallRequest {
+    data object New : InstallRequest
+    data class Rebind(val pluginId: String, val repository: ReleaseRepositoryRef) : InstallRequest
+    data class Update(val pluginId: String, val release: ReleaseRef) : InstallRequest
 }
 
 private sealed interface AppRoute {

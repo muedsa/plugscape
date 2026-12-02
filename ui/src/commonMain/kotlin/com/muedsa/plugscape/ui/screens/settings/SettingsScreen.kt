@@ -97,7 +97,7 @@ internal fun ColumnScope.SettingsScreen(
 
         Spacer(Modifier.height(4.dp))
         Text("网络加速", style = MaterialTheme.typography.titleMedium)
-        SettingSwitch("GitHub 下载加速", githubEnabled, isTv) { githubEnabled = it }
+        SettingSwitch("GitHub 查询与下载加速", githubEnabled, isTv) { githubEnabled = it }
         OutlinedTextField(
             value = githubPrefix,
             onValueChange = { githubPrefix = it },

@@ -38,6 +38,10 @@ Plugscape 由宿主统一提供导航、媒体卡片、播放器和本地记录�
 4. 会话在首次业务调用前等待可选的 `init()` 完成，随后复用引擎及会话状态。插件版本、设置变化或重载会使后续调用使用新会话。实时弹幕使用独立会话。
 5. 调用参数和返回值通过 JSON 桥接。宿主用 `PluginError` 表示权限错误、网络超时、需要登录等状态，界面根据错误类型提供操作。
 
+发布附件安装通过 `ReleaseProvider` 适配仓库、发行版、附件分页和下载信息。首版注册 GitHub 与 Gitee 的公开接口，三端共用仓库、发行版与附件选择交互。Gitee 从 `attach_files` 读取实际上传的附件。GitHub 的 API 请求和文件下载共用网络设置中的代理前缀。 [发布平台适配器](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/install/ReleaseProvider.kt) · [安装服务](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/install/ReleasePluginService.kt)
+
+安装记录保存仓库、发行版和已选附件标识，以及按实际清单版本推断的文件名规则。更新检查按正式 SemVer 标签选择候选，并把候选绑定到当前安装来源。更新时重新解析附件，按平台提供的摘要校验原始 ZIP，再检查插件 ID、版本和当前来源。旧版数据库可继续读取原标签和 npm 版本，新发布来源以带前缀的结构化值写入 `source_ref`。 [发布附件更新检查](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/update/ReleaseUpdateChecker.kt) · [来源存储](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/db/ReleaseSourceRef.kt)
+
 入口加载检查会验证搜索及渠道声明对应的导出。插件的 `init()` 在业务会话执行，适合恢复设置、凭据和初始化该实例的缓存。JS 调用有执行步数和时间预算，关闭会话会同时取消其协程和 HTTP 客户端。 [插件管理器](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/DefaultPluginManager.kt) · [插件会话](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/PluginSession.kt)
 
 ## 宿主桥、网络与交互页面

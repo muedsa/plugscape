@@ -355,6 +355,6 @@ function captchaPage(imageUrl: string, challengeId: string): PageSpec {
 
 - 用 `createMockHost({ http, settings, storage })` 测试正常返回、空结果、请求失败、登录重试和参数传递。Mock 的 `http.requests` 可以检查发出的请求。
 - 在应用安装自己的 ZIP，再验证插件首页、应用渠道、绑定的页面和播放。准备更新前用相同插件 ID 安装新版，验证现有收藏和观看进度能继续匹配。
-- 发布 ZIP、Git 归档或 npm 包时，让清单与相应入口产物一起分发。使用相同插件 ID 和递增的 `version` 维护更新路径。 [安装和更新规则](PLUGIN_INSTALL.md)
+- 发布 ZIP 或 npm 包时，让清单与编译后的入口一起分发。使用相同插件 ID 和递增的 `version` 维护更新路径。通过 GitHub 或 Gitee 分发时，把 ZIP 上传为发行版附件。清单版本为 `1.2.3` 时，可用 `v1.2.3` 标签和 `my-plugin-1.2.3.zip` 文件名。 [安装和更新规则](PLUGIN_INSTALL.md)
 
 Simple 示例提供完整的 TypeScript 入口、清单和测试，可对照它实现双线路、声明式设置、验证码和弹幕。 [Simple 示例](../examples/simple/README.md)

@@ -295,6 +295,21 @@ class PluginInstallerTest {
             assertEquals(VersionStatus.ACTIVE, reinstalled.status)
             assertEquals(reinstalled, store.all().single { it.status == VersionStatus.ACTIVE })
             assertEquals("1.1.0", store.all().single { it.status == VersionStatus.PREVIOUS }.version)
+
+            val obsolete = store.all().single { it.status == VersionStatus.PREVIOUS }
+            val third = createZip(
+                root,
+                mapOf(
+                    "plugin.json" to manifest("1.2.0").toByteArray(),
+                    "main.js" to "export default {};".toByteArray(),
+                ),
+                name = "v3.zip",
+            )
+            val latest = assertIs<InstallOutcome.Success>(installer.installZip(third.absolutePath)).record
+            assertEquals(setOf("1.0.0", "1.2.0"), store.all().map { it.version }.toSet())
+            assertTrue(File(reinstalled.installPath).isDirectory)
+            assertTrue(File(latest.installPath).isDirectory)
+            assertFalse(File(obsolete.installPath).exists())
         } finally {
             root.deleteRecursively()
         }

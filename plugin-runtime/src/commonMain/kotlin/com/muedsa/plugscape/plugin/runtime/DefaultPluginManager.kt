@@ -130,6 +130,7 @@ class DefaultPluginManager(
             installPath = directory.toString(),
             sourceUrl = record.sourceUrl,
             sourceRef = record.sourceRef,
+            releaseOrigin = record.releaseOrigin,
         )
     }
 

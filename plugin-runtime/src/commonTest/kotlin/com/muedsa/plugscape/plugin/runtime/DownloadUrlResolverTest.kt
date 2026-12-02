@@ -124,12 +124,23 @@ class DownloadUrlResolverTest {
     }
 
     @Test
-    fun githubApiIsNotRewritten() {
+    fun rewritesGitHubReleaseApi() {
+        val url = "https://api.github.com/repos/o/r/releases?page=2&per_page=30"
         val result = DownloadUrlResolver(github).resolve(
-            "https://api.github.com/repos/o/r/tags",
+            url,
             DownloadKind.GITHUB_API,
         )
-        assertEquals("https://api.github.com/repos/o/r/tags", result.primary)
-        assertFalse(result.accelerated)
+        assertEquals("https://gh-proxy.org/$url", result.primary)
+        assertEquals(url, result.fallback)
+        assertTrue(result.accelerated)
+    }
+
+    @Test
+    fun githubApiWithCredentialsOrAnUnrelatedHostKeepsDirect() {
+        val resolver = DownloadUrlResolver(github)
+        val githubUrl = "https://api.github.com/repos/o/r/releases"
+        val giteeUrl = "https://gitee.com/api/v5/repos/o/r/releases"
+        assertEquals(githubUrl, resolver.resolve(githubUrl, DownloadKind.GITHUB_API, hasCredentials = true).primary)
+        assertEquals(giteeUrl, resolver.resolve(giteeUrl, DownloadKind.GITHUB_API).primary)
     }
 }

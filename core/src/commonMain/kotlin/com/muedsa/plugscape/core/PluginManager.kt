@@ -17,7 +17,8 @@ enum class SourceHealth {
  *
  * @property globalSearch 用户侧是否允许参与聚合搜索，实际搜索还要检查清单的能力声明。
  * @property sourceUrl 安装或更新来源。本地安装可以没有来源地址。
- * @property sourceRef 来源版本标识，例如 Git ref 或安装时解析出的 NPM 版本。
+ * @property sourceRef 来源版本标识，例如发行版标签或安装时解析出的 NPM 版本。
+ * @property releaseOrigin 从发行版附件安装时记录的来源及后续匹配规则。
  */
 data class InstalledPlugin(
     val manifest: PluginManifest,
@@ -28,6 +29,7 @@ data class InstalledPlugin(
     val installPath: String = "",
     val sourceUrl: String? = null,
     val sourceRef: String? = null,
+    val releaseOrigin: ReleaseOrigin? = null,
 )
 
 /** 插件安装状态、源启停和入口源码的宿主接口。 */

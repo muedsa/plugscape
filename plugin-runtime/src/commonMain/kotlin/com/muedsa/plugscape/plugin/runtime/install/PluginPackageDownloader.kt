@@ -15,14 +15,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okio.FileSystem
+import okio.HashingSource
+import okio.Path
 import okio.Path.Companion.toPath
+import okio.blackholeSink
 import okio.buffer
 import kotlin.random.Random
 
 sealed interface PackageDownloadResult {
     data class Success(val path: String) : PackageDownloadResult
 
-    data class Failure(val message: String) : PackageDownloadResult
+    data class Failure(val message: String, val code: InstallErrorCode = InstallErrorCode.IO) : PackageDownloadResult
 }
 
 /**
@@ -35,18 +38,44 @@ class PluginPackageDownloader(
     private val fileSystem: FileSystem = FileSystem.SYSTEM,
 ) {
 
-    suspend fun download(url: String, targetPath: String): PackageDownloadResult {
-        val resolved = resolver.resolve(url, DownloadKind.GITHUB_DOWNLOAD)
-        val first = attempt(resolved.primary, targetPath)
+    suspend fun download(url: String, targetPath: String): PackageDownloadResult =
+        download(url, targetPath, DownloadKind.GITHUB_DOWNLOAD, verify = null)
+
+    /** 在移动临时文件前校验 ZIP 和平台给出的原始文件摘要，校验失败仍可按代理设置直连重试。 */
+    internal suspend fun downloadZip(
+        url: String,
+        targetPath: String,
+        kind: DownloadKind,
+        expectedSha256: String?,
+    ): PackageDownloadResult = download(url, targetPath, kind) { file ->
+        val isZip = fileSystem.read(file) { request(4) && readInt() in ZIP_SIGNATURES }
+        if (!isZip) throw InstallException(InstallErrorCode.INVALID_PACKAGE, "下载内容不是 ZIP 附件")
+        if (expectedSha256 != null) {
+            val hashingSource = HashingSource.sha256(fileSystem.source(file))
+            hashingSource.buffer().use { it.readAll(blackholeSink()) }
+            if (!hashingSource.hash.hex().equals(expectedSha256, ignoreCase = true)) {
+                throw InstallException(InstallErrorCode.HASH_MISMATCH, "发布附件 SHA-256 校验失败")
+            }
+        }
+    }
+
+    private suspend fun download(
+        url: String,
+        targetPath: String,
+        kind: DownloadKind,
+        verify: ((Path) -> Unit)?,
+    ): PackageDownloadResult {
+        val resolved = resolver.resolve(url, kind)
+        val first = attempt(resolved.primary, targetPath, verify)
         if (first is PackageDownloadResult.Success) return first
         if (resolved.fallback != null) {
-            val second = attempt(resolved.fallback, targetPath)
+            val second = attempt(resolved.fallback, targetPath, verify)
             if (second is PackageDownloadResult.Success) return second
         }
         return first
     }
 
-    private suspend fun attempt(url: String, targetPath: String): PackageDownloadResult = try {
+    private suspend fun attempt(url: String, targetPath: String, verify: ((Path) -> Unit)?): PackageDownloadResult = try {
         client.prepareGet(url) {
             timeout {
                 requestTimeoutMillis = REQUEST_TIMEOUT_MS
@@ -65,6 +94,7 @@ class PluginPackageDownloader(
                 val sink = fileSystem.sink(partial, mustCreate = true).buffer()
                 try {
                     sink.use { response.copyBoundedBodyTo(it, MAX_PACKAGE_BYTES) }
+                    verify?.invoke(partial)
                     ensureActive()
                     fileSystem.atomicMove(partial, target)
                 } catch (error: Throwable) {
@@ -78,11 +108,15 @@ class PluginPackageDownloader(
         throw cancelled
     } catch (error: Throwable) {
         logFailure("PluginDownload", error) { "下载插件包失败，目标 ${httpOriginForLog(url)}" }
-        PackageDownloadResult.Failure(error.message ?: "download failed")
+        PackageDownloadResult.Failure(
+            error.message ?: "download failed",
+            (error as? InstallException)?.code ?: InstallErrorCode.IO,
+        )
     }
 
     private companion object {
         const val REQUEST_TIMEOUT_MS = 60_000L
         const val MAX_PACKAGE_BYTES = 32L * 1024 * 1024
+        val ZIP_SIGNATURES = setOf(0x504B0304, 0x504B0506)
     }
 }

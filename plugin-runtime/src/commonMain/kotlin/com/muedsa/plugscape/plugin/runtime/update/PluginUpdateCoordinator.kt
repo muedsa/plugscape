@@ -2,24 +2,21 @@ package com.muedsa.plugscape.plugin.runtime.update
 
 import com.muedsa.plugscape.core.InstalledPlugin
 import com.muedsa.plugscape.core.PluginManager
+import com.muedsa.plugscape.core.ReleaseOrigin
 import com.muedsa.plugscape.core.httpOriginForLog
 import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
-import com.muedsa.plugscape.plugin.runtime.install.GitUpdateChecker
 import com.muedsa.plugscape.plugin.runtime.install.NpmUpdateChecker
 import com.muedsa.plugscape.plugin.runtime.install.nowMillis
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/**
- * 按已安装插件的来源检查 Git 或 npm，并保存可用于安装的候选。
- * 手动检查和 [UpdateScheduler] 的定时检查共用同一把锁。
- */
+/** 按安装来源检查发布附件或 npm。手动检查和 [UpdateScheduler] 的定时检查共用同一把锁。 */
 class PluginUpdateCoordinator(
     private val manager: PluginManager,
     private val store: PluginUpdateStore,
     private val clock: () -> Long = { nowMillis() },
-    private val gitChecker: GitUpdateChecker? = null,
+    private val releaseChecker: ReleaseUpdateChecker? = null,
     private val npmChecker: NpmUpdateChecker? = null,
 ) {
 
@@ -28,69 +25,74 @@ class PluginUpdateCoordinator(
     suspend fun check(allowBeta: Boolean = false) = checkLock.withLock {
         val now = clock()
         for (plugin in manager.installed()) {
-            val sourceUrl = plugin.sourceUrl ?: continue
-            val state = when (detectSourceKind(sourceUrl)) {
-                PluginSourceKind.GIT -> {
-                    val checker = gitChecker ?: continue
-                    val update = runCatchingCancellable {
-                        checker.check(sourceUrl, plugin.version)
-                    }.onFailure { failure ->
-                        logFailure("PluginUpdate/${plugin.manifest.id}", failure) {
-                            "检查 Git 更新失败，仓库 ${httpOriginForLog(sourceUrl)}，本地版本 ${plugin.version}"
-                        }
-                    }.getOrNull() ?: continue
-                    PluginUpdateState(
-                        pluginId = plugin.manifest.id,
-                        latestVersion = update.version,
-                        latestUrl = update.downloadUrl,
-                        sourceKind = "GIT",
-                        sourceUrl = sourceUrl,
-                        sourceRef = update.sourceRef,
-                        lastCheckedAt = now,
-                    )
-                }
-
-                PluginSourceKind.NPM -> {
-                    val checker = npmChecker ?: continue
-                    val ref = npmPackageRef(sourceUrl) ?: continue
-                    val update = runCatchingCancellable {
-                        checker.check(
-                            packageName = ref.packageName,
-                            registryUrl = ref.registry,
-                            installedVersion = plugin.version,
-                            allowBeta = allowBeta,
-                        )
-                    }.onFailure { failure ->
-                        logFailure("PluginUpdate/${plugin.manifest.id}", failure) { "检查 npm 更新失败" }
-                    }.getOrNull() ?: continue
-                    PluginUpdateState(
-                        pluginId = plugin.manifest.id,
-                        latestVersion = update.version,
-                        latestUrl = update.downloadUrl,
-                        latestIntegrity = update.integrity,
-                        sourceKind = "NPM",
-                        sourceUrl = sourceUrl,
-                        sourceRef = update.sourceRef,
-                        lastCheckedAt = now,
-                    )
-                }
-
-                else -> continue
-            }
-
-            store.putPlugin(state)
+            val origin = plugin.releaseOrigin
+            val state = if (origin == null) checkNpm(plugin, now, allowBeta) else checkRelease(plugin, origin, now)
+            if (state != null) store.putPlugin(state)
         }
     }
 
-    /** 仅展示仍对应当前安装来源的较新版本。更新按钮使用同一份候选快照。 */
+    private suspend fun checkRelease(plugin: InstalledPlugin, origin: ReleaseOrigin, now: Long): PluginUpdateState? {
+        val checker = releaseChecker ?: return null
+        val repository = origin.asset.release.repository
+        val update = runCatchingCancellable {
+            checker.check(origin, plugin.version)
+        }.getOrElse { failure ->
+            logFailure("PluginUpdate/${plugin.manifest.id}", failure) {
+                "检查发布附件更新失败，仓库 ${httpOriginForLog(repository.webUrl)}，本地版本 ${plugin.version}"
+            }
+            return null
+        }
+        // 成功查到无新版时清除此前的候选。网络失败时仍可使用上次成功检查所得的候选。
+        return PluginUpdateState(
+            pluginId = plugin.manifest.id,
+            latestVersion = update?.version,
+            sourceKind = "RELEASE",
+            sourceUrl = repository.webUrl,
+            sourceRef = update?.release?.tag,
+            lastCheckedAt = now,
+            releaseUpdate = update,
+        )
+    }
+
+    private suspend fun checkNpm(plugin: InstalledPlugin, now: Long, allowBeta: Boolean): PluginUpdateState? {
+        val checker = npmChecker ?: return null
+        val sourceUrl = plugin.sourceUrl ?: return null
+        val ref = npmPackageRef(sourceUrl) ?: return null
+        val update = runCatchingCancellable {
+            checker.check(
+                packageName = ref.packageName,
+                registryUrl = ref.registry,
+                installedVersion = plugin.version,
+                allowBeta = allowBeta,
+            )
+        }.onFailure { failure ->
+            logFailure("PluginUpdate/${plugin.manifest.id}", failure) { "检查 npm 更新失败" }
+        }.getOrNull() ?: return null
+        return PluginUpdateState(
+            pluginId = plugin.manifest.id,
+            latestVersion = update.version,
+            latestUrl = update.tarballUrl,
+            latestIntegrity = update.integrity,
+            sourceKind = "NPM",
+            sourceUrl = sourceUrl,
+            sourceRef = update.version,
+            lastCheckedAt = now,
+        )
+    }
+
+    /** 仅展示仍对应当前安装来源的较新版本，旧源码归档或索引候选不会参与更新。 */
     fun availableUpdates(installed: List<InstalledPlugin>): Map<String, PluginUpdateState> =
         installed.mapNotNull { plugin ->
             val id = plugin.manifest.id
-            val candidate = store.plugin(id)?.takeIf {
-                (it.sourceKind == "GIT" || it.sourceKind == "NPM") &&
-                    it.sourceUrl == plugin.sourceUrl && isNewer(it.latestVersion, plugin.version)
+            val candidate = store.plugin(id) ?: return@mapNotNull null
+            val sameSource = when (candidate.sourceKind) {
+                "RELEASE" -> plugin.releaseOrigin != null && candidate.releaseUpdate?.origin == plugin.releaseOrigin
+                "NPM" -> plugin.releaseOrigin == null
+                else -> false
             }
-            candidate?.let { id to it }
+            if (sameSource && candidate.sourceUrl == plugin.sourceUrl && isNewer(candidate.latestVersion, plugin.version)) {
+                id to candidate
+            } else null
         }.toMap()
 
     private fun isNewer(candidate: String?, current: String): Boolean {

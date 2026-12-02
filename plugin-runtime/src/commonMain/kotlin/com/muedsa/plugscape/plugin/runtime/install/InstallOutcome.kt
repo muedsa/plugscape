@@ -1,5 +1,7 @@
 package com.muedsa.plugscape.plugin.runtime.install
 
+import com.muedsa.plugscape.core.ReleaseOrigin
+
 enum class InstallErrorCode {
     INVALID_PACKAGE,
     UNSUPPORTED_API,
@@ -10,8 +12,12 @@ enum class InstallErrorCode {
     VERIFY_FAILED,
 }
 
-/** 更新检查选中的插件和发行版本。下载包的清单必须同时与两者一致。 */
-data class PluginUpdateTarget(val pluginId: String, val version: String)
+/** 更新必须匹配清单 ID 和版本。发布附件更新还要确认安装期间绑定的来源未被更改。 */
+data class PluginUpdateTarget(
+    val pluginId: String,
+    val version: String,
+    val releaseOrigin: ReleaseOrigin? = null,
+)
 
 class InstallException(
     val code: InstallErrorCode,

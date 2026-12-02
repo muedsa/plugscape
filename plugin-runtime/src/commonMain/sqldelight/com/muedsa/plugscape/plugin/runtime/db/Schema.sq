@@ -15,7 +15,7 @@ CREATE TABLE plugin_version (
   PRIMARY KEY (plugin_id, install_id)
 );
 
--- 每个插件保留一条来源更新候选，供 Git 引用或 npm tarball 的安装流程使用。
+-- 每个插件保留一条来源更新候选，供发布附件或 npm tarball 的安装流程使用。
 CREATE TABLE plugin_update_state (
   plugin_id TEXT NOT NULL PRIMARY KEY,
   latest_version TEXT,

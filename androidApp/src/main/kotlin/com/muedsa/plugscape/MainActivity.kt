@@ -33,8 +33,6 @@ import com.muedsa.plugscape.plugin.runtime.content.PluginContentService
 import com.muedsa.plugscape.plugin.runtime.content.SearchCoordinator
 import com.muedsa.plugscape.plugin.runtime.db.SqlFavoriteStore
 import com.muedsa.plugscape.plugin.runtime.db.SqlWatchStore
-import com.muedsa.plugscape.plugin.runtime.install.GitPluginInstallService
-import com.muedsa.plugscape.plugin.runtime.install.GitUpdateChecker
 import com.muedsa.plugscape.plugin.runtime.install.InstallErrorCode
 import com.muedsa.plugscape.plugin.runtime.install.InstallException
 import com.muedsa.plugscape.plugin.runtime.install.InstallOutcome
@@ -44,9 +42,11 @@ import com.muedsa.plugscape.plugin.runtime.install.NpmUpdateChecker
 import com.muedsa.plugscape.plugin.runtime.install.PackageDownloadResult
 import com.muedsa.plugscape.plugin.runtime.install.PluginPackageDownloader
 import com.muedsa.plugscape.plugin.runtime.install.PluginUpdateTarget
+import com.muedsa.plugscape.plugin.runtime.install.ReleasePluginService
 import com.muedsa.plugscape.plugin.runtime.install.SqlPluginVersionStore
 import com.muedsa.plugscape.plugin.runtime.update.CoroutineUpdateScheduler
 import com.muedsa.plugscape.plugin.runtime.update.PluginUpdateCoordinator
+import com.muedsa.plugscape.plugin.runtime.update.ReleaseUpdateChecker
 import com.muedsa.plugscape.plugin.runtime.update.SqlPluginUpdateStore
 import com.muedsa.plugscape.ui.App
 import java.io.File
@@ -80,14 +80,22 @@ class MainActivity : ComponentActivity() {
             store = SqlPluginVersionStore(database),
             executionSettings = { settingsState.value.pluginExecution },
         )
+        val releases = ReleasePluginService(
+            installer = manager.installer(),
+            cacheDir = cacheDir.absolutePath,
+            settings = { settingsState.value.toAccelerator() },
+        )
         val coordinator = PluginUpdateCoordinator(
             manager = manager,
             store = SqlPluginUpdateStore(database),
-            gitChecker = GitUpdateChecker(),
+            releaseChecker = ReleaseUpdateChecker(releases),
             npmChecker = NpmUpdateChecker(NpmRegistryClient()),
         )
 
         setContent {
+            DisposableEffect(releases) {
+                onDispose { releases.close() }
+            }
             val scope = rememberCoroutineScope()
             val settings by settingsState.collectAsState()
             var sources by remember { mutableStateOf(manager.installed()) }
@@ -198,6 +206,9 @@ class MainActivity : ComponentActivity() {
                     Configuration.UI_MODE_TYPE_TELEVISION,
                 sources = sources,
                 updateVersions = updates.mapValues { it.value.latestVersion.orEmpty() },
+                releaseUpdatesNeedingAsset = updates.mapNotNull { (id, update) ->
+                    update.releaseToSelect?.let { id to it }
+                }.toMap(),
                 checkingUpdates = checksInProgress > 0,
                 updateMessage = message,
                 settings = settings,
@@ -264,18 +275,11 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 },
-                onInstallGit = { repo, ref, subdir ->
+                releaseCatalog = releases,
+                onInstallRelease = { asset, pluginId ->
                     launchChecking {
                         message = null
-                        val outcome = withContext(Dispatchers.IO) {
-                            GitPluginInstallService(
-                                downloader = PluginPackageDownloader(
-                                    resolver = DownloadUrlResolver(settings.toAccelerator()),
-                                ),
-                                installer = manager.installer(),
-                                cacheDir = cacheDir.absolutePath,
-                            ).install(repo, ref, subdir)
-                        }
+                        val outcome = releases.install(asset, expectedPluginId = pluginId)
                         message = when (outcome) {
                             is InstallOutcome.Success -> {
                                 refresh()
@@ -317,32 +321,16 @@ class MainActivity : ComponentActivity() {
                         message = "检查完成：${updates.size} 个可更新"
                     }
                 },
-                onUpdateSource = { pluginId ->
+                onUpdateSource = { pluginId, asset ->
                     val state = updates[pluginId]
                     val latestVersion = state?.latestVersion
-                    if (latestVersion == null) {
+                    if (latestVersion == null || (asset != null && state.releaseUpdate == null)) {
                         message = "没有可用的更新信息，请重新检查更新"
                     } else {
                         val update = PluginUpdateTarget(pluginId, latestVersion)
                         launchChecking {
                             val outcome = when (state.sourceKind) {
-                                "GIT" -> {
-                                    val repoUrl = state.sourceUrl
-                                    val ref = state.sourceRef
-                                    if (repoUrl == null || ref == null) {
-                                        InstallOutcome.Failure(InstallErrorCode.IO, "缺少 Git 来源信息")
-                                    } else {
-                                        withContext(Dispatchers.IO) {
-                                            GitPluginInstallService(
-                                                downloader = PluginPackageDownloader(
-                                                    resolver = DownloadUrlResolver(settings.toAccelerator()),
-                                                ),
-                                                installer = manager.installer(),
-                                                cacheDir = cacheDir.absolutePath,
-                                            ).install(repoUrl, ref, expectedUpdate = update)
-                                        }
-                                    }
-                                }
+                                "RELEASE" -> releases.installUpdate(state, asset)
 
                                 "NPM" -> {
                                     val tarball = state.latestUrl
@@ -367,7 +355,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
 
-                                else -> InstallOutcome.Failure(InstallErrorCode.IO, "缺少 Git 或 npm 更新来源")
+                                else -> InstallOutcome.Failure(InstallErrorCode.IO, "缺少发布附件或 npm 更新来源")
                             }
                             message = when (outcome) {
                                 is InstallOutcome.Success -> {

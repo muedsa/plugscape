@@ -1,6 +1,9 @@
 package com.muedsa.plugscape.plugin.runtime.install
 
+import com.muedsa.plugscape.core.ReleaseOrigin
 import com.muedsa.plugscape.plugin.runtime.db.PluginDatabase
+import com.muedsa.plugscape.plugin.runtime.db.decodeReleaseSource
+import com.muedsa.plugscape.plugin.runtime.db.encodeReleaseSource
 
 /** Android 和桌面宿主使用的 SQLDelight 版本仓库。安装器在这里记录版本切换，管理器据此查找激活入口。 */
 class SqlPluginVersionStore(
@@ -9,6 +12,7 @@ class SqlPluginVersionStore(
 
     override fun all(): List<PluginVersionRecord> = database.pluginVersionQueries
         .selectAll { pluginId, installId, version, installPath, bundleSha256, sourceUrl, sourceRef, channel, status, installedAt ->
+            val releaseOrigin = decodeReleaseSource<ReleaseOrigin>(sourceRef)
             PluginVersionRecord(
                 pluginId = pluginId,
                 installId = installId,
@@ -16,10 +20,11 @@ class SqlPluginVersionStore(
                 installPath = installPath,
                 bundleSha256 = bundleSha256,
                 sourceUrl = sourceUrl,
-                sourceRef = sourceRef,
+                sourceRef = releaseOrigin?.asset?.release?.tag ?: sourceRef,
                 channel = channel,
                 status = VersionStatus.valueOf(status),
                 installedAt = installedAt,
+                releaseOrigin = releaseOrigin,
             )
         }
         .executeAsList()
@@ -32,7 +37,7 @@ class SqlPluginVersionStore(
             install_path = record.installPath,
             bundle_sha256 = record.bundleSha256,
             source_url = record.sourceUrl,
-            source_ref = record.sourceRef,
+            source_ref = record.releaseOrigin?.let { encodeReleaseSource(it) } ?: record.sourceRef,
             channel = record.channel,
             status = record.status.name,
             installed_at = record.installedAt,

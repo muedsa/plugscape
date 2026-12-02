@@ -1,6 +1,7 @@
 package com.muedsa.plugscape.plugin.runtime.install
 
 import co.touchlab.kermit.Logger
+import com.muedsa.plugscape.core.ReleaseAssetRef
 import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.plugin.api.PluginManifest
 import com.muedsa.plugscape.plugin.runtime.update.SemVer
@@ -38,14 +39,13 @@ class PluginInstaller(
         expectedSha256: String? = null,
         sourceUrl: String? = null,
         sourceRef: String? = null,
-        packageSubdir: String? = null,
         expectedUpdate: PluginUpdateTarget? = null,
+        releaseAsset: ReleaseAssetRef? = null,
+        expectedPluginId: String? = null,
     ): InstallOutcome = withStaging("ZIP", expectedUpdate) { staging ->
-        val subdir = packageSubdir?.let { packageRelativePath(it, "package subdir") }
         val raw = staging / "raw"
         extractZip(zipPath, raw.toString())
-        val root = findPackageRoot(raw, subdir)
-        installFromRoot(root, expectedSha256, sourceUrl, sourceRef, expectedUpdate)
+        installFromRoot(findPackageRoot(raw), expectedSha256, sourceUrl, sourceRef, expectedUpdate, releaseAsset, expectedPluginId)
     }
 
     suspend fun installDirectory(
@@ -61,7 +61,7 @@ class PluginInstaller(
             throw InstallException(InstallErrorCode.INVALID_PACKAGE, "staging directory is inside the source package")
         }
         copyDirectory(source, raw)
-        val root = findPackageRoot(raw, null)
+        val root = findPackageRoot(raw)
         installFromRoot(root, expectedSha256, sourceUrl, sourceRef, expectedUpdate)
     }
 
@@ -103,6 +103,8 @@ class PluginInstaller(
         sourceUrl: String?,
         sourceRef: String?,
         expectedUpdate: PluginUpdateTarget?,
+        releaseAsset: ReleaseAssetRef? = null,
+        expectedPluginId: String? = null,
     ): InstallOutcome {
         val manifest = readManifest(packageRoot / MANIFEST_NAME)
         PluginManifestValidator.validate(manifest, packageRoot, fileSystem)
@@ -113,6 +115,9 @@ class PluginInstaller(
                 InstallErrorCode.UPDATE_TARGET_MISMATCH,
                 "更新包清单与目标插件 ${expectedUpdate.pluginId} ${expectedUpdate.version} 不一致",
             )
+        }
+        if (expectedPluginId != null && manifest.id != expectedPluginId) {
+            throw InstallException(InstallErrorCode.UPDATE_TARGET_MISMATCH, "所选附件的插件 ID 与 $expectedPluginId 不一致")
         }
 
         val bundleHash = hasher.hash(packageRoot)
@@ -132,6 +137,9 @@ class PluginInstaller(
         if (expectedUpdate != null) {
             // 用户可以手动重装旧版。更新候选过期时则不能借由重新激活把当前插件降级。
             val active = versions.firstOrNull { it.status == VersionStatus.ACTIVE }
+            if (expectedUpdate.releaseOrigin != null && active?.releaseOrigin != expectedUpdate.releaseOrigin) {
+                throw InstallException(InstallErrorCode.VERSION_CONFLICT, "插件的发布来源已变更，请重新检查更新")
+            }
             val currentVersion = active?.version?.let(SemVer::parse)
             val nextVersion = SemVer.parse(manifest.version)
             if (active?.installId != installId && currentVersion != null && nextVersion != null &&
@@ -146,6 +154,8 @@ class PluginInstaller(
         val versionsDir = ensureDirectory(pluginDir / "versions")
         val target = versionsDir / installId
         val targetMetadata = fileSystem.metadataOrNull(target)
+        val releaseOrigin = releaseAsset?.toReleaseOrigin(manifest.version)
+        val release = releaseOrigin?.asset?.release
         if (targetMetadata != null) {
             fileSystem.checkPackagePath(target)
             // 进程可能在移动包后、写记录前退出。只接管与本次完整哈希相符的目录。
@@ -153,7 +163,16 @@ class PluginInstaller(
                 throw InstallException(InstallErrorCode.VERSION_CONFLICT, "different bundle at install path: $target")
             }
             if (existing?.status == VersionStatus.ACTIVE && existing.installPath.toPath() == target) {
-                return InstallOutcome.Success(existing)
+                if (release == null || releaseOrigin == existing.releaseOrigin) return InstallOutcome.Success(existing)
+                // 相同包的入口已经校验过。仅提交新来源，沿用安装目录和安装时间。
+                val rebound = existing.copy(
+                    sourceUrl = release.repository.webUrl,
+                    sourceRef = release.tag,
+                    releaseOrigin = releaseOrigin,
+                )
+                currentCoroutineContext().ensureActive()
+                store.upsert(rebound)
+                return InstallOutcome.Success(rebound)
             }
         }
         val record = PluginVersionRecord(
@@ -162,11 +181,12 @@ class PluginInstaller(
             version = manifest.version,
             installPath = target.toString(),
             bundleSha256 = bundleHash,
-            sourceUrl = sourceUrl ?: existing?.sourceUrl,
-            sourceRef = sourceRef ?: existing?.sourceRef?.takeIf { sourceUrl == null },
+            sourceUrl = release?.repository?.webUrl ?: sourceUrl ?: existing?.sourceUrl,
+            sourceRef = release?.tag ?: sourceRef ?: existing?.sourceRef?.takeIf { sourceUrl == null },
             channel = existing?.channel ?: "stable",
             status = VersionStatus.ACTIVE,
             installedAt = nowMillis(),
+            releaseOrigin = releaseOrigin ?: existing?.releaseOrigin?.takeIf { sourceUrl == null },
         )
 
         // 移入正式目录前先检查取消，避免已取消的任务开始切换版本。
@@ -217,23 +237,17 @@ class PluginInstaller(
         }
     }
 
-    /** 兼容清单位于包根、归档包装目录或 Git 指定子目录的布局。 */
-    private fun findPackageRoot(extracted: Path, subdir: Path?): Path {
+    /** 支持清单位于 ZIP 根目录，或包裹整个插件的单个顶层目录。 */
+    private fun findPackageRoot(extracted: Path): Path {
         fun packageRoot(root: Path): Path? {
-            val path = subdir?.let { root.resolve(it, normalize = true) } ?: root
-            if (fileSystem.metadataOrNull(path)?.isDirectory != true) return null
-            fileSystem.checkPackagePath(path)
-            return path.takeIf { fileSystem.exists(it / MANIFEST_NAME) }
+            fileSystem.checkPackagePath(root)
+            return root.takeIf { fileSystem.exists(it / MANIFEST_NAME) }
         }
 
         packageRoot(extracted)?.let { return it }
         val directories = fileSystem.list(extracted).filter { fileSystem.metadata(it).isDirectory }
-        val candidates = if (subdir == null) listOfNotNull(directories.singleOrNull()) else directories
-        return candidates.firstNotNullOfOrNull(::packageRoot)
-            ?: throw InstallException(
-                InstallErrorCode.INVALID_PACKAGE,
-                if (subdir == null) "plugin.json not found at package root" else "plugin.json not found under subdir '$subdir'",
-            )
+        return directories.singleOrNull()?.let(::packageRoot)
+            ?: throw InstallException(InstallErrorCode.INVALID_PACKAGE, "plugin.json not found at package root")
     }
 
     /** 从持久化记录读取插件时，也按当前数据目录约束实际位置。 */

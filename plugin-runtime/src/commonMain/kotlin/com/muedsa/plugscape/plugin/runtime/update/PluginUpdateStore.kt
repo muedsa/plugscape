@@ -8,7 +8,7 @@ import okio.FileSystem
 import okio.Path
 import okio.Path.Companion.toPath
 
-/** 按插件 ID 保存来源更新候选。安装时使用对应的 Git 引用或 npm tarball 和完整性信息。 */
+/** 按插件 ID 保存更新候选，分别记录发布附件标识或 npm tarball 信息。 */
 @Serializable
 data class PluginUpdateState(
     val pluginId: String,
@@ -19,7 +19,11 @@ data class PluginUpdateState(
     val sourceUrl: String? = null,
     val sourceRef: String? = null,
     val lastCheckedAt: Long? = null,
-)
+    val releaseUpdate: ReleaseUpdateCandidate? = null,
+) {
+    /** 附件匹配不唯一时，安装界面需要让用户在这个发行版内选择。 */
+    val releaseToSelect get() = releaseUpdate?.takeIf { it.asset == null }?.release
+}
 
 interface PluginUpdateStore {
     fun plugin(pluginId: String): PluginUpdateState?

@@ -136,7 +136,7 @@ class NpmUpdateChecker(
         registryUrl: String = "https://registry.npmjs.org",
         installedVersion: String,
         allowBeta: Boolean = false,
-    ): SourceUpdate? {
+    ): NpmResolution? {
         val installed = SemVer.parse(installedVersion) ?: return null
         val resolved = runCatchingCancellable {
             registry.resolve(packageName, registryUrl, allowBeta = allowBeta)
@@ -147,12 +147,7 @@ class NpmUpdateChecker(
         }.getOrNull() ?: return null
         val candidate = SemVer.parse(resolved.version) ?: return null
         if (candidate <= installed) return null
-        return SourceUpdate(
-            version = resolved.version,
-            downloadUrl = resolved.tarballUrl,
-            sourceRef = resolved.version,
-            integrity = resolved.integrity,
-        )
+        return resolved
     }
 }
 

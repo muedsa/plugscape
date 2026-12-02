@@ -25,77 +25,89 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.muedsa.plugscape.core.PluginReleaseCatalog
+import com.muedsa.plugscape.core.ReleaseAssetRef
+import com.muedsa.plugscape.core.ReleaseRef
+import com.muedsa.plugscape.core.ReleaseRepositoryRef
+import com.muedsa.plugscape.ui.components.rememberTvFocus
 
 /** 收集插件安装参数。入口取决于宿主提供的能力，实际的来源解析、下载和包校验由安装服务完成。 */
 @Composable
 internal fun InstallPluginDialog(
     canPickFile: Boolean,
     npmRegistry: String,
+    isTv: Boolean,
     onPickFile: () -> Unit,
-    onInstallUrl: (String) -> Unit,
-    onInstallGit: ((String, String, String?) -> Unit)?,
+    onInstallUrl: ((String) -> Unit)?,
+    releaseCatalog: PluginReleaseCatalog?,
+    onInstallRelease: ((ReleaseAssetRef) -> Unit)?,
     onInstallNpm: ((String, String?) -> Unit)?,
+    initialRepository: ReleaseRepositoryRef? = null,
+    lockedRelease: ReleaseRef? = null,
     onDismiss: () -> Unit,
 ) {
     var url by remember { mutableStateOf("") }
-    var repoUrl by remember { mutableStateOf("") }
-    var ref by remember { mutableStateOf("main") }
-    var subdir by remember { mutableStateOf("") }
+    var releaseAsset by remember { mutableStateOf<ReleaseAssetRef?>(null) }
     var packageName by remember { mutableStateOf("") }
     var version by remember { mutableStateOf("") }
 
     val modes = buildList {
-        add("URL")
-        if (onInstallGit != null) add("Git")
-        if (onInstallNpm != null) add("NPM")
+        if (canPickFile || onInstallUrl != null) add(InstallMode.URL)
+        if (releaseCatalog != null && onInstallRelease != null) add(InstallMode.RELEASE)
+        if (onInstallNpm != null) add(InstallMode.NPM)
     }
-    var mode by remember { mutableStateOf(0) }
-    val current = modes.getOrElse(mode) { "URL" }
+    var selectedMode by remember { mutableStateOf<InstallMode?>(null) }
+    val current = selectedMode?.takeIf { it in modes } ?: modes.firstOrNull() ?: return
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("安装插件") },
+        title = {
+            Text(
+                when {
+                    lockedRelease != null -> "为更新选择附件"
+                    initialRepository != null -> "绑定发布来源"
+                    else -> "安装插件"
+                },
+            )
+        },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                PrimaryTabRow(selectedTabIndex = mode) {
-                    modes.forEachIndexed { index, label ->
-                        Tab(
-                            selected = mode == index,
-                            onClick = { mode = index },
-                            text = { Text(label) },
-                        )
+                if (modes.size > 1) {
+                    PrimaryTabRow(selectedTabIndex = modes.indexOf(current)) {
+                        modes.forEach { option ->
+                            Tab(
+                                selected = current == option,
+                                onClick = {
+                                    if (current != option) {
+                                        selectedMode = option
+                                        releaseAsset = null
+                                    }
+                                },
+                                text = { Text(option.label) },
+                            )
+                        }
                     }
                 }
 
                 when (current) {
-                    "Git" -> {
-                        OutlinedTextField(
-                            value = repoUrl,
-                            onValueChange = { repoUrl = it },
-                            label = { Text("Git 仓库 URL") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
+                    InstallMode.RELEASE -> if (releaseCatalog != null) {
+                        ReleaseAttachmentPicker(
+                            catalog = releaseCatalog,
+                            initialRepository = initialRepository,
+                            lockedRelease = lockedRelease,
+                            selectedAsset = releaseAsset,
+                            isTv = isTv,
+                            onAssetChange = {
+                                val active = selectedMode?.takeIf(modes::contains) ?: current
+                                if (active == InstallMode.RELEASE) releaseAsset = it
+                            },
                         )
-                        OutlinedTextField(
-                            value = ref,
-                            onValueChange = { ref = it },
-                            label = { Text("ref（tag / commit / 分支）") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = subdir,
-                            onValueChange = { subdir = it },
-                            label = { Text("子目录（可选）") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
+                    } else Unit
 
-                    "NPM" -> {
+                    InstallMode.NPM -> {
                         OutlinedTextField(
                             value = packageName,
                             onValueChange = { packageName = it },
@@ -117,7 +129,7 @@ internal fun InstallPluginDialog(
                         )
                     }
 
-                    else -> {
+                    InstallMode.URL -> {
                         if (canPickFile) {
                             OutlinedButton(
                                 onClick = onPickFile,
@@ -125,13 +137,8 @@ internal fun InstallPluginDialog(
                             ) {
                                 Text("选择 zip 文件")
                             }
-                            Text(
-                                text = "或从 URL 安装：",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
                         }
-                        OutlinedTextField(
+                        if (onInstallUrl != null) OutlinedTextField(
                             value = url,
                             onValueChange = { url = it },
                             label = { Text("插件 zip 的 URL") },
@@ -167,30 +174,34 @@ internal fun InstallPluginDialog(
         },
         confirmButton = {
             val enabled = when (current) {
-                "Git" -> repoUrl.isNotBlank() && ref.isNotBlank()
-                "NPM" -> packageName.isNotBlank()
-                else -> url.isNotBlank()
+                InstallMode.RELEASE -> releaseAsset != null
+                InstallMode.NPM -> packageName.isNotBlank()
+                InstallMode.URL -> onInstallUrl != null && url.isNotBlank()
             }
             TextButton(
                 enabled = enabled,
                 onClick = {
                     when (current) {
-                        "Git" -> onInstallGit?.invoke(
-                            repoUrl.trim(),
-                            ref.trim(),
-                            subdir.trim().takeIf { it.isNotEmpty() },
-                        )
+                        InstallMode.RELEASE -> releaseAsset?.let { onInstallRelease?.invoke(it) }
 
-                        "NPM" -> onInstallNpm?.invoke(
+                        InstallMode.NPM -> onInstallNpm?.invoke(
                             packageName.trim(),
                             version.trim().takeIf { it.isNotEmpty() },
                         )
 
-                        else -> onInstallUrl(url.trim())
+                        InstallMode.URL -> onInstallUrl?.invoke(url.trim())
                     }
                 },
+                modifier = Modifier.rememberTvFocus(isTv),
             ) {
-                Text(if (current == "URL") "从 URL 安装" else "安装")
+                Text(
+                    when {
+                        current == InstallMode.URL -> "从 URL 安装"
+                        lockedRelease != null -> "更新"
+                        initialRepository != null -> "安装并绑定"
+                        else -> "安装"
+                    },
+                )
             }
         },
         dismissButton = {
@@ -199,4 +210,10 @@ internal fun InstallPluginDialog(
             }
         },
     )
+}
+
+private enum class InstallMode(val label: String) {
+    URL("URL"),
+    RELEASE("发布附件"),
+    NPM("NPM"),
 }
