@@ -275,6 +275,7 @@ fun App(
                                         target = target,
                                         gateway = sourceGateway,
                                         danmakuSettings = settings.danmaku,
+                                        skipSegmentsEnabled = settings.skipSegmentsEnabled,
                                         httpDebugLogging = settings.httpDebugLogging,
                                         isTv = isTv,
                                         active = active,

@@ -198,8 +198,20 @@ internal class MpvPlayerController(
                     val data = requireNotNull(event.data)
                     // mpv_event_end_file 的前两个字段是 reason 和 error。
                     when (data.getInt(0)) {
-                        0 -> next = next.markEnded() // MPV_END_FILE_REASON_EOF
-                        4 -> active.api.checkStatus(data.getInt(4), "播放") // MPV_END_FILE_REASON_ERROR
+                        0 -> {
+                            // 已开始的 HTTP 直播读到 EOF 表示该连接结束，尝试重新走实时窗口。
+                            if (next.live && active.httpStream && active.fileLoaded) {
+                                throw MpvNativeFailure("直播连接已结束", PlaybackRecovery.LIVE_EDGE)
+                            }
+                            next = next.markEnded()
+                        }
+                        4 -> {
+                            // libmpv 只提供结束原因和原生错误码。仅为已建立的 HTTP 媒体流尝试恢复。
+                            val recovery = if (active.httpStream && active.fileLoaded) {
+                                if (next.live) PlaybackRecovery.LIVE_EDGE else PlaybackRecovery.RESUME_POSITION
+                            } else null
+                            active.api.checkStatus(data.getInt(4), "播放", recovery)
+                        }
                         else -> active.fileLoaded = false
                     }
                 }
@@ -234,11 +246,13 @@ internal class MpvPlayerController(
 
     private fun fail(error: Throwable) {
         logMpvFailure(error, "桌面播放失败")
+        val recovery = (error as? MpvNativeFailure)?.recovery
         closeSession()
         _state.value = state.value.copy(
             playing = false,
             buffering = false,
-            playWhenReady = false,
+            ended = false,
+            recovery = recovery,
             error = (error as? MpvUnavailable)?.message ?: "视频播放失败",
         )
     }
@@ -291,6 +305,7 @@ private class MpvPlaybackSession(
     val handle: Pointer,
     private val context: Pointer,
     private val relay: PlaybackHttpRelay?,
+    val httpStream: Boolean,
     val playUrl: String,
     var paused: Boolean,
 ) : AutoCloseable {
@@ -402,7 +417,8 @@ private class MpvPlaybackSession(
                 val options = mapOf(
                     "config" to "no", "load-scripts" to "no", "ytdl" to "no",
                     "vo" to "libmpv", "terminal" to "no", "osc" to "no", "osd-level" to "0",
-                    "idle" to "yes", "keep-open" to "yes",
+                    // 点播结束时保留最后一帧，直播结束后让 libmpv 发出断流事件。
+                    "idle" to "yes", "keep-open" to if (descriptor.live) "no" else "yes",
                     "pause" to if (playWhenReady) "no" else "yes",
                     "speed" to speed.toString(), "volume" to (volume * 100).toString(),
                 )
@@ -434,7 +450,7 @@ private class MpvPlaybackSession(
                 context = renderContext
                 api.mpv_set_wakeup_callback(player, wakeup, null)
                 api.mpv_render_context_set_update_callback(renderContext, wakeup, null)
-                return MpvPlaybackSession(api, player, renderContext, relay, relay?.url ?: descriptor.url, !playWhenReady)
+                return MpvPlaybackSession(api, player, renderContext, relay, http, relay?.url ?: descriptor.url, !playWhenReady)
             } catch (error: Throwable) {
                 try {
                     context?.let(api::mpv_render_context_free)

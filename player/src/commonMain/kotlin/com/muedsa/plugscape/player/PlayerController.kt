@@ -17,7 +17,14 @@ data class PlayerState(
     val seekable: Boolean = false,
     /** 播放意图在缓冲期间依然有效，弹出信息窗暂停时可据此恢复。 */
     val playWhenReady: Boolean = false,
+    /** 平台识别出可以自动恢复的终止错误时，指定重新载入的位置。 */
+    val recovery: PlaybackRecovery? = null,
 )
+
+enum class PlaybackRecovery {
+    RESUME_POSITION,
+    LIVE_EDGE,
+}
 
 /** 共享播放页使用的控制接口。平台实现负责把播放器事件转成 [PlayerState]，并在播放页退出时释放原生资源。 */
 interface PlayerController {

@@ -14,6 +14,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.ParserException
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
@@ -124,7 +125,25 @@ class Media3PlayerController(
                         status?.let { append("，HTTP ").append(it) }
                     }
                 }
-                _state.update { it.copy(playing = false, playWhenReady = false, error = error.message) }
+                _state.update { current ->
+                    // TvBox 在直播窗口过期和容器解析异常时重新准备媒体。保留播放意图和已知位置。
+                    val recovery = when (error.errorCode) {
+                        PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW -> PlaybackRecovery.LIVE_EDGE
+                        PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ->
+                            PlaybackRecovery.RESUME_POSITION.takeIf { error.cause is ParserException }
+                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
+                            if (current.live) PlaybackRecovery.LIVE_EDGE else PlaybackRecovery.RESUME_POSITION
+                        else -> null
+                    }
+                    current.copy(
+                        playing = false,
+                        buffering = false,
+                        error = error.message ?: "视频播放失败",
+                        playWhenReady = player.playWhenReady,
+                        recovery = recovery,
+                    )
+                }
             }
         })
         player.addAnalyticsListener(object : AnalyticsListener {
@@ -191,7 +210,7 @@ class Media3PlayerController(
                 positionMs = if (playbackState == Player.STATE_IDLE) it.positionMs else player.currentPosition.coerceAtLeast(0L),
                 durationMs = player.duration.takeIf { duration -> duration > 0L } ?: it.durationMs,
                 playing = playing,
-                playWhenReady = player.playWhenReady && player.playerError == null,
+                playWhenReady = player.playWhenReady,
                 buffering = playbackState == Player.STATE_BUFFERING,
                 live = it.live || player.isCurrentMediaItemLive,
                 started = it.started || playing,

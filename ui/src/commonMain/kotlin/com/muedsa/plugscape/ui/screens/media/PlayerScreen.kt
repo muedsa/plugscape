@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -39,12 +40,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -54,6 +59,7 @@ import com.muedsa.plugscape.core.DanmakuSettings
 import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.player.PlaybackMediaInfo
+import com.muedsa.plugscape.player.PlaybackRecovery
 import com.muedsa.plugscape.player.PlayerState
 import com.muedsa.plugscape.player.VideoSurface
 import com.muedsa.plugscape.player.rememberPlayerController
@@ -61,6 +67,7 @@ import com.muedsa.plugscape.plugin.api.DanmakuComment
 import com.muedsa.plugscape.plugin.api.LiveDanmakuComment
 import com.muedsa.plugscape.plugin.api.PlaybackAlternative
 import com.muedsa.plugscape.plugin.api.PlaybackDescriptor
+import com.muedsa.plugscape.plugin.api.SkipSegment
 import com.muedsa.plugscape.ui.components.rememberTvFocus
 import com.muedsa.plugscape.ui.components.formatPlaybackTime
 import com.muedsa.plugscape.ui.components.isDesktopPlatform
@@ -92,6 +99,7 @@ fun PlayerScreen(
     danmakuStream: Flow<List<LiveDanmakuComment>>? = null,
     danmakuSettings: DanmakuSettings = DanmakuSettings(),
     httpDebugLogging: Boolean = false,
+    skipSegmentsEnabled: Boolean = true,
 ) {
     ImmersivePlayerMode(enabled = true)
 
@@ -99,9 +107,9 @@ fun PlayerScreen(
     val controlsBackground = colors.surface.copy(alpha = 0.94f)
     val controller = rememberPlayerController(httpDebugLogging)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val lifecycleState by lifecycle.currentStateFlow.collectAsState()
     val state by controller.state.collectAsState()
     val duration = state.durationMs
-    val canSeek = duration != null && state.seekable
     val scope = rememberCoroutineScope()
     val saveProgress by rememberUpdatedState(onProgress)
     val progressLock = remember(controller) { Mutex() }
@@ -117,6 +125,11 @@ fun PlayerScreen(
     val request = playbackRequest
     val alternative = alternatives.getOrNull(request.addressIndex - 1)
     val applyingLoad = appliedAttempt != request.attempt
+    val skipTracker = remember(controller, descriptor, request.attempt, skipSegmentsEnabled) { AutomaticSkipTracker() }
+    var skipNotice by remember(skipTracker) { mutableStateOf<SkipSegment?>(null) }
+    var headerHeight by remember { mutableIntStateOf(0) }
+    val canSeek = duration != null && state.seekable && !applyingLoad && state.error == null
+    var reconnectAttempts by remember(controller, descriptor) { mutableIntStateOf(0) }
     var showAddressDialog by remember(descriptor) { mutableStateOf(false) }
     var focusAddress by remember { mutableStateOf(false) }
     var showVideoInfo by remember(controller, descriptor) { mutableStateOf(false) }
@@ -135,6 +148,19 @@ fun PlayerScreen(
     var danmakuEnabled by remember { mutableStateOf(true) }
     var danmakuDiscontinuity by remember(controller) { mutableIntStateOf(0) }
     var speed by remember { mutableStateOf(1f) }
+    val foreground = isDesktopPlatform || lifecycleState.isAtLeast(Lifecycle.State.STARTED)
+    val autoSkipReady = skipSegmentsEnabled && descriptor.skipSegments.isNotEmpty() && active && foreground &&
+        !applyingLoad && !leaving && !dragging && !showVideoInfo && state.playing && !state.buffering && state.seekable
+    val skipSegment = if (autoSkipReady) state.skipSegmentAt(descriptor.skipSegments) else null
+    val completed = !applyingLoad && state.completedVod()
+    val shouldReconnect = active && foreground && !leaving && !showAddressDialog && !showVideoInfo &&
+        !applyingLoad && state.recovery != null && reconnectAttempts < MaxReconnectAttempts
+    val reconnectNumber = when {
+        shouldReconnect -> reconnectAttempts + 1
+        reconnectAttempts > 0 && (applyingLoad || (state.buffering && !state.started && state.error == null)) ->
+            reconnectAttempts
+        else -> null
+    }
 
     suspend fun checkpointProgress() {
         val save = saveProgress ?: return
@@ -202,6 +228,7 @@ fun PlayerScreen(
     fun loadAddress(index: Int) {
         if (leaving || appliedAttempt != playbackRequest.attempt) return
         val previous = controller.state.value
+        reconnectAttempts = 0
         playbackRequest = playbackRequest.next(index, previous, controller.currentPositionMs)
         dragging = false
         showControls()
@@ -257,6 +284,12 @@ fun PlayerScreen(
     LaunchedEffect(controller, state.playing, state.ended, duration) {
         if (!state.playing || state.ended) checkpointProgress()
     }
+    LaunchedEffect(active, completed, request.attempt, leaving) {
+        if (!active || !completed || leaving) return@LaunchedEffect
+        delay(3_000.milliseconds)
+        // 手动重播、切地址或离开页面都会让这次结束事件失效。
+        if (playbackRequest.attempt == request.attempt && controller.state.value.completedVod()) leave()
+    }
 
     LaunchedEffect(canSeek) {
         if (!canSeek) dragging = false
@@ -277,6 +310,40 @@ fun PlayerScreen(
         }
         appliedAttempt = request.attempt
     }
+    LaunchedEffect(request.attempt, shouldReconnect) {
+        if (!shouldReconnect) return@LaunchedEffect
+        delay(1_000.milliseconds)
+        val latest = controller.state.value
+        if (leaving || showAddressDialog || showVideoInfo || playbackRequest.attempt != request.attempt ||
+            latest.recovery == null || (!isDesktopPlatform && !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+        ) return@LaunchedEffect
+        // 重连复用切换地址的载入流程，让进度、请求头与弹幕仍归属当前剧集。
+        reconnectAttempts++
+        playbackRequest = request.reconnect(latest, controller.currentPositionMs)
+        dragging = false
+    }
+    val recovered = foreground && !applyingLoad && state.playing && !state.buffering && state.error == null
+    LaunchedEffect(request.attempt, recovered, reconnectAttempts) {
+        if (reconnectAttempts == 0 || !recovered) return@LaunchedEffect
+        // 给短时间内反复断流的地址保留同一份重试预算。稳定播放后再恢复预算。
+        delay(10_000.milliseconds)
+        reconnectAttempts = 0
+    }
+    LaunchedEffect(skipTracker, autoSkipReady, skipSegment) {
+        if (!autoSkipReady || leaving || dragging || appliedAttempt != playbackRequest.attempt) return@LaunchedEffect
+        // 状态快照用于感知区间变化，真正跳转前再从播放器时钟读取位置。
+        val segment = skipTracker.next(controller.state.value, descriptor.skipSegments, controller.currentPositionMs)
+            ?: return@LaunchedEffect
+        skipNotice = segment
+        controller.seekTo(segment.endMs)
+        danmakuDiscontinuity++
+    }
+    LaunchedEffect(skipNotice) {
+        if (skipNotice != null) {
+            delay(1_800.milliseconds)
+            skipNotice = null
+        }
+    }
     // 选择地址或查看信息时保持控件可见，返回控制层后重新开始倒计时。
     LaunchedEffect(active, state.playing, controlsVisible, dragging, tvKeyActivity, showAddressDialog, showVideoInfo, applyingLoad) {
         if (active && controlsVisible && state.playing && !dragging && !showAddressDialog && !showVideoInfo && !applyingLoad) {
@@ -284,8 +351,10 @@ fun PlayerScreen(
             controlsVisible = false
         }
     }
-    LaunchedEffect(state.playing) {
-        if (!state.playing) showControls()
+    LaunchedEffect(state.playing, state.playWhenReady, state.ended) {
+        // 跳转可能短暂中断播放或直接到达片尾。自动跳过期间，只有实际暂停才唤起控件。
+        val paused = !state.playWhenReady && !state.ended
+        if (!state.playing && (paused || skipNotice == null)) showControls()
     }
 
     val infoKeys = if (active && showVideoInfo) Modifier.onPreviewKeyEvent { event ->
@@ -376,6 +445,7 @@ fun PlayerScreen(
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .onSizeChanged { headerHeight = it.height }
                         .background(controlsBackground)
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                 ) {
@@ -485,6 +555,7 @@ fun PlayerScreen(
                             onClick = {
                                 if (state.playing) controller.pause() else controller.play()
                             },
+                            enabled = !applyingLoad && state.error == null,
                         ) {
                             Text(if (state.playing) "暂停" else "播放")
                         }
@@ -521,21 +592,35 @@ fun PlayerScreen(
             }
         }
 
-        if (exitRequest != null) {
+        skipNotice?.let { segment ->
+            // 提示属于画面叠层。顶栏展开时，用它的实际高度腾出通知的位置。
+            val headerInset = if (controlsVisible) with(LocalDensity.current) { headerHeight.toDp() } else 0.dp
+            AutoSkipNotice(
+                segment = segment,
+                modifier = Modifier.align(Alignment.TopEnd).padding(top = headerInset + 12.dp, end = 16.dp),
+            )
+        }
+
+        val exitMessage = when {
+            completed -> "播放结束，即将返回"
+            exitRequest != null -> "再按一次返回键退出播放"
+            else -> null
+        }
+        if (exitMessage != null) {
             Surface(
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 36.dp),
                 shape = MaterialTheme.shapes.medium,
                 color = controlsBackground,
             ) {
                 Text(
-                    text = "再按一次返回键退出播放",
+                    text = exitMessage,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
         }
 
-        state.error?.takeUnless { showVideoInfo }?.let { error ->
+        state.error?.takeUnless { showVideoInfo || reconnectNumber != null }?.let { error ->
             Surface(
                 modifier = Modifier.align(Alignment.Center).padding(24.dp),
                 shape = MaterialTheme.shapes.large,
@@ -569,7 +654,22 @@ fun PlayerScreen(
             }
         }
 
-        if (state.buffering && state.error == null && !showVideoInfo) {
+        if (reconnectNumber != null && !showVideoInfo) {
+            Surface(
+                modifier = Modifier.align(Alignment.Center),
+                shape = MaterialTheme.shapes.medium,
+                color = controlsBackground,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                    Text("正在重连（$reconnectNumber/$MaxReconnectAttempts）")
+                }
+            }
+        } else if (state.buffering && state.error == null && !showVideoInfo) {
             Surface(
                 modifier = Modifier.align(Alignment.Center),
                 shape = CircleShape,
@@ -598,6 +698,22 @@ fun PlayerScreen(
 }
 
 @Composable
+private fun AutoSkipNotice(segment: SkipSegment, modifier: Modifier = Modifier) {
+    val label = segment.label?.trim()?.takeIf(String::isNotEmpty) ?: "片段"
+    Text(
+        text = "已自动跳过$label",
+        modifier = modifier
+            .widthIn(max = 240.dp)
+            .border(1.dp, Color.White.copy(alpha = 0.68f), MaterialTheme.shapes.small)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        color = Color.White,
+        style = MaterialTheme.typography.bodySmall.copy(shadow = Shadow(color = Color.Black, blurRadius = 4f)),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
 private fun PlaybackFormatLabel(summary: String, modifier: Modifier = Modifier) {
     if (summary.isNotEmpty()) {
         Text(
@@ -612,6 +728,7 @@ private fun PlaybackFormatLabel(summary: String, modifier: Modifier = Modifier) 
 }
 
 private val TvBackWindow = 1_500.milliseconds
+private const val MaxReconnectAttempts = 2
 
 private data class PlaybackCheckpoint(val positionMs: Long, val durationMs: Long?, val ended: Boolean)
 
@@ -640,6 +757,15 @@ internal data class PlaybackLoadRequest(
         },
         attempt = attempt + 1,
     )
+
+    /** 直播窗口从默认位置重新建立。点播沿用失败前的位置和播放意图。 */
+    fun reconnect(previous: PlayerState, positionMs: Long): PlaybackLoadRequest {
+        val retry = next(addressIndex, previous, positionMs)
+        return retry.copy(
+            startPositionMs = if (previous.recovery == PlaybackRecovery.LIVE_EDGE) 0L else retry.startPositionMs,
+            playWhenReady = previous.playWhenReady,
+        )
+    }
 
     fun descriptor(primary: PlaybackDescriptor, alternative: PlaybackAlternative?): PlaybackDescriptor = primary.copy(
         url = alternative?.url ?: primary.url,

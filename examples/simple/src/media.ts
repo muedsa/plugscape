@@ -110,6 +110,11 @@ export function resolvePlay(episode: Episode, options?: { lineId?: string }): Pl
     url: stream.url,
     kind: video.kind,
     durationMs: video.lineId ? undefined : stream.durationMs,
+    // 双线路作品提供两个测试区间，片尾终点使用当前播放器的实际时长校验。
+    skipSegments: video.lineId ? [
+      { startMs: 0, endMs: 8_000, label: "片头" },
+      { startMs: 84_000, endMs: 90_080, label: "片尾" },
+    ] : undefined,
     alternatives: [{
       id: alternativeKind,
       label: `${alternativeKind.toUpperCase()} 备用地址`,

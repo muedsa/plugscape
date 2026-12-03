@@ -23,6 +23,7 @@ class AndroidSettingsStore(context: Context) {
             opacityPercent = preferences.getInt("danmaku.opacityPercent", defaultDanmaku.opacityPercent)
                 .coerceIn(DanmakuSettings.PercentRange),
         ),
+        skipSegmentsEnabled = preferences.getBoolean("playback.skipSegmentsEnabled", true),
         pluginExecution = PluginExecutionSettings.fromStored(
             timeoutSeconds = preferences.getInt(
                 "plugin.executionTimeoutSeconds", PluginExecutionSettings.Default.timeoutSeconds,
@@ -55,6 +56,7 @@ class AndroidSettingsStore(context: Context) {
             putInt("danmaku.scalePercent", settings.danmaku.scalePercent)
             putInt("danmaku.screenPercent", settings.danmaku.screenPercent)
             putInt("danmaku.opacityPercent", settings.danmaku.opacityPercent)
+            putBoolean("playback.skipSegmentsEnabled", settings.skipSegmentsEnabled)
             putInt("plugin.executionTimeoutSeconds", settings.pluginExecution.timeoutSeconds)
             putInt("plugin.maxStepsMillions", settings.pluginExecution.maxStepsMillions)
             putBoolean("update.autoCheck", settings.autoCheckUpdates)

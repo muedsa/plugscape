@@ -58,6 +58,12 @@ internal fun ColumnScope.SettingsScreen(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        Text("播放", style = MaterialTheme.typography.titleMedium)
+        SettingSwitch("自动跳过片段", settings.skipSegmentsEnabled, isTv) {
+            update { copy(skipSegmentsEnabled = it) }
+        }
+
+        Spacer(Modifier.height(4.dp))
         Text("弹幕", style = MaterialTheme.typography.titleMedium)
         IntegerSetting("弹幕缩放", settings.danmaku.scalePercent, DanmakuSettings.ScaleRange, "%", isTv) {
             update { copy(danmaku = danmaku.copy(scalePercent = it)) }

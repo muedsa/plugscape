@@ -13,7 +13,7 @@ import kotlin.time.Duration.Companion.seconds
  */
 data class AppSettings(
     val danmaku: DanmakuSettings = DanmakuSettings(),
-    val skipSegmentsEnabled: Boolean = false,
+    val skipSegmentsEnabled: Boolean = true,
     val globalSearch: Boolean = true,
     val developerMode: Boolean = false,
     val autoCheckUpdates: Boolean = true,

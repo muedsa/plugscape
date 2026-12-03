@@ -1,5 +1,6 @@
 package com.muedsa.plugscape.ui.screens.media
 
+import com.muedsa.plugscape.player.PlaybackRecovery
 import com.muedsa.plugscape.player.PlayerState
 import com.muedsa.plugscape.plugin.api.PlaybackAlternative
 import com.muedsa.plugscape.plugin.api.PlaybackDescriptor
@@ -55,6 +56,31 @@ class PlaybackLoadRequestTest {
             val switched = request.next(index = 1, previous = previous, positionMs = 60_000L)
             assertEquals(0L, switched.startPositionMs)
         }
+    }
+
+    @Test
+    fun reconnectsTheSameAddressUsingCurrentPositionOrLiveEdge() {
+        val failed = PlayerState(
+            started = true,
+            positionMs = 37_000L,
+            error = "连接中断",
+            playWhenReady = true,
+            recovery = PlaybackRecovery.RESUME_POSITION,
+        )
+        val request = PlaybackLoadRequest(startPositionMs = 3_000L, addressIndex = 1)
+        val vod = request.reconnect(failed, failed.positionMs)
+
+        assertEquals(1, vod.addressIndex)
+        assertEquals(1, vod.attempt)
+        assertEquals(37_000L, vod.startPositionMs)
+        assertEquals(alternative.headers, vod.descriptor(primary, alternative).headers)
+        assertTrue(vod.playWhenReady)
+
+        val live = vod.reconnect(failed.copy(recovery = PlaybackRecovery.LIVE_EDGE, playWhenReady = false), 60_000L)
+        assertEquals(1, live.addressIndex)
+        assertEquals(2, live.attempt)
+        assertEquals(0L, live.startPositionMs)
+        assertFalse(live.playWhenReady)
     }
 
     private val alternative = PlaybackAlternative(

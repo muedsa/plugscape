@@ -62,6 +62,11 @@ describe("示例播放", () => {
     expect(backupPlay.kind).toBe("hls");
     expect(primaryPlay.durationMs).toBeUndefined();
     expect(backupPlay.durationMs).toBeUndefined();
+    expect(primaryPlay.skipSegments).toEqual([
+      { startMs: 0, endMs: 8_000, label: "片头" },
+      { startMs: 84_000, endMs: 90_080, label: "片尾" },
+    ]);
+    expect(backupPlay.skipSegments).toEqual(primaryPlay.skipSegments);
     expect(primaryPlay.alternatives?.[0].url).toBe(backupPlay.url);
 
     await expect(host.call(source, "resolvePlay", [backupSecond, { lineId: "missing" }]))

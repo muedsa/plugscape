@@ -88,12 +88,15 @@ internal fun mpvRenderParams(vararg values: Pair<Int, Pointer>): Pointer {
     return parameters.first().pointer
 }
 
-internal fun LibMpv.checkStatus(status: Int, operation: String) {
-    if (status < 0) throw MpvNativeFailure("$operation 失败（$status，${mpv_error_string(status)}）")
+internal fun LibMpv.checkStatus(status: Int, operation: String, recovery: PlaybackRecovery? = null) {
+    if (status < 0) throw MpvNativeFailure("$operation 失败（$status，${mpv_error_string(status)}）", recovery)
 }
 
 /** 消息只包含操作名和 libmpv 自带的错误说明，可安全写入日志。 */
-internal class MpvNativeFailure(message: String) : IllegalStateException(message)
+internal class MpvNativeFailure(
+    message: String,
+    val recovery: PlaybackRecovery? = null,
+) : IllegalStateException(message)
 
 internal class MpvUnavailable(message: String, cause: Throwable? = null) : IllegalStateException(message, cause)
 
