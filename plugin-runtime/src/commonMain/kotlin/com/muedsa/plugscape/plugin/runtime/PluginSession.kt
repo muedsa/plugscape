@@ -83,6 +83,7 @@ class PluginSession(
     suspend fun initialize() {
         check(engine == null) { "PluginSession is already initialized" }
 
+        val timing = currentCoroutineContext()[PluginCallTiming]
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val scheduler = CoroutineScheduler(scope)
         val timedScheduler = object : Scheduler {
@@ -100,17 +101,19 @@ class PluginSession(
             override fun log(message: String) = Logger.i(message, tag = "Plugscape/Plugin/$pluginId")
             override fun error(message: String) = Logger.e(message, tag = "Plugscape/Plugin/$pluginId")
         }
-        val createdEngine = Engine(
-            host = DefaultHostEnvironment(
-                console = console,
-                scheduler = timedScheduler,
-                // 插件创建的后台 Promise 可能独立于当前调用失败，同样记录它的 JS 位置。
-                unhandledRejectionHandler = { reason ->
-                    reportExecutionFailure("后台 Promise（未处理的拒绝）", JSException(reason))
-                },
-            ),
-            limits = EngineLimits(maxSteps = maxExecutionSteps),
-        )
+        val createdEngine = measurePluginStage(timing != null, { timing?.engineCreateTime = it }) {
+            Engine(
+                host = DefaultHostEnvironment(
+                    console = console,
+                    scheduler = timedScheduler,
+                    // 插件创建的后台 Promise 可能独立于当前调用失败，同样记录它的 JS 位置。
+                    unhandledRejectionHandler = { reason ->
+                        reportExecutionFailure("后台 Promise（未处理的拒绝）", JSException(reason))
+                    },
+                ),
+                limits = EngineLimits(maxSteps = maxExecutionSteps),
+            )
+        }
         val http = PluginHttpClient(httpClientFactory(), cookies = cookies, pluginId = pluginId)
         val sdk = PluginSdkModule(
             engine = createdEngine,
@@ -124,35 +127,42 @@ class PluginSession(
         )
 
         try {
-            createdEngine.install(HostModule(createdEngine.eventLoop, createdEngine.host.console))
-            createdEngine.registry.defineGlobal(
-                name = HOST_CALLBACK,
-                value = BuiltinHelpers.method(createdEngine.intrinsics, HOST_CALLBACK, 0) { interpreter, _, _ ->
-                    currentCoroutineContext()[HostInvocation]?.run(interpreter)
-                    JSUndefined
-                },
-                writable = false,
-                configurable = false,
-            )
-            createdEngine.install(sdk)
+            measurePluginStage(timing != null, { timing?.hostModuleInstallTime = it }) {
+                createdEngine.install(HostModule(createdEngine.eventLoop, createdEngine.host.console))
+                createdEngine.registry.defineGlobal(
+                    name = HOST_CALLBACK,
+                    value = BuiltinHelpers.method(createdEngine.intrinsics, HOST_CALLBACK, 0) { interpreter, _, _ ->
+                        currentCoroutineContext()[HostInvocation]?.run(interpreter)
+                        JSUndefined
+                    },
+                    writable = false,
+                    configurable = false,
+                )
+                createdEngine.install(sdk)
+            }
 
             val (defaultExport, invokeFunction, hasInit) = executeBounded("插件入口", client = http) {
-                val namespace = createdEngine.runModule(
-                    entry = ModuleSource(
-                        id = PLUGIN_ENTRY_ID,
-                        source = entrySource,
-                        sourceName = entryName,
-                        url = PLUGIN_ENTRY_ID,
-                    ),
-                    provider = PluginModuleProvider(entrySource, entryName),
-                )
-                createdEngine.runHostCallback {
-                    val exported = getProperty(namespace, PropertyKey.Str("default"))
-                    require(exported is JSObject) { "plugin entry must export a default object" }
-                    val initializer = getProperty(exported, PropertyKey.Str("init"))
-                    require(initializer === JSUndefined || isCallable(initializer)) { "plugin 'init' must be a function" }
-                    val dispatcher = getProperty(createdEngine.globalObject, PropertyKey.Str("__plugscape_invoke"))
-                    Triple(exported, dispatcher, initializer !== JSUndefined)
+                // runModule 包含解析、链接和顶层执行。读取导出另走一次宿主回调，单独计时。
+                val namespace = measurePluginStage(timing != null, { timing?.entryModuleRunTime = it }) {
+                    createdEngine.runModule(
+                        entry = ModuleSource(
+                            id = PLUGIN_ENTRY_ID,
+                            source = entrySource,
+                            sourceName = entryName,
+                            url = PLUGIN_ENTRY_ID,
+                        ),
+                        provider = PluginModuleProvider(entrySource, entryName),
+                    )
+                }
+                measurePluginStage(timing != null, { timing?.entryExportCheckTime = it }) {
+                    createdEngine.runHostCallback {
+                        val exported = getProperty(namespace, PropertyKey.Str("default"))
+                        require(exported is JSObject) { "plugin entry must export a default object" }
+                        val initializer = getProperty(exported, PropertyKey.Str("init"))
+                        require(initializer === JSUndefined || isCallable(initializer)) { "plugin 'init' must be a function" }
+                        val dispatcher = getProperty(createdEngine.globalObject, PropertyKey.Str("__plugscape_invoke"))
+                        Triple(exported, dispatcher, initializer !== JSUndefined)
+                    }
                 }
             }
 

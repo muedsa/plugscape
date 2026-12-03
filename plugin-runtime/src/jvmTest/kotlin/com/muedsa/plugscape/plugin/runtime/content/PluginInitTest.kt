@@ -222,6 +222,10 @@ class PluginInitTest {
             for (phase in listOf("会话 新建", "排队", "读取入口", "加载入口", "init", "业务执行", "结果解码")) {
                 assertContains(cold, "，$phase")
             }
+            for (phase in listOf("创建引擎", "安装宿主模块", "运行入口模块", "检查入口导出")) {
+                assertContains(cold, "$phase ")
+                assertFalse("$phase " in warm)
+            }
             assertContains(cold, "HTTP 3 次（已结束 3 次，按请求累计")
             assertContains(cold, "${body.length * 3} 字节")
             assertContains(warm, "会话 复用")

@@ -27,6 +27,11 @@ internal class PluginCallTiming(
     var sessionReused: Boolean? = null
     var entryReadTime: Duration? = null
     var entryLoadTime: Duration? = null
+    // 入口加载中途失败时，只记录已经开始的子阶段。
+    var engineCreateTime: Duration? = null
+    var hostModuleInstallTime: Duration? = null
+    var entryModuleRunTime: Duration? = null
+    var entryExportCheckTime: Duration? = null
     var initTime: Duration? = null
     var executionTime: Duration? = null
     var decodeTime: Duration? = null
@@ -78,7 +83,16 @@ internal class PluginCallTiming(
                 // 取消发生在锁外时，调用的整个已用时间都是调度和排队等待。
                 appendTime("排队", queueTime ?: total)
                 entryReadTime?.let { appendTime("读取入口", it) }
-                entryLoadTime?.let { appendTime("加载入口", it) }
+                entryLoadTime?.let { elapsed ->
+                    appendTime("加载入口", elapsed)
+                    engineCreateTime?.let { engineTime ->
+                        appendTime("创建引擎", engineTime, separator = "（")
+                        hostModuleInstallTime?.let { appendTime("安装宿主模块", it) }
+                        entryModuleRunTime?.let { appendTime("运行入口模块", it) }
+                        entryExportCheckTime?.let { appendTime("检查入口导出", it) }
+                        append('）')
+                    }
+                }
                 initTime?.let { appendTime("init", it) }
                 executionTime?.let { appendTime("业务执行", it) }
                 decodeTime?.let { appendTime("结果解码", it) }
@@ -95,8 +109,8 @@ internal class PluginCallTiming(
         }
     }
 
-    private fun StringBuilder.appendTime(label: String, elapsed: Duration) {
-        append("，$label ${elapsed.inWholeMilliseconds} ms")
+    private fun StringBuilder.appendTime(label: String, elapsed: Duration, separator: String = "，") {
+        append("$separator$label ${elapsed.inWholeMilliseconds} ms")
     }
 
     private data class HttpTotals(
