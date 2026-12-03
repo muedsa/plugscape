@@ -11,15 +11,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import com.muedsa.plugscape.core.httpOriginForLog
@@ -82,6 +88,10 @@ class Media3PlayerController(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val _state = MutableStateFlow(PlayerState())
     override val state: StateFlow<PlayerState> = _state
+    private val _mediaInfo = MutableStateFlow(PlaybackMediaInfo())
+    override val mediaInfo: StateFlow<PlaybackMediaInfo> = _mediaInfo
+    private var loadSequence = 0L
+    private val eventWindow = Timeline.Window()
 
     override val currentPositionMs: Long
         get() = if (player.playbackState == Player.STATE_IDLE) state.value.positionMs else player.currentPosition.coerceAtLeast(0L)
@@ -90,6 +100,16 @@ class Media3PlayerController(
         player.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
                 updatePlaybackState()
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                // 音视频轨道从播放列表移除时同步清空对应的信息。
+                _mediaInfo.update { info ->
+                    info.copy(
+                        video = if (tracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) info.video else VideoTrackInfo(),
+                        audio = if (tracks.isTypeSelected(C.TRACK_TYPE_AUDIO)) info.audio else AudioTrackInfo(),
+                    )
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -104,7 +124,46 @@ class Media3PlayerController(
                         status?.let { append("，HTTP ").append(it) }
                     }
                 }
-                _state.update { it.copy(playing = false, error = error.message) }
+                _state.update { it.copy(playing = false, playWhenReady = false, error = error.message) }
+            }
+        })
+        player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onVideoInputFormatChanged(
+                eventTime: AnalyticsListener.EventTime,
+                format: Format,
+                decoderReuseEvaluation: DecoderReuseEvaluation?,
+            ) {
+                // 自适应流会保持同一组选轨，实际投入解码的 Format 会随清晰度切换。
+                if (isCurrentLoad(eventTime)) _mediaInfo.update { it.copy(video = format.videoTrackInfo()) }
+            }
+
+            override fun onAudioInputFormatChanged(
+                eventTime: AnalyticsListener.EventTime,
+                format: Format,
+                decoderReuseEvaluation: DecoderReuseEvaluation?,
+            ) {
+                if (isCurrentLoad(eventTime)) {
+                    _mediaInfo.update {
+                        it.copy(
+                            audio = AudioTrackInfo(
+                                codec = codecDisplayName(format.sampleMimeType ?: format.codecs),
+                                channelCount = format.channelCount.takeIf { count -> count > 0 },
+                                sampleRateHz = format.sampleRate.takeIf { rate -> rate > 0 },
+                                languageTag = format.language.knownLanguageTag(),
+                            ),
+                        )
+                    }
+                }
+            }
+
+            override fun onVideoSizeChanged(eventTime: AnalyticsListener.EventTime, videoSize: VideoSize) {
+                if (!isCurrentLoad(eventTime) || videoSize.width <= 0 || videoSize.height <= 0) return
+                _mediaInfo.update { info ->
+                    // 部分解复用器直到首帧才提供尺寸，始终优先保留 Format 中的视频帧尺寸。
+                    val video = info.video
+                    if (video.width != null && video.height != null) info
+                    else info.copy(video = video.copy(width = videoSize.width, height = videoSize.height))
+                }
             }
         })
         scope.launch {
@@ -113,6 +172,14 @@ class Media3PlayerController(
                 delay(500)
             }
         }
+    }
+
+    /** 每次重试或切换地址使用独立的 MediaItem；忽略旧轨道已经排队的回调。 */
+    private fun isCurrentLoad(eventTime: AnalyticsListener.EventTime): Boolean {
+        val index = eventTime.windowIndex
+        val timeline = eventTime.timeline
+        return index in 0 until timeline.windowCount &&
+            timeline.getWindow(index, eventWindow).mediaItem.mediaId == loadSequence.toString()
     }
 
     /** 暂停、跳转和播放结束也采样当前位置，离开时可保存最后一帧的进度。 */
@@ -124,6 +191,7 @@ class Media3PlayerController(
                 positionMs = if (playbackState == Player.STATE_IDLE) it.positionMs else player.currentPosition.coerceAtLeast(0L),
                 durationMs = player.duration.takeIf { duration -> duration > 0L } ?: it.durationMs,
                 playing = playing,
+                playWhenReady = player.playWhenReady && player.playerError == null,
                 buffering = playbackState == Player.STATE_BUFFERING,
                 live = it.live || player.isCurrentMediaItemLive,
                 started = it.started || playing,
@@ -135,10 +203,12 @@ class Media3PlayerController(
     }
 
     override suspend fun load(descriptor: PlaybackDescriptor, playWhenReady: Boolean) {
+        val mediaId = (++loadSequence).toString()
+        _mediaInfo.value = PlaybackMediaInfo()
         // 为当前播放地址创建独立数据源工厂，随该媒体源传递插件解析得到的请求头。
         val dataSourceFactory = DefaultHttpDataSource.Factory()
             .setDefaultRequestProperties(descriptor.headers)
-        val mediaItem = MediaItem.Builder().setUri(descriptor.url).apply {
+        val mediaItem = MediaItem.Builder().setMediaId(mediaId).setUri(descriptor.url).apply {
             // 签名链接可能没有文件扩展名。插件明确声明的流类型优先于 Media3 的 URL 推断。
             when (descriptor.kind) {
                 StreamKind.HLS -> setMimeType(MimeTypes.APPLICATION_M3U8)
@@ -150,7 +220,7 @@ class Media3PlayerController(
             Media3HttpDebugDataSource.factory(dataSourceFactory, descriptor.headers, httpDebugEnabled),
         )
             .createMediaSource(mediaItem)
-        _state.value = PlayerState(live = descriptor.live)
+        _state.value = PlayerState(live = descriptor.live, playWhenReady = playWhenReady)
         // 初始位置随媒体源提交，Media3 在解析时间线后定位；未指定时使用流的默认起点。
         val startPosition = descriptor.startPositionMs.takeIf { it > 0L } ?: C.TIME_UNSET
         player.setMediaSource(mediaSource, startPosition)
@@ -185,4 +255,24 @@ class Media3PlayerController(
         scope.cancel()
         player.release()
     }
+}
+
+@OptIn(UnstableApi::class)
+private fun Format.videoTrackInfo(): VideoTrackInfo {
+    val dolbyVision = sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION
+    val transfer = colorInfo?.colorTransfer
+    return VideoTrackInfo(
+        width = width.takeIf { it > 0 },
+        height = height.takeIf { it > 0 },
+        frameRate = frameRate.toDouble().takeIf { it > 0 && it.isFinite() },
+        // 杜比视界表示动态范围，用 RFC 6381 字段确定它所用的基础编码。
+        codec = codecDisplayName(if (dolbyVision) codecs else sampleMimeType ?: codecs),
+        dynamicRange = when {
+            dolbyVision -> VideoDynamicRange.DOLBY_VISION
+            transfer == C.COLOR_TRANSFER_ST2084 -> VideoDynamicRange.HDR_PQ
+            transfer == C.COLOR_TRANSFER_HLG -> VideoDynamicRange.HLG
+            transfer == C.COLOR_TRANSFER_SDR -> VideoDynamicRange.SDR
+            else -> null
+        },
+    )
 }

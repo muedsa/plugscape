@@ -15,11 +15,16 @@ data class PlayerState(
     val started: Boolean = false,
     val ended: Boolean = false,
     val seekable: Boolean = false,
+    /** 播放意图在缓冲期间依然有效，弹出信息窗暂停时可据此恢复。 */
+    val playWhenReady: Boolean = false,
 )
 
 /** 共享播放页使用的控制接口。平台实现负责把播放器事件转成 [PlayerState]，并在播放页退出时释放原生资源。 */
 interface PlayerController {
     val state: StateFlow<PlayerState>
+
+    /** 独立发布格式变化，避免播放时钟的高频更新影响视频信息显示。 */
+    val mediaInfo: StateFlow<PlaybackMediaInfo>
 
     /** 供逐帧覆盖层在界面线程采样的位置。平台播放器可直接读取当前播放时钟。 */
     val currentPositionMs: Long get() = state.value.positionMs

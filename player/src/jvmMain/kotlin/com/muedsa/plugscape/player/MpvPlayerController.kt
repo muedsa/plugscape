@@ -40,6 +40,8 @@ internal class MpvPlayerController(
     private val playbackClock = DesktopPlaybackClock()
     private val _state = MutableStateFlow(PlayerState())
     override val state: StateFlow<PlayerState> = _state
+    private val _mediaInfo = MutableStateFlow(PlaybackMediaInfo())
+    override val mediaInfo: StateFlow<PlaybackMediaInfo> = _mediaInfo
     internal val frames = MpvVideoFrames()
 
     private var session: MpvPlaybackSession? = null
@@ -87,10 +89,11 @@ internal class MpvPlayerController(
         if (disposed.get()) return
         withContext(dispatcher) {
             if (disposed.get()) return@withContext
+            _mediaInfo.value = PlaybackMediaInfo()
             closeSession()
             playbackClock.reset()
             mediaOrigin = "${descriptor.kind} ${httpOriginForLog(descriptor.url)}"
-            _state.value = PlayerState(live = descriptor.live, buffering = true, speed = speed)
+            _state.value = PlayerState(live = descriptor.live, buffering = true, speed = speed, playWhenReady = playWhenReady)
 
             try {
                 // 每次载入独立会话，备用地址和重试不继承上一条流的事件、请求头或缓冲区。
@@ -176,8 +179,9 @@ internal class MpvPlayerController(
 
     private fun readEvents(active: MpvPlaybackSession) {
         var next = state.value
+        var nextInfo = mediaInfo.value
         while (!disposed.get()) {
-            // mpv 事件的数据仅可使用到下一次 wait_event。此处只把读出的数值保存到状态。
+            // mpv 事件的数据仅可使用到下一次 wait_event。此处只把读出的 Kotlin 值保存到状态。
             val event = MpvEvent(active.api.mpv_wait_event(active.handle, 0.0))
             when (event.eventId) {
                 MpvEvent.NONE -> break
@@ -205,17 +209,27 @@ internal class MpvPlayerController(
                 }
                 MpvEvent.PLAYBACK_RESTART -> playbackClock.reset()
                 MpvEvent.PROPERTY_CHANGE -> {
-                    val property = MpvProperty.entries.getOrNull((event.replyUserData - 1).toInt()) ?: continue
+                    val index = (event.replyUserData - 1).toInt()
                     val value = event.data?.let(::MpvPropertyValue)
-                    val data = value?.data?.takeIf { value.format == property.format }
-                    next = active.readProperty(property, data, next)
+                    val property = MpvProperty.entries.getOrNull(index)
+                    if (property != null) {
+                        val data = value?.data?.takeIf { value.format == property.format }
+                        next = active.readProperty(property, data, next)
+                    } else {
+                        val infoProperty = MpvMediaInfoProperty.entries.getOrNull(index - MpvProperty.entries.size)
+                            ?: continue
+                        val data = value?.data?.takeIf { value.format == infoProperty.format }
+                        nextInfo = infoProperty.read(nextInfo, data)
+                    }
                 }
             }
         }
         _state.value = next.copy(
             playing = active.fileLoaded && !active.paused && !next.ended,
             buffering = (!active.fileLoaded || active.waitingForCache || active.seeking) && !next.ended,
+            playWhenReady = !active.paused && !next.ended,
         )
+        _mediaInfo.value = nextInfo
     }
 
     private fun fail(error: Throwable) {
@@ -224,6 +238,7 @@ internal class MpvPlayerController(
         _state.value = state.value.copy(
             playing = false,
             buffering = false,
+            playWhenReady = false,
             error = (error as? MpvUnavailable)?.message ?: "视频播放失败",
         )
     }
@@ -403,6 +418,11 @@ private class MpvPlaybackSession(
                     val id = property.ordinal + 1L
                     val status = api.mpv_observe_property(player, id, property.propertyName, property.format)
                     api.checkStatus(status, "观察 ${property.propertyName}")
+                }
+                // 格式字段随轨道或解码参数改变。缺少可选属性时，对应信息保持为空。
+                MpvMediaInfoProperty.entries.forEachIndexed { index, property ->
+                    val id = MpvProperty.entries.size + index + 1L
+                    api.mpv_observe_property(player, id, property.propertyName, property.format)
                 }
                 val renderContext = Memory(3).use { type ->
                     type.setString(0, "sw")

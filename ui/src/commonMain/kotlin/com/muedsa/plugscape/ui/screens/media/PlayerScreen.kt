@@ -8,6 +8,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -43,6 +45,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -50,6 +53,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.muedsa.plugscape.core.DanmakuSettings
 import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
+import com.muedsa.plugscape.player.PlaybackMediaInfo
 import com.muedsa.plugscape.player.PlayerState
 import com.muedsa.plugscape.player.VideoSurface
 import com.muedsa.plugscape.player.rememberPlayerController
@@ -104,6 +108,7 @@ fun PlayerScreen(
     val playFocusRequester = remember { FocusRequester() }
     val videoFocusRequester = remember { FocusRequester() }
     val addressFocusRequester = remember { FocusRequester() }
+    val infoFocusRequester = remember { FocusRequester() }
     val alternatives = remember(descriptor.alternatives) { descriptor.alternatives.filter { it.url.isNotBlank() } }
     var playbackRequest by remember(controller, descriptor) {
         mutableStateOf(PlaybackLoadRequest(startPositionMs = descriptor.startPositionMs))
@@ -111,10 +116,12 @@ fun PlayerScreen(
     var appliedAttempt by remember(controller, descriptor) { mutableIntStateOf(-1) }
     val request = playbackRequest
     val alternative = alternatives.getOrNull(request.addressIndex - 1)
-    val activeKind = alternative?.kind ?: descriptor.kind
     val applyingLoad = appliedAttempt != request.attempt
     var showAddressDialog by remember(descriptor) { mutableStateOf(false) }
     var focusAddress by remember { mutableStateOf(false) }
+    var showVideoInfo by remember(controller, descriptor) { mutableStateOf(false) }
+    var resumeAfterVideoInfo by remember(controller, descriptor) { mutableStateOf(false) }
+    var focusVideoInfo by remember { mutableStateOf(false) }
     var savedCheckpoint by remember(controller) { mutableStateOf<PlaybackCheckpoint?>(null) }
     var progressSaveFailed by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
@@ -161,7 +168,7 @@ fun PlayerScreen(
     }
 
     fun openAddressDialog() {
-        if (leaving || appliedAttempt != playbackRequest.attempt) return
+        if (leaving || showVideoInfo || appliedAttempt != playbackRequest.attempt) return
         showControls()
         showAddressDialog = true
     }
@@ -169,6 +176,27 @@ fun PlayerScreen(
     fun dismissAddressDialog() {
         showAddressDialog = false
         focusAddress = isTv
+    }
+
+    fun openVideoInfo() {
+        if (leaving || showAddressDialog || showVideoInfo || appliedAttempt != playbackRequest.attempt) return
+        resumeAfterVideoInfo = controller.state.value.shouldResumeAfterVideoInfo()
+        showVideoInfo = true
+        showControls()
+        if (resumeAfterVideoInfo) controller.pause()
+    }
+
+    fun dismissVideoInfo() {
+        val resume = resumeAfterVideoInfo
+        resumeAfterVideoInfo = false
+        showVideoInfo = false
+        showControls()
+        focusVideoInfo = isTv || isDesktopPlatform
+        val playback = controller.state.value
+        val foreground = isDesktopPlatform || lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        if (resume && active && foreground && !leaving && !playback.ended && playback.error == null) {
+            controller.play()
+        }
     }
 
     fun loadAddress(index: Int) {
@@ -181,6 +209,10 @@ fun PlayerScreen(
 
     fun requestBack() {
         if (leaving) return
+        if (showVideoInfo) {
+            dismissVideoInfo()
+            return
+        }
         if (!isTv) {
             leave()
             return
@@ -245,9 +277,9 @@ fun PlayerScreen(
         }
         appliedAttempt = request.attempt
     }
-    // 播放中空闲三秒后收起控件。选择地址时保持控件可见，关闭后重新开始倒计时。
-    LaunchedEffect(active, state.playing, controlsVisible, dragging, tvKeyActivity, showAddressDialog, applyingLoad) {
-        if (active && controlsVisible && state.playing && !dragging && !showAddressDialog && !applyingLoad) {
+    // 选择地址或查看信息时保持控件可见，返回控制层后重新开始倒计时。
+    LaunchedEffect(active, state.playing, controlsVisible, dragging, tvKeyActivity, showAddressDialog, showVideoInfo, applyingLoad) {
+        if (active && controlsVisible && state.playing && !dragging && !showAddressDialog && !showVideoInfo && !applyingLoad) {
             delay(3_000.milliseconds)
             controlsVisible = false
         }
@@ -256,7 +288,13 @@ fun PlayerScreen(
         if (!state.playing) showControls()
     }
 
-    val tvKeys = if (isTv && active && !showAddressDialog) Modifier.onPreviewKeyEvent { event ->
+    val infoKeys = if (active && showVideoInfo) Modifier.onPreviewKeyEvent { event ->
+        if (event.key == Key.Escape) {
+            if (event.type == KeyEventType.KeyUp) dismissVideoInfo()
+            true
+        } else false
+    } else Modifier
+    val tvKeys = if (isTv && active && !showAddressDialog && !showVideoInfo) Modifier.onPreviewKeyEvent { event ->
         when (event.key) {
             Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight,
             Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
@@ -284,8 +322,10 @@ fun PlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.scrim)
+            .then(infoKeys)
             .then(tvKeys)
-            .pointerInput(isTv) {
+            .pointerInput(isTv, showVideoInfo) {
+                if (showVideoInfo) return@pointerInput
                 detectTapGestures {
                     if (controlsVisible) {
                         controlsVisible = false
@@ -327,37 +367,71 @@ fun PlayerScreen(
             enter = fadeIn(),
             exit = fadeOut(),
         ) {
+            val reportedInfo by controller.mediaInfo.collectAsState()
+            // 桌面载入新地址需要切到播放器线程，切换期间先隐藏前一条流的快照。
+            val mediaInfo = if (applyingLoad) PlaybackMediaInfo() else reportedInfo
+            val videoSummary = remember(mediaInfo.video) { mediaInfo.video.summaryLabel() }
+            val headerActionsEnabled = !applyingLoad && !leaving && !showVideoInfo
             Column(modifier = Modifier.fillMaxSize()) {
-                Row(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(controlsBackground)
                         .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.onSurface,
-                        maxLines = 1,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (alternatives.isNotEmpty()) {
-                        val focus = if (focusAddress && !applyingLoad) {
-                            Modifier.requestFocusOnPlacement(addressFocusRequester) { focusAddress = false }
-                        } else Modifier
-                        TextButton(
-                            onClick = ::openAddressDialog,
-                            modifier = Modifier.rememberTvFocus(isTv).then(focus),
-                            enabled = !applyingLoad && !leaving,
-                        ) { Text("播放地址 · ${activeKind.name}", maxLines = 1) }
-                    } else {
-                        Text(
-                            text = activeKind.name,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.onSurfaceVariant,
+                    // 窄屏把摘要移到顶栏第二行，给剧集标题和两个操作入口留出宽度。
+                    val stackSummary = maxWidth < 520.dp
+                    Column {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (!stackSummary) PlaybackFormatLabel(videoSummary, Modifier.widthIn(max = 252.dp))
+                            if (alternatives.isNotEmpty()) {
+                                val focus = if (focusAddress && headerActionsEnabled) {
+                                    Modifier.requestFocusOnPlacement(addressFocusRequester) { focusAddress = false }
+                                } else Modifier
+                                TextButton(
+                                    onClick = ::openAddressDialog,
+                                    modifier = Modifier.rememberTvFocus(isTv).then(focus),
+                                    enabled = headerActionsEnabled,
+                                ) { Text("播放地址", maxLines = 1) }
+                            }
+                            val infoFocus = if (focusVideoInfo && headerActionsEnabled) {
+                                Modifier.requestFocusOnPlacement(infoFocusRequester) { focusVideoInfo = false }
+                            } else Modifier
+                            TextButton(
+                                onClick = ::openVideoInfo,
+                                modifier = Modifier.rememberTvFocus(isTv).then(infoFocus),
+                                enabled = headerActionsEnabled,
+                            ) { Text("视频信息", maxLines = 1) }
+                        }
+                        if (stackSummary) PlaybackFormatLabel(videoSummary, Modifier.align(Alignment.End))
+                    }
+                }
+
+                if (showVideoInfo) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().weight(1f).padding(16.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        PlaybackInfoPanel(
+                            info = mediaInfo,
+                            loading = applyingLoad || state.buffering,
+                            isTv = isTv,
+                            modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth(),
+                            onClose = ::dismissVideoInfo,
                         )
                     }
+                    return@Column
                 }
 
                 Spacer(Modifier.weight(1f))
@@ -461,7 +535,7 @@ fun PlayerScreen(
             }
         }
 
-        state.error?.let { error ->
+        state.error?.takeUnless { showVideoInfo }?.let { error ->
             Surface(
                 modifier = Modifier.align(Alignment.Center).padding(24.dp),
                 shape = MaterialTheme.shapes.large,
@@ -495,7 +569,7 @@ fun PlayerScreen(
             }
         }
 
-        if (state.buffering && state.error == null) {
+        if (state.buffering && state.error == null && !showVideoInfo) {
             Surface(
                 modifier = Modifier.align(Alignment.Center),
                 shape = CircleShape,
@@ -519,6 +593,20 @@ fun PlayerScreen(
                 if (index != request.addressIndex) loadAddress(index)
             },
             onDismiss = ::dismissAddressDialog,
+        )
+    }
+}
+
+@Composable
+private fun PlaybackFormatLabel(summary: String, modifier: Modifier = Modifier) {
+    if (summary.isNotEmpty()) {
+        Text(
+            text = summary,
+            modifier = modifier,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
