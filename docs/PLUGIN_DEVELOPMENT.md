@@ -212,16 +212,16 @@ macOS 或 Linux 可以用 `zip -j examples/my-source/dist/my-source.zip examples
 
 通过环境变量 `NODE_AUTH_TOKEN` 提供具有 `read:packages` 权限、且可读取这两个包的 GitHub 经典个人访问令牌。在 GitHub Actions 中，如果插件仓库已有这两个包的访问权限，也可以将具有 `packages: read` 权限的 `GITHUB_TOKEN` 传给该环境变量。 [GitHub Packages 的 npm 认证说明](https://docs.github.com/packages/working-with-a-github-packages-registry/working-with-the-npm-registry#authenticating-to-github-packages)
 
-如果从上面的示例复制了 `package.json`，先移除两条 `workspace:*` 依赖。SDK 与测试工具使用同一版本。以下命令以 `sdk-v2.0.0` 发布后的两个包为例。
+如果从上面的示例复制了 `package.json`，先移除两条 `workspace:*` 依赖。SDK 与测试工具使用同一版本。以下命令安装 `sdk-v3.0.0` 发布的两个包。
 
 ~~~sh
-pnpm add '@plugscape/sdk@npm:@muedsa/plugscape-sdk@2.0.0'
-pnpm add -D '@plugscape/testing@npm:@muedsa/plugscape-testing@2.0.0'
+pnpm add '@plugscape/sdk@npm:@muedsa/plugscape-sdk@3.0.0'
+pnpm add -D '@plugscape/testing@npm:@muedsa/plugscape-testing@3.0.0'
 ~~~
 
 通过 npm 别名，插件代码继续从 `@plugscape/sdk` 导入，Node.js 测试从 `@plugscape/testing` 导入。保留构建配置中的 `--external:@plugscape/sdk`，由应用在运行时提供 SDK。
 
-本地验证尚未发布的 SDK 时，也可以构建后在 Plugscape 的 `sdk/` 目录执行 `pnpm pack`，然后在自己的插件工程中通过 `pnpm add /path/to/plugscape-sdk-1.1.0.tgz` 安装。
+本地验证尚未发布的 SDK 时，也可以构建后在 Plugscape 的 `sdk/` 目录执行 `pnpm pack`，然后在自己的插件工程中通过 `pnpm add /path/to/plugscape-sdk-3.0.0.tgz` 安装。
 
 独立仓库可将 `plugin.json` 顶层的 `$schema` 设为主分支的 Schema 地址。
 
@@ -303,7 +303,7 @@ async function requestPage(url: string) {
 | 保存登录令牌等秘密 | `secrets.get/set/delete`，清单声明 `secrets` |
 | 诊断日志 | `log.info/warn/error`。记录事件和状态，省略账号凭据、Cookie 和验证码 |
 
-宿主提供部分浏览器风格的基础 API，包括定时器、Base64、UTF-8 编解码和 `URL`。HTML 处理或加解密可选用支持当前 JS 引擎的纯 JavaScript 库，并用上述 esbuild 配置打包进插件。DOM、Node.js 内建模块和完整 Web Crypto 需要在选库时排除。当前 `ws.connect()` 返回 `UNIMPLEMENTED`。 [宿主接口](../sdk/src/host.ts)
+宿主提供定时器、Base64、UTF-8 编解码和 `URL` 等基础 API。SDK 3.0.0 提供 `dom`、`crypto`、`codec`、`compression`、`assets` 和 `protobuf` 原生接口。网络调用可使用 `http.fetchDom`、`cookies` 和 `ws.connect`，需要在清单中声明 `network`。调用这些接口时，请使用包含对应原生能力的 Plugscape 宿主。 [SDK 导出](../sdk/src/index.ts) · [HTTP 接口](../sdk/src/http.ts) · [WebSocket 接口](../sdk/src/websocket.ts)
 
 ## 设置页和自定义交互
 

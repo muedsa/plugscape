@@ -93,7 +93,7 @@ Windows 默认使用 `%APPDATA%\Plugscape` 作为数据目录，其他桌面环�
 
 ## 初版能力边界
 
-当前的弹幕能力以插件自定义的静态和实时数据为主。`dandanplay` 类型保留在契约中，宿主的匹配与拉取服务尚待接入。`ws.connect` 当前返回 `UNIMPLEMENTED`，`webview` 页面目前显示支持提示。播放器已接入 `alternatives`，`skipSegments` 计划在下一版接入，`subtitles` 暂未安排。 [SDK 导出](../sdk/src/index.ts) · [播放契约](../sdk/src/playback.ts)
+当前的弹幕能力以插件自定义的静态和实时数据为主。`dandanplay` 类型保留在契约中，宿主的匹配与拉取服务尚待接入。`ws.connect` 支持文本和二进制消息，连接随插件会话回收。`webview` 页面目前显示支持提示。播放器已接入 `alternatives`，`skipSegments` 计划在下一版接入，`subtitles` 暂未安排。 [SDK 导出](../sdk/src/index.ts) · [播放契约](../sdk/src/playback.ts)
 
 ## 弹幕依赖的来源与构建
 
