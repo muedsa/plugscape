@@ -15,6 +15,7 @@ import com.muedsa.js.runtime.Scheduler
 import com.muedsa.js.runtime.exception.ExecutionLimitException
 import com.muedsa.js.runtime.exception.JSException
 import com.muedsa.js.runtime.module.ModuleSource
+import com.muedsa.js.runtime.module.ModuleTimingCollector
 import com.muedsa.js.runtime.value.JSNumber
 import com.muedsa.js.runtime.value.JSObject
 import com.muedsa.js.runtime.value.JSPromise
@@ -144,15 +145,24 @@ class PluginSession(
             val (defaultExport, invokeFunction, hasInit) = executeBounded("插件入口", client = http) {
                 // runModule 包含解析、链接和顶层执行。读取导出另走一次宿主回调，单独计时。
                 val namespace = measurePluginStage(timing != null, { timing?.entryModuleRunTime = it }) {
-                    createdEngine.runModule(
-                        entry = ModuleSource(
-                            id = PLUGIN_ENTRY_ID,
-                            source = entrySource,
-                            sourceName = entryName,
-                            url = PLUGIN_ENTRY_ID,
-                        ),
-                        provider = PluginModuleProvider(entrySource, entryName),
+                    val entry = ModuleSource(
+                        id = PLUGIN_ENTRY_ID,
+                        source = entrySource,
+                        sourceName = entryName,
+                        url = PLUGIN_ENTRY_ID,
                     )
+                    val provider = PluginModuleProvider(entrySource, entryName)
+                    if (timing == null) {
+                        createdEngine.runModule(entry, provider)
+                    } else {
+                        val timings = ModuleTimingCollector()
+                        try {
+                            createdEngine.runModule(entry, provider, timings)
+                        } finally {
+                            // 加载失败或取消时也保存已采集的阶段，由调用方记录原始结果。
+                            timing.entryModulePhases = timings.snapshot()
+                        }
+                    }
                 }
                 measurePluginStage(timing != null, { timing?.entryExportCheckTime = it }) {
                     createdEngine.runHostCallback {

@@ -1,6 +1,9 @@
 package com.muedsa.plugscape.plugin.runtime
 
 import co.touchlab.kermit.Logger
+import com.muedsa.js.runtime.module.ExperimentalModuleApi
+import com.muedsa.js.runtime.module.ModulePhaseTiming
+import com.muedsa.js.runtime.module.ModuleTimingPhase
 import com.muedsa.plugscape.plugin.api.PluginError
 import kotlinx.coroutines.CancellationException
 import kotlin.concurrent.atomics.AtomicInt
@@ -10,6 +13,7 @@ import kotlin.concurrent.atomics.update
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 
@@ -17,7 +21,7 @@ import kotlin.time.TimeSource
  * 一次插件业务调用的阶段计时。主流程按顺序填写会话和执行时间，HTTP 协程只更新请求计数与累计值。
  * 全程使用单调时钟，并仅在慢调用结束时格式化摘要。摘要不依赖全量 HTTP 调试日志。
  */
-@OptIn(ExperimentalAtomicApi::class)
+@OptIn(ExperimentalAtomicApi::class, ExperimentalModuleApi::class)
 internal class PluginCallTiming(
     private val pluginId: String,
     private val method: String,
@@ -31,6 +35,7 @@ internal class PluginCallTiming(
     var engineCreateTime: Duration? = null
     var hostModuleInstallTime: Duration? = null
     var entryModuleRunTime: Duration? = null
+    var entryModulePhases: List<ModulePhaseTiming> = emptyList()
     var entryExportCheckTime: Duration? = null
     var initTime: Duration? = null
     var executionTime: Duration? = null
@@ -88,7 +93,10 @@ internal class PluginCallTiming(
                     engineCreateTime?.let { engineTime ->
                         appendTime("创建引擎", engineTime, separator = "（")
                         hostModuleInstallTime?.let { appendTime("安装宿主模块", it) }
-                        entryModuleRunTime?.let { appendTime("运行入口模块", it) }
+                        entryModuleRunTime?.let {
+                            appendTime("运行入口模块", it)
+                            appendModulePhases()
+                        }
                         entryExportCheckTime?.let { appendTime("检查入口导出", it) }
                         append('）')
                     }
@@ -108,6 +116,41 @@ internal class PluginCallTiming(
             }
         }
     }
+
+    private fun StringBuilder.appendModulePhases() {
+        val (parsing, graphPhases) = entryModulePhases.partition {
+            it.phase == ModuleTimingPhase.LEX || it.phase == ModuleTimingPhase.PARSE
+        }
+        if (graphPhases.isEmpty()) return
+        graphPhases.forEachIndexed { index, timing ->
+            appendTime(timing.phase.logLabel, timing.elapsedMs.milliseconds, if (index == 0) "（" else "，")
+            // 词法和语法耗时已计入加载模块图，因此随该段嵌套展示。
+            if (timing.phase == ModuleTimingPhase.LOAD_GRAPH) appendModuleParsing(parsing)
+        }
+        append('）')
+    }
+
+    private fun StringBuilder.appendModuleParsing(timings: List<ModulePhaseTiming>) {
+        if (timings.isEmpty()) return
+        timings.groupBy { it.moduleId ?: it.sourceName }.entries.forEachIndexed { index, (module, stages) ->
+            append(if (index == 0) '［' else '，')
+            append(stages.first().sourceName ?: module ?: "模块")
+            stages.forEachIndexed { stageIndex, timing ->
+                appendTime(timing.phase.logLabel, timing.elapsedMs.milliseconds, if (stageIndex == 0) " " else "、")
+            }
+        }
+        append('］')
+    }
+
+    private val ModuleTimingPhase.logLabel: String
+        get() = when (this) {
+            ModuleTimingPhase.LOAD_GRAPH -> "加载模块图"
+            ModuleTimingPhase.LEX -> "词法"
+            ModuleTimingPhase.PARSE -> "语法"
+            ModuleTimingPhase.LINK -> "模块链接"
+            ModuleTimingPhase.EVALUATE -> "顶层求值"
+            ModuleTimingPhase.DRAIN_MICROTASKS -> "清空微任务"
+        }
 
     private fun StringBuilder.appendTime(label: String, elapsed: Duration, separator: String = "，") {
         append("$separator$label ${elapsed.inWholeMilliseconds} ms")

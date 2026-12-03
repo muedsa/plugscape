@@ -3,6 +3,9 @@ package com.muedsa.plugscape.plugin.runtime.content
 import co.touchlab.kermit.LogWriter
 import co.touchlab.kermit.Logger
 import co.touchlab.kermit.Severity
+import com.muedsa.js.parser.ParseException
+import com.muedsa.js.runtime.module.ExperimentalModuleApi
+import com.muedsa.js.runtime.module.ModuleTimingPhase
 import com.muedsa.plugscape.core.InstalledPlugin
 import com.muedsa.plugscape.core.PluginManager
 import com.muedsa.plugscape.plugin.api.PageEvent
@@ -12,6 +15,8 @@ import com.muedsa.plugscape.plugin.api.PluginManifest
 import com.muedsa.plugscape.plugin.api.PluginPageRef
 import com.muedsa.plugscape.plugin.api.PluginPermission
 import com.muedsa.plugscape.plugin.runtime.DefaultPluginManager
+import com.muedsa.plugscape.plugin.runtime.PluginCallTiming
+import com.muedsa.plugscape.plugin.runtime.PluginSession
 import com.muedsa.plugscape.plugin.runtime.storage.PluginDataStores
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -27,6 +32,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -36,6 +42,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 
 class PluginInitTest {
@@ -226,6 +233,14 @@ class PluginInitTest {
                 assertContains(cold, "$phase ")
                 assertFalse("$phase " in warm)
             }
+            val graph = Regex(
+                """加载模块图 \d+ ms［main\.js 词法 \d+ ms、语法 \d+ ms，sdk\.js 词法 \d+ ms、语法 \d+ ms］""",
+            )
+            assertTrue(graph.containsMatchIn(cold), cold)
+            for (phase in listOf("加载模块图", "模块链接", "顶层求值", "清空微任务")) {
+                assertContains(cold, "$phase ")
+                assertFalse("$phase " in warm)
+            }
             assertContains(cold, "HTTP 3 次（已结束 3 次，按请求累计")
             assertContains(cold, "${body.length * 3} 字节")
             assertContains(warm, "会话 复用")
@@ -244,6 +259,24 @@ class PluginInitTest {
             Logger.setLogWriters(writers)
             service.close()
             engine.close()
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalModuleApi::class)
+    fun keepsModuleTimingWhenTheEntryHasASyntaxError() = runBlocking {
+        val timing = PluginCallTiming("com.example.entry-error", "search")
+        val session = PluginSession(pluginId = "com.example.entry-error", entrySource = "export default ;")
+        try {
+            withContext(timing) {
+                assertFailsWith<ParseException> { session.initialize() }
+            }
+            assertEquals(
+                listOf(ModuleTimingPhase.LEX, ModuleTimingPhase.PARSE, ModuleTimingPhase.LOAD_GRAPH),
+                timing.entryModulePhases.map { it.phase },
+            )
+        } finally {
+            session.close()
         }
     }
 
