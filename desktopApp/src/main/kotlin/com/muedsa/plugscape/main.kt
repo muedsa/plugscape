@@ -343,11 +343,13 @@ fun main() {
                         }
                     }
                 },
-                onSaveSettings = { saved ->
-                    settingsStore.save(saved)
-                    settingsState.value = saved
-                    refresh()
-                    message = "设置已保存"
+                onUpdateSettings = { update ->
+                    val current = settingsState.value
+                    val saved = current.update()
+                    if (saved != current) {
+                        settingsStore.save(saved)
+                        settingsState.value = saved
+                    }
                 },
                 sourceGateway = contentService,
                 pageGateway = contentService,

@@ -49,4 +49,7 @@ interface PluginPageGateway {
     suspend fun getPage(page: PluginPageRef): PageSpec
 
     suspend fun onPageEvent(page: PluginPageRef, event: PageEvent): PageResult
+
+    /** 保存清单设置页的单个字段，由宿主更新存储并通知插件运行时。 */
+    suspend fun updateSetting(page: PluginPageRef, key: String, value: String)
 }

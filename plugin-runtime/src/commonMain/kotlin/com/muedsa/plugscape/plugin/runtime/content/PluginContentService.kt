@@ -13,7 +13,6 @@ import com.muedsa.plugscape.plugin.api.Episode
 import com.muedsa.plugscape.plugin.api.HomeResult
 import com.muedsa.plugscape.plugin.api.LiveDanmakuComment
 import com.muedsa.plugscape.plugin.api.MediaDetail
-import com.muedsa.plugscape.plugin.api.PageAction
 import com.muedsa.plugscape.plugin.api.PageEvent
 import com.muedsa.plugscape.plugin.api.PageField
 import com.muedsa.plugscape.plugin.api.PageResult
@@ -148,7 +147,7 @@ class PluginContentService(
                         options = field.options,
                     )
                 },
-                actions = listOf(PageAction(id = "save", label = "保存", style = "primary")),
+                savesSettingsOnChange = true,
             )
         }
         return call(
@@ -164,21 +163,7 @@ class PluginContentService(
 
     override suspend fun onPageEvent(page: PluginPageRef, event: PageEvent): PageResult {
         val plugin = installed(page.pluginId)
-        if (usesManifestSettings(plugin, page.pageId)) {
-            require(event.actionId == "save") { "未知的设置操作" }
-            val fieldKeys = plugin.manifest.settings.mapTo(mutableSetOf()) { it.key }
-            val slot = sessionSlot(page.pluginId)
-            slot.mutex.withLock {
-                check(!slot.closed) { "插件运行时已关闭" }
-                // 保存与释放之间保持串行，下一次 init 读取已提交的设置。
-                try {
-                    data.settings.update(page.pluginId) { it + event.values.filterKeys(fieldKeys::contains) }
-                } finally {
-                    slot.release()
-                }
-            }
-            return PageResult.Close()
-        }
+        require(!usesManifestSettings(plugin, page.pageId)) { "此页面由宿主管理设置" }
         return call(
             plugin = plugin,
             method = "onPageEvent",
@@ -187,6 +172,27 @@ class PluginContentService(
                 add(json.encodeToJsonElement(event))
             }.toString(),
         )
+    }
+
+    override suspend fun updateSetting(page: PluginPageRef, key: String, value: String) {
+        val slot = sessionSlot(page.pluginId)
+        slot.mutex.withLock {
+            check(!slot.closed) { "插件运行时已关闭" }
+            // 等待期间插件可能升级。按当前清单校验，存储只合并这一项。
+            val plugin = installed(page.pluginId)
+            require(usesManifestSettings(plugin, page.pageId)) { "此页面不支持自动保存设置" }
+            require(plugin.manifest.settings.any { it.key == key }) { "当前清单中没有此设置项" }
+            var changed = false
+            try {
+                data.settings.update(page.pluginId) { saved ->
+                    changed = saved[key] != value
+                    if (changed) saved + (key to value) else saved
+                }
+            } finally {
+                // 持有会话锁直到回收完成，下次调用的 init 才能读取已写入的设置。
+                if (changed) slot.release()
+            }
+        }
     }
 
     private fun usesManifestSettings(plugin: InstalledPlugin, pageId: String): Boolean =

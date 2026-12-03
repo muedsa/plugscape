@@ -184,9 +184,8 @@ class ExampleBundleTest {
 
             val settings = PluginPageRef(pluginId, "settings")
             assertEquals("poster", service.getPage(settings).fields.single().default)
-            assertIs<PageResult.Close>(
-                service.onPageEvent(settings, PageEvent("save", mapOf("spotlightLayout" to "wide"))),
-            )
+            service.updateSetting(settings, "spotlightLayout", "wide")
+            assertEquals("wide", service.getPage(settings).fields.single().default)
             assertEquals(CardLayout.WIDE, assertIs<PageBlock.Media>(service.getPage(spotlight).blocks.single()).layout)
             assertEquals(CardLayout.WIDE, assertIs<PageBlock.Media>(createService().getPage(spotlight).blocks.single()).layout)
 

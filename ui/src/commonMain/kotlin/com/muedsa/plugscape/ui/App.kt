@@ -12,6 +12,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.muedsa.plugscape.core.AppSettings
@@ -41,6 +43,7 @@ import com.muedsa.plugscape.ui.screens.home.HomeScreen
 import com.muedsa.plugscape.ui.screens.media.MediaRoute
 import com.muedsa.plugscape.ui.screens.media.MediaTarget
 import com.muedsa.plugscape.ui.screens.pages.PluginPageRoute
+import com.muedsa.plugscape.ui.screens.pages.PluginSettingWrites
 import com.muedsa.plugscape.ui.screens.search.PhoneSearchInput
 import com.muedsa.plugscape.ui.screens.search.SearchScreen
 import com.muedsa.plugscape.ui.screens.settings.SettingsScreen
@@ -52,6 +55,7 @@ import com.muedsa.plugscape.ui.theme.PlugscapeTheme
 /**
  * 共享界面入口，统一应用 [PlugscapeTheme]、一级导航、插件浏览和媒体页面。
  * 宿主注入内容、搜索和页面接口。插件页与媒体详情由同一个返回栈管理。
+ * [onUpdateSettings] 将单项修改应用到宿主的最新快照，避免连续操作覆盖其他字段。
  */
 @Composable
 fun App(
@@ -70,7 +74,7 @@ fun App(
     onInstallRelease: ((ReleaseAssetRef, String?) -> Unit)? = null,
     onInstallNpm: ((String, String?) -> Unit)? = null,
     onUpdateSource: ((String, ReleaseAssetRef?) -> Unit)? = null,
-    onSaveSettings: (AppSettings) -> Unit = {},
+    onUpdateSettings: (AppSettings.() -> AppSettings) -> Unit = {},
     sourceGateway: SourceGateway? = null,
     pageGateway: PluginPageGateway? = null,
     searchGateway: SourceSearchGateway? = null,
@@ -79,6 +83,9 @@ fun App(
     favoriteStore: FavoriteStore? = null,
     phoneSearchInput: PhoneSearchInput? = null,
 ) {
+    val settingsScope = rememberCoroutineScope()
+    val currentPageGateway by rememberUpdatedState(pageGateway)
+    val pluginSettingWrites = remember(settingsScope) { PluginSettingWrites(settingsScope) { currentPageGateway } }
     var installRequest by remember { mutableStateOf<InstallRequest?>(null) }
     var stack by remember { mutableStateOf<List<BackStackEntry>>(emptyList()) }
     var tab by remember { mutableStateOf(AppTab.HOME) }
@@ -168,8 +175,8 @@ fun App(
                                 modifier = Modifier.weight(1f).fillMaxWidth(),
                                 isTv = isTv,
                                 onOpenSource = ::openSource,
-                                onSavePluginOrder = { onSaveSettings(settings.copy(homePluginOrder = it)) },
-                                onSaveChannelSubscriptions = { onSaveSettings(settings.copy(homeChannelSubscriptions = it)) },
+                                onSavePluginOrder = { onUpdateSettings { copy(homePluginOrder = it) } },
+                                onSaveChannelSubscriptions = { onUpdateSettings { copy(homeChannelSubscriptions = it) } },
                                 onOpenMedia = { sourceId, mediaId -> openMedia(sourceId, mediaId) },
                                 onOpenRecent = { openMedia(it.sourceId, it.mediaId, it.episode) },
                                 onSearch = { tab = AppTab.SEARCH },
@@ -217,7 +224,7 @@ fun App(
                                 phoneSearchInput = phoneSearchInput,
                             )
 
-                            AppTab.SETTINGS -> SettingsScreen(settings = settings, isTv = isTv, onSaveSettings = onSaveSettings)
+                            AppTab.SETTINGS -> SettingsScreen(settings, isTv, onUpdateSettings)
                         }
                     }
                     if (isTv) {
@@ -292,6 +299,7 @@ fun App(
                                     PluginPageRoute(
                                         reference = route.reference,
                                         gateway = pageGateway,
+                                        settingWrites = pluginSettingWrites,
                                         isTv = isTv,
                                         active = active,
                                         onAuthenticate = authenticateFrom(entry),

@@ -10,6 +10,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.plugin.api.PageEvent
 import com.muedsa.plugscape.plugin.api.PageField
@@ -21,11 +22,15 @@ import com.muedsa.plugscape.plugin.api.PluginPageRef
 import com.muedsa.plugscape.ui.navigation.AutoOpenPluginAuthentication
 import com.muedsa.plugscape.ui.navigation.FocusRestoringScreen
 import com.muedsa.plugscape.ui.navigation.PluginAuthenticationRequest
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 
@@ -34,6 +39,7 @@ import kotlinx.serialization.json.Json
 internal fun PluginPageRoute(
     reference: PluginPageRef,
     gateway: PluginPageGateway,
+    settingWrites: PluginSettingWrites,
     isTv: Boolean,
     active: Boolean,
     onAuthenticate: ((PluginPageRef, () -> Unit) -> Boolean)?,
@@ -70,7 +76,10 @@ internal fun PluginPageRoute(
         error = null
         authRequest = null
         try {
-            runCatchingCancellable { gateway.getPage(reference) }
+            runCatchingCancellable {
+                settingWrites.awaitPending(reference.pluginId)
+                gateway.getPage(reference)
+            }
                 .onSuccess { applyPage(it, keepInput = false) }
                 .onFailure { failure ->
                     error = failure.message ?: "页面加载失败"
@@ -126,6 +135,31 @@ internal fun PluginPageRoute(
         submitEvent(reference.copy(pageId = visible.id), event)
     }
 
+    fun updateField(field: PageField, value: String) {
+        if (!isActive || submitting) return
+        val key = field.key
+        val changed = values[key] != value || key in errors
+        values = values + (key to value)
+        errors = errors - key
+        if (page?.savesSettingsOnChange != true || !changed) return
+
+        // 清单页只校验当前项。其他字段的必填提示不会拦住这次保存。
+        val invalid = field.validationError(value)
+        if (invalid != null) {
+            errors = errors + (key to invalid)
+            return
+        }
+        settingWrites.save(reference, key, value) { result ->
+            // 后续编辑已替换输入时，较早的写入结果无需修改当前控件。
+            if (values[key] == value) {
+                errors = result.fold(
+                    onSuccess = { errors - key },
+                    onFailure = { errors + (key to "保存失败，请重试") },
+                )
+            }
+        }
+    }
+
     AutoOpenPluginAuthentication(authRequest, active, onAuthenticate)
     // 认证失败时暂停轮询，取消验证回到当前页后仍能阅读错误。
     val polling = page?.poll.takeIf { authRequest == null }
@@ -150,16 +184,39 @@ internal fun PluginPageRoute(
             error = error,
             values = values,
             fieldErrors = errors,
-            onValueChanged = { field, value ->
-                if (isActive && !submitting) {
-                    values = values + (field to value)
-                    errors = errors - field
-                }
-            },
+            onValueChanged = ::updateField,
             onAction = { action -> scope.launch { send(action, poll = false) } },
             onOpenMedia = onOpenMedia,
             onRetry = { retry++ },
         )
+    }
+}
+
+/** 应用持有保存协程，退出设置页后，已提交的修改仍按插件分别顺序写入。 */
+internal class PluginSettingWrites(
+    private val scope: CoroutineScope,
+    private val gateway: () -> PluginPageGateway?,
+) {
+    private val locks = mutableMapOf<String, Mutex>()
+
+    suspend fun awaitPending(pluginId: String) {
+        // 重进设置或打开读取同一插件设置的页面时，等之前提交的修改写入。
+        locks[pluginId]?.withLock {}
+    }
+
+    fun save(reference: PluginPageRef, key: String, value: String, onResult: (Result<Unit>) -> Unit) {
+        val lock = locks.getOrPut(reference.pluginId, ::Mutex)
+        // 在当前输入事件中开始排队，避免调度器改变连续输入的提交顺序。
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            lock.withLock {
+                val result = runCatchingCancellable {
+                    checkNotNull(gateway()) { "插件设置不可用" }.updateSetting(reference, key, value)
+                }.onFailure { failure ->
+                    logFailure("Plugin/${reference.pluginId}", failure) { "自动保存插件设置失败" }
+                }
+                onResult(result)
+            }
+        }
     }
 }
 

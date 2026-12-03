@@ -8,8 +8,6 @@ import com.muedsa.js.runtime.module.ExperimentalModuleApi
 import com.muedsa.js.runtime.module.ModuleTimingPhase
 import com.muedsa.plugscape.core.InstalledPlugin
 import com.muedsa.plugscape.core.PluginManager
-import com.muedsa.plugscape.plugin.api.PageEvent
-import com.muedsa.plugscape.plugin.api.PageResult
 import com.muedsa.plugscape.plugin.api.PluginError
 import com.muedsa.plugscape.plugin.api.PluginManifest
 import com.muedsa.plugscape.plugin.api.PluginPageRef
@@ -39,7 +37,6 @@ import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
-import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -77,8 +74,13 @@ class PluginInitTest {
             assertEquals(setOf("first:poster:1", "first:poster:2"), firstUses.toSet())
             assertEquals("1", data.storage.read(id)["starts"])
 
-            assertIs<PageResult.Close>(service.onPageEvent(settings, PageEvent("save", mapOf("layout" to "wide"))))
+            service.updateSetting(settings, "layout", "wide")
             assertEquals("first:wide:1", service.home(id).rows.single().title)
+            assertEquals("2", data.storage.read(id)["starts"])
+
+            // 重复提交同一个值时沿用已初始化的会话。
+            service.updateSetting(settings, "layout", "wide")
+            assertEquals("first:wide:2", service.home(id).rows.single().title)
             assertEquals("2", data.storage.read(id)["starts"])
 
             // 同版本号的新包也有独立安装目录。已排队的请求应使用当前激活的那个实例。

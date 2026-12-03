@@ -5,6 +5,9 @@ import com.muedsa.plugscape.core.DanmakuSettings
 import com.muedsa.plugscape.core.PluginExecutionSettings
 import com.muedsa.plugscape.plugin.api.ChannelRef
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Properties
 import kotlinx.serialization.json.Json
 
@@ -51,7 +54,6 @@ class DesktopSettingsStore(private val file: File) {
     }
 
     fun save(settings: AppSettings) {
-        file.parentFile?.mkdirs()
         val properties = Properties().apply {
             setProperty("danmaku.scalePercent", settings.danmaku.scalePercent.toString())
             setProperty("danmaku.screenPercent", settings.danmaku.screenPercent.toString())
@@ -68,6 +70,19 @@ class DesktopSettingsStore(private val file: File) {
             setProperty("home.pluginOrder", settings.homePluginOrder.joinToString(","))
             setProperty("home.channelSubscriptions", Json.encodeToString(settings.homeChannelSubscriptions))
         }
-        file.outputStream().use { properties.store(it, null) }
+        // 自动保存会频繁写入，先生成完整快照，再替换原文件，避免中途写入失败损坏旧设置。
+        val target = file.absoluteFile.toPath()
+        Files.createDirectories(target.parent)
+        val temporary = Files.createTempFile(target.parent, "settings-", ".tmp")
+        try {
+            Files.newOutputStream(temporary).use { properties.store(it, null) }
+            try {
+                Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
+            Files.deleteIfExists(temporary)
+        }
     }
 }

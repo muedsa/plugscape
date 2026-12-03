@@ -75,7 +75,7 @@ internal fun PluginPageScreen(
     error: String?,
     values: Map<String, String>,
     fieldErrors: Map<String, String>,
-    onValueChanged: (String, String) -> Unit,
+    onValueChanged: (PageField, String) -> Unit,
     onAction: (String) -> Unit,
     onOpenMedia: (String) -> Unit,
     onRetry: () -> Unit,
@@ -164,7 +164,7 @@ internal fun PluginPageScreen(
                                     isTv = isTv,
                                     enabled = controlsEnabled,
                                     readOnly = isTv && submitting,
-                                    onChange = { onValueChanged(field.key, it) },
+                                    onChange = { onValueChanged(field, it) },
                                 )
                             }
                             page.blocks.forEachIndexed { index, block ->

@@ -20,11 +20,14 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertTrue
 
 class PluginPageSessionTest {
     @Test
-    fun manifestSettingsCarryFormMetadataAndRestoreSelections() = runBlocking {
+    fun manifestSettingsAutosaveIndividualFieldsAndRestoreSelections() = runBlocking {
         val plugin = InstalledPlugin(
             Json.decodeFromString<PluginManifest>(
                 """
@@ -50,7 +53,10 @@ class PluginPageSessionTest {
         val data = PluginDataStores()
         val service = PluginContentService(manager, data = data)
         val settings = PluginPageRef(plugin.manifest.id, "settings")
-        val fields = service.getPage(settings).fields
+        val form = service.getPage(settings)
+        assertTrue(form.savesSettingsOnChange)
+        assertTrue(form.actions.isEmpty())
+        val fields = form.fields
         assertEquals(listOf("textarea", "checkbox", "multiselect"), fields.map { it.type })
         assertEquals(true, fields[0].required)
         assertEquals("填写备注", fields[0].placeholder)
@@ -58,7 +64,13 @@ class PluginPageSessionTest {
         assertEquals(listOf("hls", "mp4"), fields[2].options.map { it.value })
 
         val values = mapOf("note" to "第一行\n第二行", "flag" to "true", "formats" to """["hls","mp4"]""")
-        assertIs<PageResult.Close>(service.onPageEvent(settings, PageEvent("save", values)))
+        // 必填备注仍为空时也可以保存其他字段。随后更新备注，已写入的选择应该保留。
+        service.updateSetting(settings, "flag", "true")
+        service.updateSetting(settings, "note", "第一行")
+        service.updateSetting(settings, "formats", """["hls","mp4"]""")
+        service.updateSetting(settings, "note", "第一行\n第二行")
+        assertFailsWith<IllegalArgumentException> { service.updateSetting(settings, "unknown", "value") }
+        assertEquals(values, data.settings.read(settings.pluginId))
         val reopened = PluginContentService(manager, data = data).getPage(settings)
         assertEquals(values, reopened.fields.associate { it.key to it.default })
     }
@@ -117,7 +129,10 @@ class PluginPageSessionTest {
             val search = SearchCoordinator(manager, service)
             val page = PluginPageRef(first.manifest.id, "login")
             assertEquals(SourceSearchStatus.NEEDS_AUTH, search.search("测试", sourceId = page.pluginId).single().status)
-            assertEquals("测试登录", service.getPage(page).title)
+            val login = service.getPage(page)
+            assertEquals("测试登录", login.title)
+            assertFalse(login.savesSettingsOnChange)
+            assertEquals("submit", login.actions.single().id)
             assertIs<PageResult.Close>(service.onPageEvent(page, PageEvent("submit")))
             assertEquals("已登录", search.search("测试", sourceId = page.pluginId).single().items.single().title)
             assertEquals(

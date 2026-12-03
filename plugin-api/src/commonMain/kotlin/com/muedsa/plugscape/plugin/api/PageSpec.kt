@@ -2,6 +2,7 @@ package com.muedsa.plugscape.plugin.api
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 /** 插件声明的页面数据，可描述表单、二维码、链接和轮询动作。 */
 @Serializable
@@ -19,6 +20,8 @@ data class PageSpec(
     val status: String? = null,
     val blocks: List<PageBlock> = emptyList(),
     val state: Map<String, String> = emptyMap(),
+    /** 由宿主为清单生成的设置页启用逐项保存。插件脚本只能声明普通页面。 */
+    @Transient val savesSettingsOnChange: Boolean = false,
 )
 
 /** 插件可以按顺序组合内容区块。媒体点击交给宿主，使用当前插件的作品 ID。 */
