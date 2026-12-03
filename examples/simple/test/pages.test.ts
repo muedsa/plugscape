@@ -87,7 +87,7 @@ describe("示例自定义页面", () => {
     await expect(event("spotlight", "missing")).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 
-  it("打开性能测试页后按需运行两种库，并更新耗时结果", async () => {
+  it("打开性能测试页后对比两种库和宿主原生方法，并更新耗时结果", async () => {
     const performance = await page("performance");
     expect(performance).toMatchObject({ title: "性能测试", actions: [{ id: "run-benchmark", label: "开始测试" }] });
     expect(performance.blocks).toBeUndefined();
@@ -100,6 +100,9 @@ describe("示例自定义页面", () => {
       { type: "text", text: expect.stringMatching(/^SHA-256 · @noble\/hashes\n累计 (?:<1|\d+) ms/) },
       { type: "text", text: expect.stringMatching(/^AES-128-GCM 加密 · @noble\/ciphers\n累计 (?:<1|\d+) ms/) },
       { type: "text", text: expect.stringMatching(/^AES-128-GCM 解密 · @noble\/ciphers\n累计 (?:<1|\d+) ms/) },
+      { type: "text", text: expect.stringMatching(/^SHA-256 · 宿主原生\n累计 (?:<1|\d+) ms/) },
+      { type: "text", text: expect.stringMatching(/^AES-128-GCM 加密 · 宿主原生\n累计 (?:<1|\d+) ms/) },
+      { type: "text", text: expect.stringMatching(/^AES-128-GCM 解密 · 宿主原生\n累计 (?:<1|\d+) ms/) },
     ]);
   });
 });

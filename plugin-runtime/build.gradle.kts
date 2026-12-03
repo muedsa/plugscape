@@ -93,6 +93,7 @@ kotlin {
             implementation(libs.kotlinx.coroutines.core)
             implementation(libs.kotlinx.serialization.json)
             implementation(libs.ktor.client.core)
+            implementation(libs.ktor.client.websockets)
             implementation(libs.okio)
             implementation(libs.sqldelight.runtime)
             implementation(libs.sqldelight.coroutines)
@@ -100,9 +101,15 @@ kotlin {
         }
         androidMain.dependencies {
             implementation(libs.ktor.client.okhttp)
+            implementation(libs.jsoup)
+            implementation(libs.brotli.decoder)
+            implementation(libs.protobuf.java)
         }
         jvmMain.dependencies {
-            implementation(libs.ktor.client.java)
+            implementation(libs.ktor.client.okhttp)
+            implementation(libs.jsoup)
+            implementation(libs.brotli.decoder)
+            implementation(libs.protobuf.java)
         }
         commonTest.dependencies {
             implementation(libs.kotlin.test)
@@ -112,6 +119,8 @@ kotlin {
         jvmTest.dependencies {
             implementation(libs.kotlin.test)
             implementation(libs.sqldelight.sqliteDriver)
+            implementation(libs.ktor.server.cio)
+            implementation(libs.ktor.server.websockets)
         }
     }
 }

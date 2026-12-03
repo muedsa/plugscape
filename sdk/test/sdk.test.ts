@@ -8,17 +8,18 @@ afterEach(() => {
 });
 
 describe("sdk bridge", () => {
-  it("calls the host and parses the JSON response", async () => {
-    globals.__plugscape_call = async (method: string, payload: string) => {
+  it("calls the host with typed arguments and returns its JSON value", async () => {
+    globals.__plugscape_call = async (method: string, payload: [string, { responseType?: string }]) => {
       expect(method).toBe("http.fetch");
-      const { url, init } = JSON.parse(payload) as { url: string; init: { responseType?: string } };
+      const [url, init] = payload;
       expect(init.responseType).toBe("json");
-      return JSON.stringify({
+      return { value: {
         status: 200,
         headers: { "content-type": "application/json" },
+        headerValues: { "content-type": ["application/json"] },
         finalUrl: url,
-        jsonText: '{"ok":true}',
-      });
+        json: { ok: true },
+      } };
     };
 
     const response = await http.fetch("https://example.com/api", { responseType: "json" });

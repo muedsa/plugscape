@@ -13,6 +13,9 @@ export type SourceErrorCode =
   | "CAPABILITY_MISSING"
   | "UNIMPLEMENTED"
   | "HOST_UNAVAILABLE"
+  | "INVALID_ARGUMENT"
+  | "LIMIT_EXCEEDED"
+  | "CRYPTO_FAILED"
   | "UNKNOWN";
 
 /**

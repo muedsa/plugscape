@@ -18,8 +18,11 @@ import com.muedsa.plugscape.plugin.runtime.install.PluginVersionRecord
 import com.muedsa.plugscape.plugin.runtime.install.PluginVersionStore
 import com.muedsa.plugscape.plugin.runtime.install.VersionStatus
 import com.muedsa.plugscape.plugin.runtime.install.checkPackagePath
+import com.muedsa.plugscape.plugin.runtime.install.packageRelativePath
 import com.muedsa.plugscape.plugin.runtime.storage.FilePluginDataStore
 import io.ktor.client.HttpClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import okio.FileSystem
 import okio.Path
@@ -99,6 +102,11 @@ class DefaultPluginManager(
         logFailure("Plugin/${plugin.manifest.id}", failure) { "读取插件 ${plugin.version} 的入口脚本失败" }
     }.getOrThrow()
 
+    override suspend fun readAsset(plugin: InstalledPlugin, relativePath: String): ByteArray? {
+        val directory = installer.installedDirectory(plugin.manifest.id, plugin.installPath)
+        return readPackageAsset(directory, relativePath)
+    }
+
     fun installer(): PluginInstaller = installer
 
     override suspend fun setEnabled(pluginId: String, enabled: Boolean) {
@@ -152,6 +160,7 @@ class DefaultPluginManager(
             httpClientFactory = httpClientFactory,
             permissions = manifest.permissions,
             maxExecutionSteps = execution.maxSteps,
+            readAsset = { relativePath -> readPackageAsset(directory, relativePath) },
         )
         try {
             session.initialize()
@@ -178,6 +187,25 @@ class DefaultPluginManager(
         fileSystem.checkPackagePath(path)
         val text = fileSystem.read(path) { readUtf8() }
         return json.decodeFromString(PluginManifest.serializer(), text)
+    }
+
+    /** 使用入口文件相同的路径约束，按实际读到的字节限制资源大小。 */
+    private suspend fun readPackageAsset(directory: Path, relativePath: String): ByteArray? = withContext(Dispatchers.IO) {
+        val path = try {
+            directory.resolve(packageRelativePath(relativePath, "asset"), normalize = true)
+        } catch (_: InstallException) {
+            nativeArgument("插件资源路径无效")
+        }
+        if (fileSystem.metadataOrNull(path)?.isRegularFile != true) return@withContext null
+        try {
+            fileSystem.checkPackagePath(path)
+        } catch (_: InstallException) {
+            nativeArgument("插件资源必须位于当前包内")
+        }
+        fileSystem.read(path) {
+            if (request(NATIVE_BYTES_LIMIT.toLong() + 1)) nativeLimit("插件资源超过 8 MiB")
+            readByteArray()
+        }
     }
 
     private fun InstallOutcome.unwrap(): InstalledPlugin = when (this) {

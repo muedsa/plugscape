@@ -1,7 +1,6 @@
 import { SourceError } from "../errors.js";
 import type { Episode } from "../media.js";
 import type { SourceDefinition } from "../source.js";
-import { dispatchHostEvent } from "../websocket.js";
 
 /** 宿主从插件入口调用方法。保留 `this`，等待异步结果并编码成 JSON。 */
 async function invoke(source: SourceDefinition, method: string, argsJson: string): Promise<string> {
@@ -31,4 +30,3 @@ async function openDanmakuStream(
 const globals = globalThis as Record<string, unknown>;
 globals.__plugscape_invoke = invoke;
 globals.__plugscape_open_danmaku_stream = openDanmakuStream;
-globals.__plugscape_emit = dispatchHostEvent;

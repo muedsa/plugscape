@@ -3,20 +3,26 @@ package com.muedsa.plugscape.plugin.runtime
 import com.muedsa.plugscape.core.httpOriginForLog
 import com.muedsa.plugscape.core.logFailure
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.cookies.AcceptAllCookiesStorage
 import io.ktor.client.plugins.cookies.CookiesStorage
 import io.ktor.client.plugins.cookies.HttpCookies
 import io.ktor.client.plugins.timeout
+import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
+import io.ktor.client.plugins.websocket.WebSockets
+import io.ktor.client.plugins.websocket.webSocket
 import io.ktor.client.request.HttpSendPipeline
 import io.ktor.client.request.header
 import io.ktor.client.request.prepareRequest
 import io.ktor.client.request.setBody
+import io.ktor.client.request.url
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.Url
 import io.ktor.http.parseClientCookiesHeader
 import io.ktor.http.renderCookieHeader
 import io.ktor.util.AttributeKey
+import io.ktor.websocket.ChannelOverflow
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -33,11 +39,11 @@ import kotlin.time.TimeSource
 /**
  * 插件会话使用的 HTTP 客户端。同一插件的内容与页面调用可共用 Cookie 存储。
  *
- * Ktor 负责单次请求超时。流式读取正文并限制为 8 MiB，随后以文本或 Base64 返回给 SDK。
+ * Ktor 负责单次请求超时。流式读取正文并限制为 8 MiB，随后按调用所需解码。
  */
 class PluginHttpClient(
     client: HttpClient = createPlatformHttpClient(),
-    cookies: CookiesStorage = AcceptAllCookiesStorage(),
+    internal val cookies: CookiesStorage = AcceptAllCookiesStorage(),
     private val pluginId: String? = null,
 ) {
 
@@ -45,23 +51,41 @@ class PluginHttpClient(
     @Volatile
     internal var activeCallTiming: PluginCallTiming? = null
 
-    private val baseClient = client
-    private val followClient = configureClient(cookies)
-    // Ktor 按客户端配置重定向。两个实例共用引擎和 Cookie，存储只由 followClient 关闭。
-    private val manualClient = configureClient(
-        cookies = object : CookiesStorage by cookies {
-            override fun close() = Unit
-        },
-        manualRedirect = true,
-    )
+    private val normal = Transport(client)
+    private val ipv4 = lazy {
+        val factory = client.attributes.getOrNull(Ipv4ClientFactory)
+            ?: throw NativeCallError("CAPABILITY_MISSING", "当前 HTTP 引擎没有 IPv4 连接池")
+        Transport(factory())
+    }
+
+    private inner class Transport(val base: HttpClient) {
+        val follow = configureClient(base, manualRedirect = false)
+        val manual = configureClient(base, manualRedirect = true)
+
+        fun close() {
+            manual.close()
+            follow.close()
+            base.close()
+        }
+    }
 
     private fun configureClient(
-        cookies: CookiesStorage,
-        manualRedirect: Boolean = false,
-    ): HttpClient = baseClient.config {
+        base: HttpClient,
+        manualRedirect: Boolean,
+    ): HttpClient = base.config {
         if (manualRedirect) followRedirects = false
+        install(HttpTimeout)
         install(HttpCookies) {
-            storage = cookies
+            // 自动/手动重定向与 IPv4 连接池共用同一份 Cookie 状态。
+            storage = object : CookiesStorage by cookies { override fun close() = Unit }
+        }
+        install(WebSockets) {
+            // OkHttp 的帧大小校验由 NativeSockets 在交付前执行。
+            channels {
+                // OkHttp 从监听器投递帧，不能挂起。队列满时交付可识别的错误。
+                incoming = bounded(capacity = 16, onOverflow = ChannelOverflow.CLOSE)
+                outgoing = bounded(capacity = 4)
+            }
         }
         expectSuccess = false
     }.apply {
@@ -87,12 +111,62 @@ class PluginHttpClient(
         val bodyBytes = init["bodyBase64"]?.jsonPrimitive?.contentOrNull?.let { Base64.decode(it) }
         val timeoutMs = init["timeoutMs"]?.jsonPrimitive?.longOrNull ?: DEFAULT_TIMEOUT_MS
         val responseType = init["responseType"]?.jsonPrimitive?.contentOrNull ?: "text"
-        val client = if (init["redirect"]?.jsonPrimitive?.contentOrNull == "manual") manualClient else followClient
+        return try {
+            exchange(
+                url, method, headers?.mapValues { it.value.jsonPrimitive.contentOrNull }.orEmpty(),
+                bodyBytes ?: bodyText, timeoutMs, init["redirect"]?.jsonPrimitive?.contentOrNull == "manual", null,
+            ) { response ->
+                buildJsonObject {
+                    put("status", response.status)
+                    putJsonObject("headers") { response.headers.forEach { (name, values) -> put(name, values.joinToString(",")) } }
+                    put("finalUrl", response.finalUrl)
+                    when (responseType) {
+                        "json" -> put("jsonText", response.body.decodeToString())
+                        "bytes" -> put("bytesBase64", Base64.encode(response.body))
+                        else -> put("text", response.body.decodeToString())
+                    }
+                }.toString()
+            }
+        } catch (_: ResponseBodyTooLarge) {
+            error("PARSE", "response body exceeds $MAX_BODY_BYTES bytes")
+        }
+    }
+
+    internal suspend fun <T> fetch(url: String, options: NativeObject, transform: (NativeResponse) -> T): T {
+        val method = options["method"]?.nativeString("method")?.uppercase() ?: "GET"
+        val headers = options["headers"]?.nativeObject("headers")?.mapValues { it.value.nativeString("header") }.orEmpty()
+        val timeout = options["timeoutMs"]?.nativeInt("timeoutMs", 1..Int.MAX_VALUE)?.toLong() ?: DEFAULT_TIMEOUT_MS
+        val manual = when (options["redirect"]) {
+            null, "follow" -> false
+            "manual" -> true
+            else -> nativeArgument("redirect 应为 follow 或 manual")
+        }
+        return exchange(url, method, headers, options["body"], timeout, manual, options["ipFamily"], transform)
+    }
+
+    private fun transport(family: Any?): Transport = when (family) {
+        null, "auto" -> normal
+        "ipv4" -> ipv4.value
+        else -> nativeArgument("ipFamily 应为 auto 或 ipv4")
+    }
+
+    private suspend fun <T> exchange(
+        url: String,
+        method: String,
+        headers: Map<String, String?>,
+        body: Any?,
+        timeoutMs: Long,
+        manual: Boolean,
+        family: Any?,
+        transform: (NativeResponse) -> T,
+    ): T {
+        val transport = transport(family)
+        val client = if (manual) transport.manual else transport.follow
 
         val request = client.prepareRequest(url) {
             this.method = HttpMethod(method)
-            headers?.forEach { (key, value) ->
-                value.jsonPrimitive.contentOrNull?.let { text ->
+            headers.forEach { (key, value) ->
+                value?.let { text ->
                     if (key.equals(HttpHeaders.Cookie, ignoreCase = true)) {
                         if (text.isNotBlank()) attributes.put(EXPLICIT_COOKIE, ExplicitCookie(this.url.build(), text))
                     } else {
@@ -103,9 +177,11 @@ class PluginHttpClient(
             timeout {
                 requestTimeoutMillis = timeoutMs
             }
-            when {
-                bodyBytes != null -> setBody(bodyBytes)
-                bodyText != null -> setBody(bodyText)
+            when (body) {
+                is ByteArray -> setBody(body)
+                is String -> setBody(body)
+                null -> Unit
+                else -> nativeArgument("请求正文必须为字符串或 Uint8Array")
             }
         }
         val timing = currentCoroutineContext()[PluginCallTiming]
@@ -131,25 +207,13 @@ class PluginHttpClient(
                     logFailure("Plugin/${pluginId ?: "HTTP"}") {
                         "http.fetch $method ${httpOriginForLog(response.call.request.url.toString())} 响应超过 $MAX_BODY_BYTES 字节"
                     }
-                    return@execute error("PARSE", "response body exceeds $MAX_BODY_BYTES bytes")
+                    throw ResponseBodyTooLarge(MAX_BODY_BYTES)
                 }
                 // 直接复用已读正文的长度。计时不复制缓冲区，也不需要读取任何额外内容。
                 bodyBytesRead = bytes.size
                 measurePluginStage(timing != null, { responseEncoding = it }) {
-                    buildJsonObject {
-                        put("status", status)
-                        putJsonObject("headers") {
-                            response.headers.entries().forEach { (name, values) ->
-                                put(name, values.joinToString(","))
-                            }
-                        }
-                        put("finalUrl", response.call.request.url.toString())
-                        when (responseType) {
-                            "json" -> put("jsonText", bytes.decodeToString())
-                            "bytes" -> put("bytesBase64", Base64.encode(bytes))
-                            else -> put("text", bytes.decodeToString())
-                        }
-                    }.toString()
+                    transform(NativeResponse(status, response.headers.entries().associate { it.key to it.value },
+                        response.call.request.url.toString(), bytes))
                 }
             }
         } finally {
@@ -160,10 +224,36 @@ class PluginHttpClient(
         }
     }
 
+    internal suspend fun webSocket(
+        address: String,
+        options: NativeObject,
+        use: suspend DefaultClientWebSocketSession.() -> Unit,
+    ) {
+        val client = transport(options["ipFamily"]).follow
+        val protocols = options["protocols"]?.nativeList("protocols")?.map { it.nativeString("protocol") }.orEmpty()
+        val headers = options["headers"]?.nativeObject("headers").orEmpty()
+        if (!address.startsWith("ws://", true) && !address.startsWith("wss://", true)) nativeArgument("需要 ws 或 wss 地址")
+        // 在调用者的协程内持有 Upgrade 请求，让握手超时和会话回收同时结束传输。
+        client.webSocket(
+            request = {
+                url(address)
+                for ((key, value) in headers) {
+                    val text = value.nativeString("header")
+                    if (key.equals(HttpHeaders.Cookie, true)) {
+                        val target = url.build()
+                        attributes.put(EXPLICIT_COOKIE, ExplicitCookie(target, text))
+                    } else header(key, text)
+                }
+                if (protocols.isNotEmpty()) header("Sec-WebSocket-Protocol", protocols.joinToString(", "))
+            },
+            block = use,
+        )
+    }
+
     fun close() {
-        manualClient.close()
-        followClient.close()
-        baseClient.close()
+        normal.close()
+        if (ipv4.isInitialized()) ipv4.value.close()
+        cookies.close()
     }
 
     private fun error(code: String, message: String): String = buildJsonObject {
@@ -179,4 +269,18 @@ class PluginHttpClient(
         const val DEFAULT_TIMEOUT_MS = 20_000L
         const val MAX_BODY_BYTES = 8L * 1024 * 1024
     }
+}
+
+internal data class NativeResponse(val status: Int, val headers: Map<String, List<String>>, val finalUrl: String, val body: ByteArray) {
+    fun metadata(): NativeObject = mapOf(
+        "status" to status,
+        "headers" to headers.mapValues { it.value.joinToString(",") },
+        "headerValues" to headers.mapKeys { it.key.lowercase() },
+        "finalUrl" to finalUrl,
+    )
+
+    fun headerEncoding(): String? = headers.entries.firstOrNull { it.key.equals(HttpHeaders.ContentType, true) }
+        ?.value?.firstOrNull()?.let { value ->
+            runCatching { io.ktor.http.ContentType.parse(value).parameter("charset") }.getOrNull()
+        }
 }

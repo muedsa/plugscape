@@ -1,8 +1,8 @@
 import { SourceError, type SourceErrorCode } from "../errors.js";
 
-type HostCall = (method: string, payloadJson: string) => Promise<string> | string;
+type HostCall = (method: string, payload: string | readonly unknown[]) => unknown;
 
-/** App 和测试宿主都通过同一全局函数接收 JSON 请求。 */
+/** App 和测试宿主通过同一全局函数接收 SDK 请求。 */
 export function hostCall(): HostCall {
   const call = (globalThis as Record<string, unknown>).__plugscape_call;
   if (typeof call !== "function") {
@@ -24,8 +24,17 @@ interface HostError {
 /** 兼容同步和异步宿主响应，并把错误对象恢复为插件侧的 `SourceError`。 */
 export async function call<T>(method: string, payload: unknown = {}): Promise<T> {
   const raw = await hostCall()(method, JSON.stringify(payload));
-  const data = raw === "" || raw == null ? null : JSON.parse(raw);
-  if (data && typeof data === "object" && (data as HostError).__error) {
+  const data = typeof raw === "string" && raw !== "" ? JSON.parse(raw) : null;
+  return unwrap<T>(data);
+}
+
+/** 类型化方法直接接收 JS 值，字符串和 Uint8Array 保留原有类型。 */
+export async function callNative<T>(method: string, args: readonly unknown[]): Promise<T> {
+  return unwrap<{ value: T }>(await hostCall()(method, args)).value;
+}
+
+function unwrap<T>(data: unknown): T {
+  if (data && typeof data === "object" && (data as HostError).__error === true) {
     const error = data as HostError;
     throw new SourceError((error.code as SourceErrorCode) ?? "UNKNOWN", error.message ?? "host error", {
       retryAfterMs: error.retryAfterMs,
@@ -35,23 +44,4 @@ export async function call<T>(method: string, payload: unknown = {}): Promise<T>
     });
   }
   return data as T;
-}
-
-/** 二进制内容以 Base64 放入 JSON 消息，HTTP 和 WebSocket 共用此编码。 */
-export function encodeBase64(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary);
-}
-
-export function decodeBase64(text: string): Uint8Array {
-  const fromBase64 = (Uint8Array as unknown as { fromBase64?: (value: string) => Uint8Array })
-    .fromBase64;
-  if (typeof fromBase64 === "function") return fromBase64(text);
-  const binary = atob(text);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) {
-    bytes[index] = binary.charCodeAt(index);
-  }
-  return bytes;
 }

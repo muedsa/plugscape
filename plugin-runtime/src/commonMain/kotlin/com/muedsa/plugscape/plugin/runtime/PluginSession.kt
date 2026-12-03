@@ -65,6 +65,7 @@ class PluginSession(
     private val settingDefaults: Map<String, String> = emptyMap(),
     private val permissions: Set<PluginPermission> = emptySet(),
     private val maxExecutionSteps: Long? = PluginExecutionSettings.Default.maxSteps,
+    private val readAsset: suspend (String) -> ByteArray? = { null },
 ) {
 
     private var engine: Engine? = null
@@ -72,6 +73,7 @@ class PluginSession(
     private var invoke: JSValue? = null
     private var sessionScope: CoroutineScope? = null
     private var httpClient: PluginHttpClient? = null
+    private var sdkModule: PluginSdkModule? = null
     private var started = false
     private val executionLock = Mutex()
 
@@ -110,6 +112,16 @@ class PluginSession(
             limits = EngineLimits(maxSteps = maxExecutionSteps),
         )
         val http = PluginHttpClient(httpClientFactory(), cookies = cookies, pluginId = pluginId)
+        val sdk = PluginSdkModule(
+            engine = createdEngine,
+            http = http,
+            scope = scope,
+            pluginId = pluginId,
+            data = data,
+            settingDefaults = settingDefaults,
+            permissions = permissions,
+            readAsset = readAsset,
+        )
 
         try {
             createdEngine.install(HostModule(createdEngine.eventLoop, createdEngine.host.console))
@@ -122,17 +134,7 @@ class PluginSession(
                 writable = false,
                 configurable = false,
             )
-            createdEngine.install(
-                PluginSdkModule(
-                    engine = createdEngine,
-                    http = http,
-                    scope = scope,
-                    pluginId = pluginId,
-                    data = data,
-                    settingDefaults = settingDefaults,
-                    permissions = permissions,
-                ),
-            )
+            createdEngine.install(sdk)
 
             val (defaultExport, invokeFunction, hasInit) = executeBounded("插件入口", client = http) {
                 val namespace = createdEngine.runModule(
@@ -159,10 +161,12 @@ class PluginSession(
             invoke = invokeFunction
             sessionScope = scope
             httpClient = http
+            sdkModule = sdk
             hasInitializer = hasInit
         } catch (error: Throwable) {
             reportExecutionFailure("加载入口 $entryName", error)
             scope.cancel()
+            sdk.close()
             http.close()
             withContext(NonCancellable) { createdEngine.close() }
             throw error
@@ -381,10 +385,12 @@ class PluginSession(
         return Json.decodeFromString(encoded.value)
     }
 
-    /** 先停止宿主异步任务并关闭 HTTP，再在取消状态下也能清理 JS 引擎。 */
+    /** 先停止宿主异步任务、连接和 HTTP，再在取消状态下也能清理 JS 引擎。 */
     suspend fun close() {
         sessionScope?.cancel()
         sessionScope = null
+        sdkModule?.close()
+        sdkModule = null
         httpClient?.close()
         httpClient = null
         engine?.let { withContext(NonCancellable) { it.close() } }

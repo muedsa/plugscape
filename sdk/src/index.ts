@@ -7,6 +7,10 @@
 import "./internal/dispatch.js";
 
 export * from "./discovery.js";
+export * from "./binary.js";
+export * from "./cookies.js";
+export * from "./crypto.js";
+export { dom, type DomDocument, type DomField, type DomNode, type DomOptions, type DomQuery, type DomQueries, type DomResult, type DomRow } from "./dom.js";
 export * from "./errors.js";
 export * from "./http.js";
 export * from "./media.js";
@@ -14,4 +18,4 @@ export * from "./pages.js";
 export * from "./playback.js";
 export * from "./source.js";
 export { log, secrets, settings, storage } from "./host.js";
-export { ws, type WebSocketHandle } from "./websocket.js";
+export { ws, type WebSocketHandle, type WebSocketOptions } from "./websocket.js";

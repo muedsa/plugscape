@@ -45,6 +45,9 @@ interface PluginManager {
     /** 与调用方已读取的清单来自同一安装实例，避免版本切换时混用入口和设置。 */
     fun entrySource(plugin: InstalledPlugin): String = entrySource(plugin.manifest.id)
 
+    /** 读取该安装实例随包分发的资源，缺少文件时返回 null。 */
+    suspend fun readAsset(plugin: InstalledPlugin, relativePath: String): ByteArray? = null
+
     suspend fun setEnabled(pluginId: String, enabled: Boolean)
 
     suspend fun setGlobalSearch(pluginId: String, enabled: Boolean)

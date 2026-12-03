@@ -222,7 +222,10 @@ class ExampleBundleTest {
             )
             assertTrue(assertNotNull(benchmarkResult.page.status).startsWith("计算总耗时"))
             assertEquals(
-                listOf("SHA-256 · @noble/hashes", "AES-128-GCM 加密 · @noble/ciphers", "AES-128-GCM 解密 · @noble/ciphers"),
+                listOf(
+                    "SHA-256 · @noble/hashes", "AES-128-GCM 加密 · @noble/ciphers", "AES-128-GCM 解密 · @noble/ciphers",
+                    "SHA-256 · 宿主原生", "AES-128-GCM 加密 · 宿主原生", "AES-128-GCM 解密 · 宿主原生",
+                ),
                 benchmarkResult.page.blocks.map { assertIs<PageBlock.Text>(it).text.substringBefore('\n') },
             )
 

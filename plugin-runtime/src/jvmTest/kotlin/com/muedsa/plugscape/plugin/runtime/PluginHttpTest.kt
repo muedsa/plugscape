@@ -272,7 +272,7 @@ class PluginHttpTest {
             suspend fun fetch(vararg args: String) =
                 Json.parseToJsonElement(session.call("search", Json.encodeToString(args.toList()))).jsonObject
 
-            val metadata = setOf("status", "headers", "finalUrl")
+            val metadata = setOf("status", "headers", "headerValues", "finalUrl")
             val textResponse = fetch("/json")
             assertEquals(metadata + "text", textResponse.keys)
             assertEquals(text, textResponse.getValue("text").jsonPrimitive.content)

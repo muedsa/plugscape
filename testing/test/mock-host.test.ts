@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { defineSource, http, settings, storage } from "@plugscape/sdk";
-import { createMockHost } from "../src/index";
+import { SourceError, assets, compression, cookies, defineSource, http, settings, storage, ws } from "@plugscape/sdk";
+import { createMockHost, type MockWebSocketEvent } from "../src/index";
 
 const source = defineSource({
   async search(query: string) {
@@ -63,6 +63,7 @@ describe("mock host", () => {
       await expect(http.fetch(url, { redirect: "manual" })).resolves.toEqual({
         status: 302,
         headers: { Location: "/target" },
+        headerValues: { location: ["/target"] },
         finalUrl: url,
         text: "",
       });
@@ -77,7 +78,7 @@ describe("mock host", () => {
     const data = { title: "示例视频" };
     const bytes = Uint8Array.of(0, 255, 127);
     const host = createMockHost({ http: () => ({ json: data }) });
-    const metadata = { status: 200, headers: {}, finalUrl: url };
+    const metadata = { status: 200, headers: {}, headerValues: {}, finalUrl: url };
 
     try {
       await expect(http.fetch(url)).resolves.toEqual({ ...metadata, text: JSON.stringify(data) });
@@ -104,6 +105,94 @@ describe("mock host", () => {
 
       host.http.setHandler(() => ({ body: '{"title":undefined}' }));
       await expect(http.fetch(url, { responseType: "json" })).rejects.toMatchObject({ code: "PARSE" });
+    } finally {
+      host.restore();
+    }
+  });
+
+  it("保留表单多值和 Set-Cookie，并将最终 HTML 地址交给 DOM fixture", async () => {
+    const url = "https://example.com/auth/start";
+    const finalUrl = "https://example.com/auth/challenge";
+    const queries = { links: { select: "a", fields: { href: { read: "attr", attr: "href" } } } } as const;
+    const host = createMockHost({
+      http: () => ({
+        body: '<a href="target">ok</a>',
+        finalUrl,
+        headers: { "Set-Cookie": ["session=root; Path=/", "session=auth; Path=/auth"] },
+      }),
+      native: {
+        "dom.extract": ([body, options, parser]) => {
+          expect(new TextDecoder().decode(body as Uint8Array)).toContain('href="target"');
+          expect(options).toEqual(queries);
+          expect(parser).toMatchObject({ baseUrl: finalUrl });
+          return { links: [{ href: "target" }] };
+        },
+      },
+    });
+    try {
+      const result = await http.fetchDom(url, {
+        request: { method: "POST", body: { kind: "form", fields: [["tag", "1"], ["tag", "2"]] } },
+        queries,
+      });
+      expect(result.data).toEqual({ links: [{ href: "target" }] });
+      expect(result.headerValues["set-cookie"]).toHaveLength(2);
+      expect(host.http.requests[0]).toMatchObject({ method: "POST", body: "tag=1&tag=2", responseType: "dom" });
+      expect(await cookies.get(finalUrl, "session")).toMatchObject({ value: "auth", path: "/auth" });
+      await http.fetch(finalUrl);
+      expect(host.http.requests[1].headers.Cookie).toBe("session=auth; session=root");
+    } finally {
+      host.restore();
+    }
+  });
+
+  it("返回独立的资源副本，并按解压后的大小拒绝超限输出", async () => {
+    const host = createMockHost({ assets: { "sample/bytes.bin": Uint8Array.of(1, 2, 3) } });
+    try {
+      const data = await assets.readBytes("sample/bytes.bin");
+      data[0] = 99;
+      expect(await assets.readBytes("sample/bytes.bin")).toEqual(Uint8Array.of(1, 2, 3));
+      await expect(assets.readBytes("../sample/bytes.bin")).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      const packed = await compression.compress("zlib", data);
+      await expect(compression.decompress("zlib", packed, { maxOutputBytes: 2 })).rejects.toMatchObject({ code: "LIMIT_EXCEEDED" });
+      expect(await compression.decompress("zlib", packed)).toEqual(data);
+    } finally {
+      host.restore();
+    }
+  });
+
+  it("按顺序交付 WebSocket 的首帧、二进制帧和关闭事件", async () => {
+    const events: MockWebSocketEvent[] = [
+      { type: "message", data: "welcome" },
+      { type: "message", data: Uint8Array.of(2, 255) },
+      { type: "close", code: 4001, reason: "done" },
+    ];
+    const sent: Array<string | Uint8Array> = [];
+    const host = createMockHost({
+      websocket: (url, options) => {
+        expect(url).toBe("wss://example.com/live");
+        expect(options.protocols).toEqual(["fixture"]);
+        return {
+          next() {
+            const event = events.shift();
+            if (!event) throw new SourceError("NETWORK", "stream ended");
+            return event;
+          },
+          send: (data) => { sent.push(data); },
+        };
+      },
+    });
+    try {
+      const socket = await ws.connect("wss://example.com/live", { protocols: ["fixture"] });
+      await socket.send("subscribe");
+      const messages: Array<string | Uint8Array> = [];
+      const close = new Promise<{ code: number; reason: string }>((resolve, reject) => {
+        socket.onMessage((data) => { messages.push(data); });
+        socket.onError(reject);
+        socket.onClose((code, reason) => resolve({ code, reason }));
+      });
+      await expect(close).resolves.toEqual({ code: 4001, reason: "done" });
+      expect(messages).toEqual(["welcome", Uint8Array.of(2, 255)]);
+      expect(sent).toEqual(["subscribe"]);
     } finally {
       host.restore();
     }

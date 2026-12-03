@@ -421,6 +421,7 @@ class PluginContentService(
             settingDefaults = settingDefaults(plugin),
             permissions = plugin.manifest.permissions,
             maxExecutionSteps = executionSettings.maxSteps,
+            readAsset = { relativePath -> manager.readAsset(plugin, relativePath) },
         )
         try {
             measurePluginStage(timing != null, { timing?.entryLoadTime = it }) { session.initialize() }

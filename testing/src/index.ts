@@ -1,4 +1,10 @@
-import type { HttpRequestInit, SourceDefinition } from "@plugscape/sdk";
+import { SourceError, type DomOptions, type HttpRequestInit, type SourceDefinition } from "@plugscape/sdk";
+import {
+  builtinNative, decodeText, MAX_BYTES, missing, MockCookies, MockSockets, toHeader,
+  type MockNativeHandlers, type MockWebSocketFactory,
+} from "./native.js";
+
+export type { MockNativeHandlers, MockWebSocket, MockWebSocketEvent, MockWebSocketFactory } from "./native.js";
 
 export interface MockRequest {
   method: string;
@@ -7,13 +13,16 @@ export interface MockRequest {
   body?: string | Uint8Array;
   /** 插件选择的重定向模式，供模拟响应处理器判断。 */
   redirect: NonNullable<HttpRequestInit["redirect"]>;
-  /** SDK 请求的响应模式，省略选项时为 `text`。 */
-  responseType: NonNullable<HttpRequestInit["responseType"]>;
+  /** SDK 请求的响应模式，直接读取 DOM 的请求为 `dom`。 */
+  responseType: NonNullable<HttpRequestInit["responseType"]> | "dom";
+  ipFamily: NonNullable<HttpRequestInit["ipFamily"]>;
 }
 
 export interface MockResponse {
   status?: number;
-  headers?: Record<string, string>;
+  headers?: Record<string, string | readonly string[]>;
+  /** 跟随重定向时可由 fixture 指定实际地址。 */
+  finalUrl?: string;
   /** 当未提供原始正文时，将此值序列化为 JSON 文本。 */
   json?: unknown;
   /** 原始文本正文的便捷写法。 */
@@ -22,9 +31,12 @@ export interface MockResponse {
   body?: string | Uint8Array;
 }
 
-/** 为单次测试提供 HTTP 响应处理器，以及独立的存储和凭据初值。 */
+/** 为单次测试提供连接、原生方法与插件包资源的 fixture，以及独立的存储初值。 */
 export interface MockHostOptions {
   http?: (request: MockRequest) => MockResponse | Promise<MockResponse>;
+  websocket?: MockWebSocketFactory;
+  native?: MockNativeHandlers;
+  assets?: Record<string, Uint8Array>;
   storage?: Record<string, unknown>;
   secrets?: Record<string, string>;
   settings?: Record<string, string>;
@@ -45,7 +57,6 @@ export interface MockHost {
 type Globals = Record<string, unknown>;
 
 const globals = globalThis as Globals;
-const MAX_BODY_BYTES = 8 * 1024 * 1024;
 
 function errorEnvelope(code: string, message: string): string {
   return JSON.stringify({ __error: true, code, message });
@@ -57,7 +68,6 @@ function errorEnvelope(code: string, message: string): string {
  */
 export function createMockHost(options: MockHostOptions = {}): MockHost {
   const previousCall = globals.__plugscape_call;
-  const previousEmit = globals.__plugscape_emit;
 
   const values = new Map<string, string>();
   for (const [key, value] of Object.entries(options.storage ?? {})) {
@@ -68,48 +78,14 @@ export function createMockHost(options: MockHostOptions = {}): MockHost {
   const initializations = new WeakMap<SourceDefinition, Promise<void>>();
   const requests: MockRequest[] = [];
   const logEntries: Array<{ level: string; message: string }> = [];
+  const jar = new MockCookies();
+  const sockets = new MockSockets(options.websocket);
   let httpHandler = options.http;
 
-  const dispatch = async (method: string, payloadJson: string): Promise<string> => {
+  const dispatchLegacy = async (method: string, payloadJson: string): Promise<string> => {
     const payload = (payloadJson ? JSON.parse(payloadJson) : {}) as Record<string, any>;
 
     switch (method) {
-      case "http.fetch": {
-        const init = payload.init ?? {};
-        const request: MockRequest = {
-          method: String(init.method ?? "GET").toUpperCase(),
-          url: String(payload.url ?? ""),
-          headers: (init.headers ?? {}) as Record<string, string>,
-          body: typeof init.bodyBase64 === "string"
-            ? new Uint8Array(Buffer.from(init.bodyBase64, "base64"))
-            : typeof init.body === "string" ? init.body : undefined,
-          redirect: init.redirect === "manual" ? "manual" : "follow",
-          responseType: init.responseType === "json" || init.responseType === "bytes"
-            ? init.responseType : "text",
-        };
-        requests.push(request);
-        if (!httpHandler) {
-          return errorEnvelope("NETWORK", `mock host has no http handler for ${request.url}`);
-        }
-        const response = await httpHandler(request);
-        const raw = response.body ?? response.text ?? (JSON.stringify(response.json) ?? "");
-        const bytes = typeof raw === "string" ? Buffer.from(raw, "utf8") : Buffer.from(raw);
-        if (bytes.length > MAX_BODY_BYTES) {
-          return errorEnvelope("PARSE", `response body exceeds ${MAX_BODY_BYTES} bytes`);
-        }
-        const metadata = {
-          status: response.status ?? 200,
-          headers: response.headers ?? {},
-          finalUrl: request.url,
-        };
-        if (request.responseType === "bytes") {
-          return JSON.stringify({ ...metadata, bytesBase64: bytes.toString("base64") });
-        }
-        const text = bytes.toString("utf8");
-        const body = request.responseType === "json" ? { jsonText: text } : { text };
-        return JSON.stringify({ ...metadata, ...body });
-      }
-
       case "storage.get": {
         const raw = values.get(String(payload.key));
         return JSON.stringify({ value: raw === undefined ? null : JSON.parse(raw) });
@@ -150,22 +126,115 @@ export function createMockHost(options: MockHostOptions = {}): MockHost {
         return "null";
       }
 
-      case "ws.connect": {
-        return JSON.stringify({ id: "mock-socket-1" });
-      }
-      case "ws.send":
-      case "ws.close": {
-        return "null";
-      }
-
       default:
         return errorEnvelope("UNIMPLEMENTED", `mock host does not implement ${method}`);
     }
   };
 
-  globals.__plugscape_call = dispatch;
-  globals.__plugscape_emit = () => undefined;
+  async function native(method: string, args: readonly unknown[]): Promise<unknown> {
+    if (options.native && Object.hasOwn(options.native, method)) return options.native[method](args);
+    if (method === "http.fetch" || method === "http.fetchDom") return request(method, args);
+    if (method.startsWith("cookies.")) return jar.dispatch(method, args);
+    if (method.startsWith("ws.")) return sockets.dispatch(method, args);
+    if (method === "assets.readBytes") {
+      const path = String(args[0]).replaceAll("\\", "/");
+      if (path.startsWith("/") || path.split("/").some((part) => part === ".." || part.includes(":"))) {
+        throw new SourceError("INVALID_ARGUMENT", "插件资源路径无效");
+      }
+      const name = path.split("/").filter((part) => part !== "" && part !== ".").join("/");
+      const value = options.assets && Object.hasOwn(options.assets, name) ? options.assets[name] : undefined;
+      if (!value) throw new SourceError("NOT_FOUND", "插件资源不存在");
+      if (value.length > MAX_BYTES) throw new SourceError("LIMIT_EXCEEDED", "插件资源超过 8 MiB");
+      return new Uint8Array(value);
+    }
+    return builtinNative(method, args);
+  }
 
+  async function request(method: string, args: readonly unknown[]): Promise<unknown> {
+    const init = (args[1] ?? {}) as HttpRequestInit;
+    const url = String(args[0]);
+    const headers = { ...init.headers };
+    const explicitKey = Object.keys(headers).find((name) => name.toLowerCase() === "cookie") ?? "Cookie";
+    const explicit = headers[explicitKey];
+    const names = new Set(explicit?.split(";").map((part) => part.trim().split("=", 1)[0]));
+    const automatic = jar.list(url).filter((cookie) => !names.has(cookie.name)).map(toHeader);
+    if (automatic.length) headers[explicitKey] = (explicit ? [explicit, ...automatic] : automatic).join("; ");
+    const responseType = method === "http.fetchDom" ? "dom" : init.responseType ?? "text";
+    const input: MockRequest = {
+      method: (init.method ?? "GET").toUpperCase(), url, headers,
+      body: init.body instanceof Uint8Array ? new Uint8Array(init.body) : typeof init.body === "string" ? init.body : undefined,
+      redirect: init.redirect ?? "follow", responseType, ipFamily: init.ipFamily ?? "auto",
+    };
+    requests.push(input);
+    if (!httpHandler) throw new SourceError("NETWORK", `mock host has no http handler for ${url}`);
+    const response = await httpHandler(input);
+    const raw = response.body ?? response.text ?? (JSON.stringify(response.json) ?? "");
+    const data = typeof raw === "string" ? Buffer.from(raw, "utf8") : Buffer.from(raw);
+    if (data.length > MAX_BYTES) throw new SourceError("PARSE", `response body exceeds ${MAX_BYTES} bytes`);
+
+    const entries = Object.entries(response.headers ?? {}).map(([name, value]) =>
+      [name, typeof value === "string" ? [value] : [...value]] as const,
+    );
+    const headerValues: Record<string, string[]> = {};
+    for (const [name, values] of entries) {
+      const key = name.toLowerCase();
+      // 允许 HTTP fixture 使用服务端实际发送的名称与重复值。
+      Object.defineProperty(headerValues, key, {
+        value: [...(Object.hasOwn(headerValues, key) ? headerValues[key] : []), ...values],
+        enumerable: true, configurable: true,
+      });
+    }
+    const metadata = {
+      status: response.status ?? 200,
+      headers: Object.fromEntries(entries.map(([name, values]) => [name, values.join(",")])),
+      headerValues,
+      finalUrl: input.redirect === "manual" ? url : response.finalUrl ?? url,
+    };
+    for (const value of headerValues["set-cookie"] ?? []) {
+      try {
+        jar.set(metadata.finalUrl, value);
+      } catch (cause) {
+        // 自动接收时忽略服务端发送的越域或格式错误的 Cookie。
+        if (!(cause instanceof SourceError)) throw cause;
+      }
+    }
+    if (responseType === "bytes") return { ...metadata, bytes: new Uint8Array(data) };
+    const declared = /charset\s*=\s*"?([^";\s]+)/i.exec(headerValues["content-type"]?.[0] ?? "")?.[1];
+    if (responseType === "dom") {
+      const parser = (args[2] ?? {}) as DomOptions;
+      const queries = args[3];
+      const field = queries == null ? "document" : "data";
+      if (!data.length || (args[4] !== "any" && (metadata.status < 200 || metadata.status > 299))) {
+        return { ...metadata, [field]: null };
+      }
+      const parseOptions = { ...parser, charset: parser.charset ?? init.charset ?? "auto", baseUrl: parser.baseUrl ?? metadata.finalUrl };
+      const source = new Uint8Array(data);
+      const value = queries == null
+        ? await native("dom.parse", [source, parseOptions])
+        : await native("dom.extract", [source, queries, parseOptions]);
+      return { ...metadata, [field]: value };
+    }
+    const auto = init.charset === "auto";
+    const charset = auto ? detectEncoding(data, declared) : init.charset ?? "utf-8";
+    const text = decodeText(data, charset, false, auto);
+    if (responseType === "text") return { ...metadata, text };
+    try {
+      return { ...metadata, json: JSON.parse(text) };
+    } catch {
+      throw new SourceError("PARSE", "response is not valid JSON");
+    }
+  }
+
+  globals.__plugscape_call = async (method: string, payload: string | readonly unknown[]) => {
+    if (typeof payload === "string") return dispatchLegacy(method, payload);
+    try {
+      return { value: await native(method, payload) ?? null };
+    } catch (cause) {
+      if (!(cause instanceof SourceError)) throw cause;
+      const { code, message, pageId, args, retryAfterMs, permission } = cause;
+      return { __error: true, code, message, pageId, args, retryAfterMs, permission };
+    }
+  };
   return {
     async call<T = unknown>(source: SourceDefinition, method: string, args: unknown[] = []): Promise<T> {
       if (method === "init") throw new Error("'init' is managed by the mock host");
@@ -208,8 +277,22 @@ export function createMockHost(options: MockHostOptions = {}): MockHost {
     },
     log: { entries: logEntries },
     restore(): void {
+      sockets.clear();
       globals.__plugscape_call = previousCall;
-      globals.__plugscape_emit = previousEmit;
     },
   };
+}
+
+function detectEncoding(data: Uint8Array, declared?: string): string {
+  if (data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf) return "utf-8";
+  if (data[0] === 0xff && data[1] === 0xfe) return "utf-16le";
+  if (data[0] === 0xfe && data[1] === 0xff) return "utf-16be";
+  if (declared) {
+    try {
+      return new TextDecoder(declared).encoding === "windows-1252" ? declared : new TextDecoder(declared).encoding;
+    } catch {
+      // 宿主在响应头声明无法识别时按 UTF-8 解码。
+    }
+  }
+  return "utf-8";
 }

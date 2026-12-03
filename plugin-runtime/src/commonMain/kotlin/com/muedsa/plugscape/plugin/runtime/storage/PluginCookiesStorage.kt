@@ -5,6 +5,7 @@ import io.ktor.client.plugins.cookies.matches
 import io.ktor.http.Cookie
 import io.ktor.http.Url
 import io.ktor.http.encodedPath
+import com.muedsa.plugscape.plugin.runtime.NativeObject
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlin.time.Clock
@@ -16,7 +17,9 @@ internal class PluginCookiesStorage(
     private val nowMillis: () -> Long = { Clock.System.now().toEpochMilliseconds() },
 ) : CookiesStorage {
 
-    override suspend fun get(requestUrl: Url): List<Cookie> {
+    override suspend fun get(requestUrl: Url): List<Cookie> = matching(requestUrl).map { it.cookie }
+
+    private suspend fun matching(requestUrl: Url): List<StoredCookie> {
         val cookies = store.read(pluginId).values.map { Json.decodeFromString<StoredCookie>(it) }
         val now = nowMillis()
         if (cookies.any { it.isExpired(now) }) {
@@ -25,7 +28,42 @@ internal class PluginCookiesStorage(
         }
         return cookies.filter { !it.isExpired(now) && it.matches(requestUrl) }
             .sortedByDescending { it.cookie.path?.length ?: 0 }
-            .map { it.cookie }
+    }
+
+    internal suspend fun listForPlugin(url: Url, name: String? = null): List<NativeObject> = matching(url)
+        .filter { name == null || it.cookie.name == name }
+        .map { entry ->
+            val cookie = entry.cookie
+            mapOf("name" to cookie.name, "value" to cookie.value, "domain" to cookie.domain, "path" to cookie.path,
+                "hostOnly" to entry.hostOnly, "secure" to cookie.secure, "httpOnly" to cookie.httpOnly,
+                "expiresAt" to entry.expiresAt)
+        }
+
+    /** 删除与 URL 匹配的指定 Cookie。所有修改仍由加密仓库按插件 ID 串行处理。 */
+    internal suspend fun removeForPlugin(url: Url, name: String, domain: String?, path: String?): Int {
+        var removed = 0
+        store.update(pluginId) { values ->
+            val before = values.withoutExpired(nowMillis())
+            val after = before.filterValues { raw ->
+                val entry = Json.decodeFromString<StoredCookie>(raw)
+                val cookie = entry.cookie
+                !(entry.matches(url) && cookie.name == name &&
+                    (domain == null || cookie.domain == domain.trimStart('.').lowercase()) &&
+                    (path == null || cookie.path == path))
+            }
+            removed = before.size - after.size
+            after
+        }
+        return removed
+    }
+
+    internal suspend fun clearForPlugin(): Int {
+        var removed = 0
+        store.update(pluginId) { values ->
+            removed = values.withoutExpired(nowMillis()).size
+            emptyMap()
+        }
+        return removed
     }
 
     override suspend fun addCookie(requestUrl: Url, cookie: Cookie) {

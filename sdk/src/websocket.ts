@@ -1,85 +1,91 @@
-import { call, decodeBase64, encodeBase64, hostCall } from "./internal/bridge.js";
+import { callNative } from "./internal/bridge.js";
 
-/** 宿主建立 WebSocket 连接后返回的操作和监听接口。每种事件保留最近注册的监听器。 */
-export interface WebSocketHandle {
-  /** 发送文本或二进制消息。 */
-  send(data: string | Uint8Array): void;
-  /** 关闭连接，可携带 WebSocket 关闭码和原因。 */
-  close(code?: number, reason?: string): void;
-  /** 接收文本或已解码的二进制消息。 */
-  onMessage(cb: (data: string | Uint8Array) => void): void;
-  /** 接收由宿主报告的关闭码和说明。 */
-  onClose(cb: (code: number, reason: string) => void): void;
-  /** 接收由宿主报告的错误信息。 */
-  onError(cb: (message: string) => void): void;
+export interface WebSocketOptions {
+  headers?: Record<string, string>;
+  protocols?: string[];
+  /** 握手时限，默认 20,000 毫秒。 */
+  timeoutMs?: number;
+  ipFamily?: "auto" | "ipv4";
 }
 
-type SocketListeners = {
-  message?: (data: string | Uint8Array) => void;
-  close?: (code: number, reason: string) => void;
-  error?: (message: string) => void;
-};
+export interface WebSocketHandle {
+  send(data: string | Uint8Array): Promise<void>;
+  /** 等待对端确认关闭，默认使用状态码 1000。 */
+  close(code?: number, reason?: string): Promise<void>;
+  /** 注册消息处理器。回调返回的 Promise 完成后才读取下一条消息。 */
+  onMessage(handler: (data: string | Uint8Array) => void | Promise<void>): () => void;
+  onClose(handler: (code: number, reason: string) => void): () => void;
+  onError(handler: (message: string) => void): () => void;
+}
 
-const sockets = new Map<string, SocketListeners>();
+type SocketEvent =
+  | { type: "message"; data: string | Uint8Array }
+  | { type: "close"; code: number; reason: string };
 
-/** 预留的 WebSocket 桥接接口。当前 App 的连接调用会返回 `UNIMPLEMENTED`。 */
+/** 需要 network 权限。连接随插件会话回收，接收队列满时通过 onError 通知插件。 */
 export const ws = {
-  /**
-   * 请求宿主连接 `ws://` 或 `wss://` 地址。
-   * `headers` 是握手请求头，`protocols` 是子协议列表，`timeoutMs` 以毫秒计。
-   */
-  async connect(
-    url: string,
-    options: { headers?: Record<string, string>; protocols?: string[]; timeoutMs?: number } = {},
-  ): Promise<WebSocketHandle> {
-    const { id } = await call<{ id: string }>("ws.connect", { url, options });
-    const listeners: SocketListeners = {};
-    sockets.set(id, listeners);
+  async connect(url: string, options: WebSocketOptions = {}): Promise<WebSocketHandle> {
+    const id = await callNative<number>("ws.connect", [url, options]);
+    let message: Parameters<WebSocketHandle["onMessage"]>[0] | undefined;
+    let close: Parameters<WebSocketHandle["onClose"]>[0] | undefined;
+    let error: Parameters<WebSocketHandle["onError"]>[0] | undefined;
+    let terminal: { code: number; reason: string } | undefined;
+    let failure: string | undefined;
+    let running = false;
+    let closing = false;
+
+    async function pump(): Promise<void> {
+      if (running || terminal || failure) return;
+      running = true;
+      try {
+        while (true) {
+          const event = await callNative<SocketEvent>("ws.next", [id]);
+          if (event.type === "close") {
+            terminal = event;
+            close?.(event.code, event.reason);
+            return;
+          }
+          if (!closing) await message?.(event.data);
+        }
+      } catch (cause) {
+        failure = cause instanceof Error ? cause.message : "WebSocket 连接失败";
+        await callNative("ws.close", [id]).catch(() => undefined);
+        error?.(failure);
+      } finally {
+        running = false;
+      }
+    }
+
     return {
-      send(data: string | Uint8Array): void {
-        const payload =
-          typeof data === "string" ? { id, text: data } : { id, bytesBase64: encodeBase64(data) };
-        void Promise.resolve(hostCall()("ws.send", JSON.stringify(payload))).catch(() => undefined);
+      async send(data) { await callNative("ws.send", [id, data]); },
+      async close(code, reason) {
+        if (terminal || closing || failure) return;
+        closing = true;
+        try {
+          await callNative("ws.close", [id, code, reason]);
+        } catch (cause) {
+          closing = false;
+          throw cause;
+        }
+        void pump();
       },
-      close(code?: number, reason?: string): void {
-        sockets.delete(id);
-        void Promise.resolve(
-          hostCall()("ws.close", JSON.stringify({ id, code, reason })),
-        ).catch(() => undefined);
+      onMessage(handler) {
+        message = handler;
+        void pump();
+        return () => { if (message === handler) message = undefined; };
       },
-      onMessage(cb): void {
-        listeners.message = cb;
+      onClose(handler) {
+        close = handler;
+        if (terminal) handler(terminal.code, terminal.reason);
+        else void pump();
+        return () => { if (close === handler) close = undefined; };
       },
-      onClose(cb): void {
-        listeners.close = cb;
-      },
-      onError(cb): void {
-        listeners.error = cb;
+      onError(handler) {
+        error = handler;
+        if (failure) handler(failure);
+        else void pump();
+        return () => { if (error === handler) error = undefined; };
       },
     };
   },
 };
-
-/** 按宿主的连接 ID 分发事件。连接关闭时清理监听器。 */
-export function dispatchHostEvent(eventJson: string): void {
-  const event = JSON.parse(eventJson) as {
-    type?: string;
-    id?: string;
-    data?: string;
-    bytesBase64?: string;
-    code?: number;
-    reason?: string;
-    message?: string;
-  };
-  const listeners = event.id ? sockets.get(event.id) : undefined;
-  if (!listeners) return;
-  if (event.type === "message") {
-    const data = event.bytesBase64 ? decodeBase64(event.bytesBase64) : (event.data ?? "");
-    listeners.message?.(data);
-  } else if (event.type === "close") {
-    sockets.delete(event.id as string);
-    listeners.close?.(event.code ?? 1000, event.reason ?? "");
-  } else if (event.type === "error") {
-    listeners.error?.(event.message ?? "websocket error");
-  }
-}

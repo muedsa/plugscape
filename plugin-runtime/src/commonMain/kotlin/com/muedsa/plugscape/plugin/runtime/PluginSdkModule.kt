@@ -3,6 +3,7 @@ package com.muedsa.plugscape.plugin.runtime
 import co.touchlab.kermit.Logger
 import com.muedsa.js.builtins.BuiltinHelpers
 import com.muedsa.js.runtime.*
+import com.muedsa.js.runtime.value.JSArray
 import com.muedsa.js.runtime.value.JSPromise
 import com.muedsa.js.runtime.value.JSString
 import com.muedsa.js.runtime.value.JSUndefined
@@ -19,9 +20,9 @@ import kotlinx.serialization.json.*
 import kotlin.coroutines.EmptyCoroutineContext
 
 /**
- * 向 JS 引擎注入宿主桥 `__plugscape_call(method, payloadJson)`。
+ * 向 JS 引擎注入宿主桥 `__plugscape_call(method, payload)`。
  *
- * 同步操作返回 JSON 字符串，HTTP 请求通常返回在引擎事件循环中结算的 Promise。
+ * 存储、设置等入口使用 JSON 字符串，传入位置参数数组的原生调用直接交付 JS 值。
  * 错误以带 `__error` 和 `code` 的对象传输，由 SDK 转成 JS 异常。
  * 先校验清单权限，再发起 HTTP 请求或访问当前插件的存储仓库。
  */
@@ -42,22 +43,30 @@ class PluginSdkModule(
             else -> Logger.i(message, tag = tag)
         }
     },
+    readAsset: suspend (String) -> ByteArray? = { null },
 ) : BuiltinModule {
+    private val native = PluginNativeBridge(engine, scope, http, pluginId, readAsset)
+
+    internal fun close() = native.close()
 
     override fun install(registry: BuiltinRegistry) {
         registry.defineGlobal(
             name = "__plugscape_call",
             value = BuiltinHelpers.method(registry.intrinsics, "__plugscape_call", 2) { interpreter, _, args ->
                 val method = (args.getOrNull(0) as? JSString)?.value.orEmpty()
+                val typed = args.getOrNull(1) as? JSArray
                 val payload = (args.getOrNull(1) as? JSString)?.value ?: "{}"
                 val required = requiredPermission(method)
                 when {
                     required != null && required !in permissions -> {
                         val name = required.name.lowercase()
                         logFailure("Plugin/$pluginId") { "宿主方法 $method 被拒绝，清单缺少 $name 权限" }
-                        JSString(error("PERMISSION_DENIED", "清单未声明 $name 权限", permission = name))
+                        val message = "清单未声明 $name 权限"
+                        if (typed == null) JSString(error("PERMISSION_DENIED", message, permission = name))
+                        else native.error(interpreter, "PERMISSION_DENIED", message, permission = name)
                     }
 
+                    typed != null -> native.invoke(interpreter, method, typed)
                     method == "http.fetch" -> httpPromise(interpreter, payload)
                     else -> JSString(
                         runCatchingCancellable { dispatchSync(method, payload) }
@@ -74,10 +83,10 @@ class PluginSdkModule(
         )
     }
 
-    private fun requiredPermission(method: String): PluginPermission? = when (method) {
-        "http.fetch" -> PluginPermission.NETWORK
-        "storage.get", "storage.set", "storage.delete", "storage.keys" -> PluginPermission.STORAGE
-        "secrets.get", "secrets.set", "secrets.delete" -> PluginPermission.SECRETS
+    private fun requiredPermission(method: String): PluginPermission? = when (method.substringBefore('.')) {
+        "http", "cookies", "ws" -> PluginPermission.NETWORK
+        "storage" -> PluginPermission.STORAGE
+        "secrets" -> PluginPermission.SECRETS
         else -> null
     }
 

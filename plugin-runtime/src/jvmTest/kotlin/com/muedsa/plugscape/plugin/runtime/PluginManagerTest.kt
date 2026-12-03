@@ -27,6 +27,53 @@ import kotlin.test.assertTrue
 class PluginManagerTest {
 
     @Test
+    fun readsAssetsDuringEntryValidationAndThroughTheInstalledVersion() = runBlocking {
+        val root = Files.createTempDirectory("plugscape-bundled-assets").toFile()
+        try {
+            val source = root.resolve("source").apply { mkdirs() }
+            source.resolve("fixtures").mkdirs()
+            source.resolve("fixtures/list.txt").writeText("插件资源")
+            source.resolve("plugin.json").writeText(Json.encodeToString(
+                PluginManifest(id = "com.example.assets", name = "资源测试", version = "1.0.0", apiVersion = "1.0"),
+            ))
+            source.resolve("main.js").writeText(
+                """
+                import { assets, codec, defineSource } from "@plugscape/sdk";
+
+                const title = await codec.decodeText(await assets.readBytes("fixtures/list.txt"));
+                export default defineSource({
+                  async search() {
+                    let outside = null;
+                    let missing = null;
+                    try {
+                      await assets.readBytes("../plugin.json");
+                    } catch (error) {
+                      outside = error.code;
+                    }
+                    try {
+                      await assets.readBytes("missing.txt");
+                    } catch (error) {
+                      missing = error.code;
+                    }
+                    return { items: [{ id: "asset", title: [title, outside, missing].join(" ") }] };
+                  },
+                });
+                """.trimIndent(),
+            )
+            val manager = DefaultPluginManager(root.resolve("data").absolutePath)
+            val plugin = manager.installFromDirectory(source.absolutePath)
+            val service = PluginContentService(manager)
+            try {
+                assertEquals("插件资源 INVALID_ARGUMENT NOT_FOUND", service.search(plugin, "", 1).items.single().title)
+            } finally {
+                service.close()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun appliesConfiguredStepLimitToInstallationAndContentSessions() = runBlocking {
         val root = Files.createTempDirectory("plugscape-execution-budget").toFile()
         val strict = PluginExecutionSettings(maxStepsMillions = 1)
