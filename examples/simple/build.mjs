@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { zipSync } from "fflate";
@@ -37,6 +39,44 @@ function runEsbuild() {
   });
 }
 
+/** 沿已安装的运行依赖读取许可，覆盖 node-html-parser 自己预打包的传递依赖。 */
+async function readThirdPartyNotices() {
+  const rootManifest = join(sourceDir, "package.json");
+  const manifests = new Set([rootManifest]);
+  const packages = [];
+  for (const manifestFile of manifests) {
+    const pkg = JSON.parse(await readFile(manifestFile, "utf8"));
+    if (manifestFile !== rootManifest) packages.push({ pkg, directory: dirname(manifestFile) });
+
+    const requireFromPackage = createRequire(manifestFile);
+    for (const name of Object.keys(pkg.dependencies ?? {})) {
+      if (name === "@plugscape/sdk") continue; // SDK 由宿主提供。
+      const installedManifest = requireFromPackage.resolve.paths(name)
+        ?.map((path) => join(path, name, "package.json"))
+        .find(existsSync);
+      if (!installedManifest) throw new Error(`找不到打包依赖 ${name} 的清单`);
+      // 解析 pnpm 的链接，以实际安装路径去重，并从正确的包位置解析下一层依赖。
+      manifests.add(await realpath(installedManifest));
+    }
+  }
+  const notices = await Promise.all(packages.map(async ({ pkg, directory }) => {
+    const files = (await readdir(directory, { withFileTypes: true }))
+      .filter((file) => file.isFile() && /^(licen[cs]e|copying|notice)(?:[._-]|$)/i.test(file.name))
+      .map((file) => file.name)
+      .sort();
+    const contents = await Promise.all(files.map(async (name) =>
+      (await readFile(join(directory, name), "utf8")).trimEnd(),
+    ));
+    // boolbase 等依赖只在包清单声明许可证，保留原始声明和作者信息。
+    if (contents.length === 0) {
+      contents.push(`许可证 ${pkg.license}`);
+      if (pkg.author) contents.push(`作者 ${typeof pkg.author === "string" ? pkg.author : pkg.author.name}`);
+    }
+    return `## ${pkg.name}@${pkg.version}\n\n${contents.join("\n\n")}`;
+  }));
+  return notices.sort();
+}
+
 const manifestBytes = await readFile(join(sourceDir, "plugin.json"));
 const manifest = JSON.parse(manifestBytes.toString("utf8"));
 if ((manifest.entry ?? "main.js") !== entryName) {
@@ -45,12 +85,7 @@ if ((manifest.entry ?? "main.js") !== entryName) {
 
 await mkdir(outputDir, { recursive: true });
 await runEsbuild();
-
-// 从实际打包的依赖读取完整许可，保留 Noble 的版权声明。
-const notices = await Promise.all(["@noble/hashes", "@noble/ciphers"].map(async (name) => {
-  const license = await readFile(join(sourceDir, "node_modules", name, "LICENSE"), "utf8");
-  return `## ${name}\n\n${license.trimEnd()}`;
-}));
+const notices = await readThirdPartyNotices();
 const metadata = {
   "plugin.json": manifestBytes,
   LICENSE: await readFile(join(sourceDir, "..", "..", "LICENSE")),

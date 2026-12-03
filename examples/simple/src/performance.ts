@@ -1,6 +1,7 @@
 import { crypto, type PageSpec } from "@plugscape/sdk";
 
 const SAMPLE_BYTES = 1024;
+const DOM_CARD_COUNT = 24;
 // 一次页面操作内完成全部测量，为宿主默认的解释器步数限制留出余量。
 const ITERATIONS = 2;
 const SAMPLE_SHA256 = "785b0751fc2c53dc14a4ce3d800e69ef9ce1009eb327ccf458afe09c242c26c9";
@@ -10,13 +11,18 @@ interface Measurement {
   elapsedMs: number;
 }
 
-export function performancePage(measurements?: Measurement[]): PageSpec {
+export function performancePage(measurements?: Measurement[], benchmark: "crypto" | "dom" = "crypto"): PageSpec {
   return {
     id: "performance",
     type: "screen",
     title: "性能测试",
-    description: `每项使用 ${SAMPLE_BYTES / 1024} KiB 固定数据，连续运行 ${ITERATIONS} 次。宿主原生项目的耗时包含 SDK 调用和字节传输。`,
-    actions: [{ id: "run-benchmark", label: measurements ? "重新测试" : "开始测试", style: "primary" }],
+    description: benchmark === "dom"
+      ? `用包含 ${DOM_CARD_COUNT} 张媒体卡片的固定 HTML 测试，每项运行 ${ITERATIONS} 次。`
+      : `加解密使用 ${SAMPLE_BYTES / 1024} KiB 固定数据，DOM 使用 ${DOM_CARD_COUNT} 张媒体卡片。每项运行 ${ITERATIONS} 次。宿主原生加解密耗时包含 SDK 调用和字节传输。`,
+    actions: [
+      { id: "run-benchmark", label: measurements && benchmark === "crypto" ? "重新测试加解密" : "测试加解密", style: "primary" },
+      { id: "run-dom-benchmark", label: measurements && benchmark === "dom" ? "重新测试 DOM" : "测试 DOM" },
+    ],
     status: measurements && `计算总耗时 ${formatTime(measurements.reduce((sum, item) => sum + item.elapsedMs, 0))}`,
     blocks: measurements?.map(({ name, elapsedMs }) => ({
       type: "text",
@@ -99,6 +105,49 @@ export async function runPerformanceTest(): Promise<PageSpec> {
     throw new Error("AES-128-GCM 密文校验失败");
   }
   return performancePage(measurements);
+}
+
+/** 用本地媒体列表测量完整的解析和提取流程，每阶段沿用本轮的上一步结果。 */
+export async function runDomPerformanceTest(): Promise<PageSpec> {
+  // 首次加载解析库的耗时留在本次页面调用中，三项耗时只统计对应的 DOM 操作。
+  const { parse } = await import("node-html-parser");
+  const expected = Array.from({ length: DOM_CARD_COUNT }, (_, index) => ({
+    title: `示例视频 ${index + 1} & 预告`,
+    href: `/video/${index + 1}`,
+    cover: `/cover/${index + 1}.jpg`,
+  }));
+  const markup = expected.map(({ title, href, cover }) =>
+    `<a class="video-card" href="${href}"><img data-src="${cover}"><h3 class="title">${title.replace("&", "&amp;")}</h3></a>`,
+  ).join("");
+  const html = `<main id="catalog"><section class="video-grid">${markup}</section></main>`;
+  const documents: ReturnType<typeof parse>[] = [];
+  const selections: ReturnType<typeof parse>[][] = [];
+  const results: (typeof expected)[] = [];
+
+  const measurements = [
+    measure("HTML 解析 · node-html-parser", (index) => {
+      documents[index] = parse(html);
+    }),
+    measure("CSS 查询 · node-html-parser", (index) => {
+      selections[index] = documents[index].querySelectorAll("#catalog .video-grid > a.video-card");
+    }),
+    measure("文字和属性提取 · node-html-parser", (index) => {
+      results[index] = selections[index].map((card) => ({
+        title: card.querySelector(".title")?.text ?? "",
+        href: card.getAttribute("href") ?? "",
+        cover: card.querySelector("img")?.getAttribute("data-src") ?? "",
+      }));
+    }),
+  ];
+
+  // 同时检查顺序、实体解码和属性内容，避免空匹配或漏提取产生偏低的测试耗时。
+  const valid = results.every((items) => items.length === expected.length &&
+    items.every((item, index) => {
+      const target = expected[index];
+      return item.title === target.title && item.href === target.href && item.cover === target.cover;
+    }));
+  if (!valid) throw new Error("DOM 提取结果校验失败");
+  return performancePage(measurements, "dom");
 }
 
 function sameBytes(left: Uint8Array, right: Uint8Array): boolean {

@@ -2,7 +2,7 @@ import { SourceError, type PageEvent, type PageResult, type PageSpec } from "@pl
 import { WORKS } from "./library.js";
 import { handleLoginEvent, isDemoSignedIn, loginPage } from "./login.js";
 import { POSTER_ASPECT, STILL_ASPECT, studioImage, summarizeWork, type SpotlightLayout } from "./media.js";
-import { performancePage, runPerformanceTest } from "./performance.js";
+import { performancePage, runDomPerformanceTest, runPerformanceTest } from "./performance.js";
 
 function spotlightPage(layout: SpotlightLayout): PageSpec {
   return {
@@ -118,6 +118,9 @@ export function handlePageEvent(id: string, event: PageEvent): PageResult | Prom
   }
   if (id === "performance" && event.actionId === "run-benchmark") {
     return runPerformanceTest().then((page) => ({ type: "update", page }));
+  }
+  if (id === "performance" && event.actionId === "run-dom-benchmark") {
+    return runDomPerformanceTest().then((page) => ({ type: "update", page }));
   }
   throw new SourceError("NOT_FOUND", `找不到页面操作 ${event.actionId}`);
 }

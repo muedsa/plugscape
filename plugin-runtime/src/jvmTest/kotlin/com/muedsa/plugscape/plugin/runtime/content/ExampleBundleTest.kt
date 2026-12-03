@@ -214,7 +214,7 @@ class ExampleBundleTest {
                 service.onPageEvent(PluginPageRef(pluginId, "about"), PageEvent("show-film")),
             )
 
-            // 用安装后的 bundle 和默认执行额度验证 Noble 库和页面事件，避免仅在 Node 测试中通过。
+            // 用安装后的 bundle 和默认执行额度验证两组性能测试都能在宿主引擎中运行。
             val benchmark = PluginPageRef(pluginId, "performance")
             assertTrue(service.getPage(benchmark).blocks.isEmpty())
             val benchmarkResult = assertIs<PageResult.Update>(
@@ -227,6 +227,14 @@ class ExampleBundleTest {
                     "SHA-256 · 宿主原生", "AES-128-GCM 加密 · 宿主原生", "AES-128-GCM 解密 · 宿主原生",
                 ),
                 benchmarkResult.page.blocks.map { assertIs<PageBlock.Text>(it).text.substringBefore('\n') },
+            )
+            val domBenchmarkResult = assertIs<PageResult.Update>(
+                service.onPageEvent(benchmark, PageEvent("run-dom-benchmark")),
+            )
+            assertTrue(assertNotNull(domBenchmarkResult.page.status).startsWith("计算总耗时"))
+            assertEquals(
+                listOf("HTML 解析 · node-html-parser", "CSS 查询 · node-html-parser", "文字和属性提取 · node-html-parser"),
+                domBenchmarkResult.page.blocks.map { assertIs<PageBlock.Text>(it).text.substringBefore('\n') },
             )
 
             val pending = SearchCoordinator(manager, service).search("登录测试", sourceId = pluginId).single()

@@ -89,13 +89,16 @@ describe("示例自定义页面", () => {
 
   it("打开性能测试页后对比两种库和宿主原生方法，并更新耗时结果", async () => {
     const performance = await page("performance");
-    expect(performance).toMatchObject({ title: "性能测试", actions: [{ id: "run-benchmark", label: "开始测试" }] });
+    expect(performance).toMatchObject({
+      title: "性能测试",
+      actions: [{ id: "run-benchmark", label: "测试加解密" }, { id: "run-dom-benchmark", label: "测试 DOM" }],
+    });
     expect(performance.blocks).toBeUndefined();
 
     const result = await event("performance", "run-benchmark");
     if (result.type !== "update") throw new Error("性能测试没有返回页面更新指令");
     expect(result.page.status).toMatch(/^计算总耗时 (?:<1|\d+) ms$/);
-    expect(result.page.actions?.[0].label).toBe("重新测试");
+    expect(result.page.actions?.[0].label).toBe("重新测试加解密");
     expect(result.page.blocks).toEqual([
       { type: "text", text: expect.stringMatching(/^SHA-256 · @noble\/hashes\n累计 (?:<1|\d+) ms/) },
       { type: "text", text: expect.stringMatching(/^AES-128-GCM 加密 · @noble\/ciphers\n累计 (?:<1|\d+) ms/) },
@@ -103,6 +106,20 @@ describe("示例自定义页面", () => {
       { type: "text", text: expect.stringMatching(/^SHA-256 · 宿主原生\n累计 (?:<1|\d+) ms/) },
       { type: "text", text: expect.stringMatching(/^AES-128-GCM 加密 · 宿主原生\n累计 (?:<1|\d+) ms/) },
       { type: "text", text: expect.stringMatching(/^AES-128-GCM 解密 · 宿主原生\n累计 (?:<1|\d+) ms/) },
+    ]);
+  });
+
+  it("独立测试媒体列表的 HTML 解析、CSS 查询和字段提取", async () => {
+    const result = await event("performance", "run-dom-benchmark");
+    if (result.type !== "update") throw new Error("DOM 性能测试没有返回页面更新指令");
+
+    expect(result.page.description).toContain("24 张媒体卡片");
+    expect(result.page.status).toMatch(/^计算总耗时 (?:<1|\d+) ms$/);
+    expect(result.page.actions?.[1].label).toBe("重新测试 DOM");
+    expect(result.page.blocks).toEqual([
+      { type: "text", text: expect.stringMatching(/^HTML 解析 · node-html-parser\n累计 (?:<1|\d+) ms/) },
+      { type: "text", text: expect.stringMatching(/^CSS 查询 · node-html-parser\n累计 (?:<1|\d+) ms/) },
+      { type: "text", text: expect.stringMatching(/^文字和属性提取 · node-html-parser\n累计 (?:<1|\d+) ms/) },
     ]);
   });
 });
