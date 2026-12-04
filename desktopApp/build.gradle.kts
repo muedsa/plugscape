@@ -86,6 +86,7 @@ compose.desktop {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Deb)
             packageName = "Plugscape"
             packageVersion = "1.0.0"
+            vendor = "MUEDSA"
             if (isWindows) appResourcesRootDir.set(desktopResources)
             // 运行镜像保留媒体转发、JDBC、本地日志和 JNA 所需的模块。
             modules("jdk.httpserver", "java.net.http", "java.sql", "java.logging", "jdk.unsupported")
