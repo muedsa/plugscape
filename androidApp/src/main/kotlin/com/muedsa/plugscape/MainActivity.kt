@@ -2,6 +2,7 @@ package com.muedsa.plugscape
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
@@ -72,6 +73,11 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+
+        val isTv = (resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) ==
+            Configuration.UI_MODE_TYPE_TELEVISION
+        // 手机以竖屏进入应用。播放页接管方向，离开播放后恢复到这里设置的方向。
+        if (!isTv) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
 
         val database = (application as PlugscapeApplication).database
         val watchStore = SqlWatchStore(database, imageProtection = androidPluginDataProtection)
@@ -218,8 +224,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            val isTv = (resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) ==
-                Configuration.UI_MODE_TYPE_TELEVISION
             App(
                 watchStore = watchStore,
                 favoriteStore = favoriteStore,

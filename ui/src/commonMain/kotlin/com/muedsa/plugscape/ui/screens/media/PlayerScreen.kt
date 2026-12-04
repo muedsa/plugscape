@@ -102,7 +102,7 @@ fun PlayerScreen(
     skipSegmentsEnabled: Boolean = true,
     danmakuMatchDialog: (@Composable (onDismiss: () -> Unit) -> Unit)? = null,
 ) {
-    ImmersivePlayerMode(enabled = true)
+    ImmersivePlayerMode(enabled = active, isTv = isTv)
 
     val colors = MaterialTheme.colorScheme
     val controlsBackground = colors.surface.copy(alpha = 0.94f)

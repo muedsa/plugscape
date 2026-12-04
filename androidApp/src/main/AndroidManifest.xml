@@ -35,7 +35,9 @@
             android:supportsRtl="true"
             android:theme="@style/Theme.Plugscape"
             android:usesCleartextTraffic="true">
+        <!-- 横竖屏切换时由当前 Activity 处理尺寸变化，让 Compose 保留导航栈和正在播放的会话。 -->
         <activity
+                android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
                 android:exported="true"
                 android:name=".MainActivity"
                 android:theme="@style/Theme.Plugscape.Starting">
