@@ -19,7 +19,7 @@ import kotlin.time.TimeSource
 
 /** 卡片、详情和续播横幅使用同一种带请求头的 Coil 请求。 */
 @Composable
-internal expect fun rememberMediaImage(image: ImageRef, crossfade: Boolean = false): Any
+internal expect fun rememberMediaImage(image: ImageRef, crossfade: Boolean = false): ImageRequest
 
 internal val LocalMediaImageLoader = staticCompositionLocalOf<ImageLoader?> { null }
 

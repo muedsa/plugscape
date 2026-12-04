@@ -11,7 +11,7 @@ import com.muedsa.plugscape.plugin.api.ImageRef
 import java.security.MessageDigest
 
 @Composable
-internal actual fun rememberMediaImage(image: ImageRef, crossfade: Boolean): Any {
+internal actual fun rememberMediaImage(image: ImageRef, crossfade: Boolean): ImageRequest {
     val context = LocalPlatformContext.current
     return remember(context, image, crossfade) {
         val request = ImageRequest.Builder(context).data(image.url).crossfade(crossfade)
