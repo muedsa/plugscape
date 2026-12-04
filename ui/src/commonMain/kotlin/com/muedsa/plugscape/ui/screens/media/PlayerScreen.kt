@@ -86,7 +86,7 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
-/** 播放页负责控件、拖动进度和弹幕叠层，视频渲染与播放状态由当前平台的播放器控制器提供。 */
+/** 播放页负责控件、拖动进度和弹幕叠层。宿主注入的匹配弹窗与当前媒体载入独立。 */
 @Composable
 fun PlayerScreen(
     title: String,
@@ -100,6 +100,7 @@ fun PlayerScreen(
     danmakuSettings: DanmakuSettings = DanmakuSettings(),
     httpDebugLogging: Boolean = false,
     skipSegmentsEnabled: Boolean = true,
+    danmakuMatchDialog: (@Composable (onDismiss: () -> Unit) -> Unit)? = null,
 ) {
     ImmersivePlayerMode(enabled = true)
 
@@ -117,6 +118,7 @@ fun PlayerScreen(
     val videoFocusRequester = remember { FocusRequester() }
     val addressFocusRequester = remember { FocusRequester() }
     val infoFocusRequester = remember { FocusRequester() }
+    val danmakuMatchRequester = remember { FocusRequester() }
     val alternatives = remember(descriptor.alternatives) { descriptor.alternatives.filter { it.url.isNotBlank() } }
     var playbackRequest by remember(controller, descriptor) {
         mutableStateOf(PlaybackLoadRequest(startPositionMs = descriptor.startPositionMs))
@@ -132,6 +134,9 @@ fun PlayerScreen(
     var reconnectAttempts by remember(controller, descriptor) { mutableIntStateOf(0) }
     var showAddressDialog by remember(descriptor) { mutableStateOf(false) }
     var focusAddress by remember { mutableStateOf(false) }
+    var showDanmakuMatch by remember(descriptor) { mutableStateOf(false) }
+    var focusDanmakuMatch by remember { mutableStateOf(false) }
+    val dialogOpen = showAddressDialog || (showDanmakuMatch && danmakuMatchDialog != null)
     var showVideoInfo by remember(controller, descriptor) { mutableStateOf(false) }
     var resumeAfterVideoInfo by remember(controller, descriptor) { mutableStateOf(false) }
     var focusVideoInfo by remember { mutableStateOf(false) }
@@ -205,7 +210,7 @@ fun PlayerScreen(
     }
 
     fun openVideoInfo() {
-        if (leaving || showAddressDialog || showVideoInfo || appliedAttempt != playbackRequest.attempt) return
+        if (leaving || dialogOpen || showVideoInfo || appliedAttempt != playbackRequest.attempt) return
         resumeAfterVideoInfo = controller.state.value.shouldResumeAfterVideoInfo()
         showVideoInfo = true
         showControls()
@@ -263,7 +268,7 @@ fun PlayerScreen(
         }
     }
 
-    PlatformBackHandler(enabled = active && !showAddressDialog, onBack = ::requestBack)
+    PlatformBackHandler(enabled = active && !dialogOpen, onBack = ::requestBack)
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
         // Android 手机和 TV 进入后台时同时取消缓冲中的自动播放，再保存最新位置。
         if (!isDesktopPlatform) controller.pause()
@@ -344,9 +349,9 @@ fun PlayerScreen(
             skipNotice = null
         }
     }
-    // 选择地址或查看信息时保持控件可见，返回控制层后重新开始倒计时。
-    LaunchedEffect(active, state.playing, controlsVisible, dragging, tvKeyActivity, showAddressDialog, showVideoInfo, applyingLoad) {
-        if (active && controlsVisible && state.playing && !dragging && !showAddressDialog && !showVideoInfo && !applyingLoad) {
+    // 操作弹窗或查看信息时保持控件可见，关闭后为恢复的焦点重新开始倒计时。
+    LaunchedEffect(active, state.playing, controlsVisible, dragging, tvKeyActivity, dialogOpen, showVideoInfo, applyingLoad) {
+        if (active && controlsVisible && state.playing && !dragging && !dialogOpen && !showVideoInfo && !applyingLoad) {
             delay(3_000.milliseconds)
             controlsVisible = false
         }
@@ -363,7 +368,7 @@ fun PlayerScreen(
             true
         } else false
     } else Modifier
-    val tvKeys = if (isTv && active && !showAddressDialog && !showVideoInfo) Modifier.onPreviewKeyEvent { event ->
+    val tvKeys = if (isTv && active && !dialogOpen && !showVideoInfo) Modifier.onPreviewKeyEvent { event ->
         when (event.key) {
             Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight,
             Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
@@ -393,8 +398,8 @@ fun PlayerScreen(
             .background(colors.scrim)
             .then(infoKeys)
             .then(tvKeys)
-            .pointerInput(isTv, showVideoInfo) {
-                if (showVideoInfo) return@pointerInput
+            .pointerInput(isTv, showVideoInfo, dialogOpen) {
+                if (showVideoInfo || dialogOpen) return@pointerInput
                 detectTapGestures {
                     if (controlsVisible) {
                         controlsVisible = false
@@ -440,7 +445,22 @@ fun PlayerScreen(
             // 桌面载入新地址需要切到播放器线程，切换期间先隐藏前一条流的快照。
             val mediaInfo = if (applyingLoad) PlaybackMediaInfo() else reportedInfo
             val videoSummary = remember(mediaInfo.video) { mediaInfo.video.summaryLabel() }
-            val headerActionsEnabled = !applyingLoad && !leaving && !showVideoInfo
+            val headerActionsEnabled = !applyingLoad && !leaving && !showVideoInfo && !dialogOpen
+            val matchAction: @Composable () -> Unit = {
+                if (danmakuMatchDialog != null) {
+                    val focus = if (focusDanmakuMatch && headerActionsEnabled) {
+                        Modifier.requestFocusOnPlacement(danmakuMatchRequester) { focusDanmakuMatch = false }
+                    } else Modifier
+                    TextButton(
+                        onClick = {
+                            showControls()
+                            showDanmakuMatch = true
+                        },
+                        modifier = Modifier.rememberTvFocus(isTv).then(focus),
+                        enabled = headerActionsEnabled,
+                    ) { Text("匹配弹幕", maxLines = 1) }
+                }
+            }
             Column(modifier = Modifier.fillMaxSize()) {
                 BoxWithConstraints(
                     modifier = Modifier
@@ -449,7 +469,7 @@ fun PlayerScreen(
                         .background(controlsBackground)
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                 ) {
-                    // 窄屏把摘要移到顶栏第二行，给剧集标题和两个操作入口留出宽度。
+                    // 窄屏把摘要和弹幕操作放到第二行，保留剧集标题的宽度。
                     val stackSummary = maxWidth < 520.dp
                     Column {
                         Row(
@@ -475,6 +495,7 @@ fun PlayerScreen(
                                     enabled = headerActionsEnabled,
                                 ) { Text("播放地址", maxLines = 1) }
                             }
+                            if (!stackSummary) matchAction()
                             val infoFocus = if (focusVideoInfo && headerActionsEnabled) {
                                 Modifier.requestFocusOnPlacement(infoFocusRequester) { focusVideoInfo = false }
                             } else Modifier
@@ -484,7 +505,17 @@ fun PlayerScreen(
                                 enabled = headerActionsEnabled,
                             ) { Text("视频信息", maxLines = 1) }
                         }
-                        if (stackSummary) PlaybackFormatLabel(videoSummary, Modifier.align(Alignment.End))
+                        if (stackSummary && danmakuMatchDialog != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(Modifier.weight(1f)) { PlaybackFormatLabel(videoSummary) }
+                                matchAction()
+                            }
+                        } else if (stackSummary) {
+                            PlaybackFormatLabel(videoSummary, Modifier.align(Alignment.End))
+                        }
                     }
                 }
 
@@ -694,6 +725,13 @@ fun PlayerScreen(
             },
             onDismiss = ::dismissAddressDialog,
         )
+    }
+    if (showDanmakuMatch && danmakuMatchDialog != null) {
+        danmakuMatchDialog {
+            showDanmakuMatch = false
+            showControls()
+            focusDanmakuMatch = isTv || isDesktopPlatform
+        }
     }
 }
 

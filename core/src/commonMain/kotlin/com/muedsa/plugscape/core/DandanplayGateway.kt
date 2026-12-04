@@ -1,6 +1,7 @@
 package com.muedsa.plugscape.core
 
 import com.muedsa.plugscape.plugin.api.DanmakuComment
+import com.muedsa.plugscape.plugin.api.DanmakuDescriptor
 import com.muedsa.plugscape.plugin.api.DanmakuMatch
 
 /** 使用现有进度键识别单集，只有插件明确声明的跨线路身份才共享绑定。 */
@@ -44,4 +45,16 @@ interface DandanplayGateway {
     suspend fun matchEpisode(hint: DanmakuMatch): Long?
 
     suspend fun comments(episodeId: Long): List<DanmakuComment>
+
+    /** 用户为当前剧集选过弹幕库时优先使用该绑定，再尝试插件提供的编号和搜索提示。 */
+    suspend fun commentsFor(
+        descriptor: DanmakuDescriptor,
+        bindingKey: DandanplayBindingKey? = null,
+    ): List<DanmakuComment> {
+        val episodeId = bindingKey?.let { readBinding(it) }
+            ?: descriptor.episodeId?.takeIf { it > 0 }
+            ?: descriptor.match?.let { matchEpisode(it) }
+            ?: return emptyList()
+        return comments(episodeId)
+    }
 }

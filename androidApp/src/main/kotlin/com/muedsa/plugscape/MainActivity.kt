@@ -401,6 +401,7 @@ class MainActivity : ComponentActivity() {
                 },
                 sourceGateway = contentService,
                 pageGateway = contentService,
+                dandanplayGateway = dandanplay,
                 searchGateway = searchCoordinator,
             )
         }

@@ -299,11 +299,7 @@ class PluginContentService(
             val descriptor = episode.danmaku ?: return@withContext emptyList()
             if (descriptor.usesDandanplay) {
                 val gateway = dandanplayGateway ?: return@withContext emptyList()
-                // 插件已给出弹幕库编号时直接加载，匹配提示用于编号未知的剧集。
-                val episodeId = descriptor.episodeId?.takeIf { it > 0 }
-                    ?: descriptor.match?.let { gateway.matchEpisode(it) }
-                    ?: return@withContext emptyList()
-                return@withContext gateway.comments(episodeId)
+                return@withContext gateway.commentsFor(descriptor)
             }
             if (!descriptor.requestsStatic) return@withContext emptyList()
             call(

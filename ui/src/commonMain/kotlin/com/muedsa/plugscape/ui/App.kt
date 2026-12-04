@@ -17,6 +17,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.muedsa.plugscape.core.AppSettings
+import com.muedsa.plugscape.core.DandanplayGateway
 import com.muedsa.plugscape.core.EpisodeProgress
 import com.muedsa.plugscape.core.FavoriteStore
 import com.muedsa.plugscape.core.InstalledPlugin
@@ -82,6 +83,7 @@ fun App(
     watchStore: WatchStore? = null,
     favoriteStore: FavoriteStore? = null,
     phoneSearchInput: PhoneSearchInput? = null,
+    dandanplayGateway: DandanplayGateway? = null,
 ) {
     val settingsScope = rememberCoroutineScope()
     val currentPageGateway by rememberUpdatedState(pageGateway)
@@ -274,6 +276,7 @@ fun App(
                                     MediaRoute(
                                         target = target,
                                         gateway = sourceGateway,
+                                        dandanplayGateway = dandanplayGateway,
                                         danmakuSettings = settings.danmaku,
                                         skipSegmentsEnabled = settings.skipSegmentsEnabled,
                                         httpDebugLogging = settings.httpDebugLogging,

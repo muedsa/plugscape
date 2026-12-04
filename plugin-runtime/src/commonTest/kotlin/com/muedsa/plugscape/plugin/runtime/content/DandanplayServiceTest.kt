@@ -111,14 +111,29 @@ class DandanplayServiceTest {
     }
 
     @Test
-    fun bindingsUseCanonicalEpisodeIdentityAndRemainScopedToTheWork() = runTest {
-        service(MockEngine { error("本地绑定无需调用上游") }).use { service ->
+    fun manualBindingsTakePriorityAndUseCanonicalEpisodeIdentityWithinTheWork() = runTest {
+        val requests = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            val path = request.url.encodedPath
+            requests += path
+            val episodeId = path.substringAfterLast('/').toLong()
+            respond("""{"count":1,"comments":[{"p":"1,1,16777215,1","m":"弹幕库 $episodeId"}]}""")
+        }
+        service(engine).use { service ->
             val first = DandanplayBindingKey("source", "media", EpisodeProgressKey.of("ep-a", "primary", "3"))
             val otherLine = EpisodeProgressKey.of("ep-b", "backup", "3")
+            val otherBinding = first.copy(episode = otherLine)
             service.saveBinding(first, 103)
-            assertEquals(103L, service.readBinding(first.copy(episode = otherLine)))
+            assertEquals(103L, service.readBinding(otherBinding))
             assertNull(service.readBinding(first.copy(mediaId = "other")))
             assertNull(service.readBinding(first.copy(sourceId = "other")))
+            assertEquals(emptyList(), requests)
+
+            val descriptor = DanmakuDescriptor("dandanplay", episodeId = 999, match = DanmakuMatch("不正确的标题", 3))
+            assertEquals("弹幕库 103", service.commentsFor(descriptor, otherBinding).single().text)
+            service.saveBinding(otherBinding, 203)
+            assertEquals("弹幕库 203", service.commentsFor(descriptor, first).single().text)
+            assertEquals(listOf("/api/v2/comment/103", "/api/v2/comment/203"), requests)
         }
     }
 

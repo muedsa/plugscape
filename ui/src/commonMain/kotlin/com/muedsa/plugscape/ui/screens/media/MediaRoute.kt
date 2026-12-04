@@ -21,6 +21,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.unit.dp
+import com.muedsa.plugscape.core.DandanplayBindingKey
+import com.muedsa.plugscape.core.DandanplayGateway
 import com.muedsa.plugscape.core.DanmakuSettings
 import com.muedsa.plugscape.core.EpisodeProgress
 import com.muedsa.plugscape.core.FavoriteMedia
@@ -28,6 +30,7 @@ import com.muedsa.plugscape.core.FavoriteStore
 import com.muedsa.plugscape.core.RecentMedia
 import com.muedsa.plugscape.core.WatchStore
 import com.muedsa.plugscape.core.progressFor
+import com.muedsa.plugscape.core.progressKey
 import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.player.PlayerState
@@ -69,6 +72,7 @@ internal data class MediaTarget(
 internal fun MediaRoute(
     target: MediaTarget,
     gateway: SourceGateway,
+    dandanplayGateway: DandanplayGateway?,
     danmakuSettings: DanmakuSettings,
     skipSegmentsEnabled: Boolean,
     httpDebugLogging: Boolean,
@@ -195,17 +199,25 @@ internal fun MediaRoute(
 
     when {
         playing != null && loaded != null -> {
+            val danmaku = playing.episode.danmaku?.takeIf { it.usesDandanplay }
+            val dandanplay = dandanplayGateway?.takeIf { danmaku != null }
+            val binding = DandanplayBindingKey(target.sourceId, target.mediaId, playing.episode.progressKey(playing.lineId))
             var comments by remember(playing) { mutableStateOf(playing.danmaku) }
-            LaunchedEffect(playing, gateway, active, danmakuSettings.visible) {
-                // 弹幕可能需要先匹配剧集再下载。让请求随当前播放页取消，并行起播视频。
-                if (!active || !danmakuSettings.visible || playing.episode.danmaku?.usesDandanplay != true) {
+            var manualMatchApplied by remember(playing) { mutableStateOf(false) }
+            LaunchedEffect(playing, gateway, dandanplay, active, danmakuSettings.visible, manualMatchApplied) {
+                if (!active || !danmakuSettings.visible || danmaku == null || manualMatchApplied) {
                     return@LaunchedEffect
                 }
-                comments = runCatchingCancellable { gateway.getDanmaku(target.sourceId, playing.episode) }
+                val loadedComments = runCatchingCancellable {
+                    // 只有播放页知道作品与线路，能将保存的绑定限定到当前剧集。
+                    dandanplay?.commentsFor(danmaku, binding) ?: gateway.getDanmaku(target.sourceId, playing.episode)
+                }
                     .onFailure { error ->
                         logFailure("Dandanplay", error) { "加载插件 ${target.sourceId} 的弹弹play弹幕失败" }
                     }
                     .getOrDefault(emptyList())
+                // 用户可能在自动查询尚未结束时已经确认新匹配，保留手动结果。
+                if (!manualMatchApplied) comments = loadedComments
             }
             PlayerScreen(
                 title = "${loaded.title} · ${playing.episode.title}",
@@ -214,6 +226,22 @@ internal fun MediaRoute(
                 danmaku = comments,
                 danmakuStream = playing.danmakuStream,
                 danmakuSettings = danmakuSettings,
+                danmakuMatchDialog = if (dandanplay == null) null else { dismiss ->
+                    DandanplayMatchDialog(
+                        gateway = dandanplay,
+                        initialTitle = danmaku?.match?.title?.takeIf { it.isNotBlank() } ?: loaded.title,
+                        initialDb = danmaku?.match?.db,
+                        isTv = isTv,
+                        onDismiss = dismiss,
+                        onSelect = { episode ->
+                            // 下载成功后提交绑定。下载或写入失败时允许在弹窗中重试。
+                            val matchedComments = dandanplay.comments(episode.id)
+                            dandanplay.saveBinding(binding, episode.id)
+                            manualMatchApplied = true
+                            comments = matchedComments
+                        },
+                    )
+                },
                 skipSegmentsEnabled = skipSegmentsEnabled,
                 httpDebugLogging = httpDebugLogging,
                 isTv = isTv,

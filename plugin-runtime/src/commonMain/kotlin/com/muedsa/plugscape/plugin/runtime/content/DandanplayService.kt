@@ -56,10 +56,11 @@ class DandanplayService internal constructor(
     // 序列化组合键，避免插件自定义作品 ID 中的分隔符造成碰撞。
     private fun DandanplayBindingKey.storedKey(): String = json.encodeToString(listOf(mediaId, episode.value))
 
-    override suspend fun search(match: DanmakuMatch): DandanplaySearchResult {
+    // 播放页也直接调用搜索服务，响应解码和整理应在后台完成。
+    override suspend fun search(match: DanmakuMatch): DandanplaySearchResult = withContext(Dispatchers.Default) {
         val hint = match.copy(title = match.title.trim(), episode = match.episode?.takeIf { it > 0 })
         require(hint.title.length >= 2) { "请输入至少两个字符的作品名" }
-        return searches.getOrLoad(hint) {
+        searches.getOrLoad(hint) {
             val path: String
             val params: Map<String, String>
             when (hint.db) {
@@ -96,10 +97,10 @@ class DandanplayService internal constructor(
         }
     }
 
-    override suspend fun episodes(work: DandanplayWork): List<DandanplayEpisode> {
-        work.episodes?.let { return it }
+    override suspend fun episodes(work: DandanplayWork): List<DandanplayEpisode> = withContext(Dispatchers.Default) {
+        work.episodes?.let { return@withContext it }
         require(validWorkId(work.id)) { "弹弹play作品编号无效" }
-        return details.getOrLoad(work.id) {
+        details.getOrLoad(work.id) {
             val path = "/api/v2/bangumi/${work.id}"
             val result = json.decodeFromString<DetailResponse>(fetch(path))
             checkResponse(result.success, result.errorCode)
@@ -131,12 +132,14 @@ class DandanplayService internal constructor(
         require(episodeId > 0) { "弹弹play剧集编号无效" }
         // 首版固定下载整合弹幕及简体文字。如果开放选项，缓存键应包含这些参数。
         return comments.getOrLoad(episodeId) {
-            val body = fetch(
-                path = "/api/v2/comment/$episodeId",
-                params = mapOf("withRelated" to "true", "chConvert" to "1"),
-                followCommentRedirect = true,
-            )
-            withContext(Dispatchers.Default) { DanmakuParser.parseDandanplay(body) }
+            withContext(Dispatchers.Default) {
+                val body = fetch(
+                    path = "/api/v2/comment/$episodeId",
+                    params = mapOf("withRelated" to "true", "chConvert" to "1"),
+                    followCommentRedirect = true,
+                )
+                DanmakuParser.parseDandanplay(body)
+            }
         }
     }
 

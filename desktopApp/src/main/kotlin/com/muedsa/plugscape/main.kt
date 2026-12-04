@@ -362,6 +362,7 @@ fun main() {
                 },
                 sourceGateway = contentService,
                 pageGateway = contentService,
+                dandanplayGateway = dandanplay,
                 searchGateway = searchCoordinator,
             )
         }
