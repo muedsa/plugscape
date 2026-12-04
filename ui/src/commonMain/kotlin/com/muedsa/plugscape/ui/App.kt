@@ -27,6 +27,8 @@ import com.muedsa.plugscape.core.ReleaseRef
 import com.muedsa.plugscape.core.ReleaseRepositoryRef
 import com.muedsa.plugscape.core.SourceSearchGateway
 import com.muedsa.plugscape.core.WatchStore
+import com.muedsa.plugscape.player.DesktopPlaybackConfig
+import com.muedsa.plugscape.player.LocalDesktopPlaybackConfig
 import com.muedsa.plugscape.plugin.api.PageResult
 import com.muedsa.plugscape.plugin.api.PluginPageGateway
 import com.muedsa.plugscape.plugin.api.PluginPageRef
@@ -85,6 +87,7 @@ fun App(
     favoriteStore: FavoriteStore? = null,
     phoneTextInput: PhoneTextInput? = null,
     dandanplayGateway: DandanplayGateway? = null,
+    desktopPlaybackConfig: DesktopPlaybackConfig? = null,
 ) {
     val settingsScope = rememberCoroutineScope()
     val currentPageGateway by rememberUpdatedState(pageGateway)
@@ -382,7 +385,10 @@ fun App(
             }
         }
     }
-    CompositionLocalProvider(LocalMediaImageLoader provides rememberAppImageLoader(settings.httpDebugLogging)) {
+    CompositionLocalProvider(
+        LocalMediaImageLoader provides rememberAppImageLoader(settings.httpDebugLogging),
+        LocalDesktopPlaybackConfig provides desktopPlaybackConfig,
+    ) {
         PlugscapeTheme(isTv = isTv) {
             PhoneInputHost(phoneTextInput.takeIf { isTv }, content = appContent)
         }

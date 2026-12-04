@@ -26,6 +26,7 @@ okio = "3.9.1"
 sqldelight = "2.4.1"
 vibe-js = "0.0.0-SNAPSHOT"
 jna = "5.16.0"
+jogamp = "2.6.0"
 zxing = "3.5.4"
 jsoup = "1.24.1"
 brotli = "0.1.2"
@@ -98,6 +99,8 @@ media3-ui = { module = "androidx.media3:media3-ui", version.ref = "media3" }
 
 jna-core = { module = "net.java.dev.jna:jna-jpms", version.ref = "jna" }
 jna-platform = { module = "net.java.dev.jna:jna-platform-jpms", version.ref = "jna" }
+jogamp-jogl = { module = "org.jogamp.jogl:jogl-all", version.ref = "jogamp" }
+jogamp-gluegen = { module = "org.jogamp.gluegen:gluegen-rt", version.ref = "jogamp" }
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 
 vibe-js-core = { module = "com.muedsa.js:vibe-js-core", version.ref = "vibe-js" }

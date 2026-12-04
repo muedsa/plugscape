@@ -20,6 +20,27 @@ Plugscape 桌面版使用 libmpv 播放视频，要求客户端 ABI 2（mpv 0.35
 
 其他 Linux 发行版请安装提供 `libmpv.so.2` 的包。安装后重新打开视频即可重试。
 
+### GLSL 着色器设置
+
+桌面端默认使用软件解码，此时「GLSL 着色器」输入框置灰。打开「设置 → 播放 → 优先硬件解码」后即可编辑。输入框下方会显示实际的着色器目录。
+
+| 系统 | 默认着色器目录 |
+| --- | --- |
+| Windows | `%APPDATA%\Plugscape\shaders` |
+| Linux / macOS | `~/.plugscape/shaders/` |
+
+将 `.glsl` 文件放入该目录，在「GLSL 着色器」中按执行顺序填写文件名，用英文分号 `;` 分隔，例如 `1.glsl;2.glsl`。全部文件通过校验后自动保存，下次播放时生效。清空输入框可停用着色器。
+
+#### Anime4K 示例
+
+从 Anime4K 的 v4.0.1 发布页下载 `Anime4K_v4.0.zip`，解压后将示例中的六个 `.glsl` 文件直接放入上表对应的着色器目录。 [Anime4K 项目](https://github.com/bloc97/Anime4K) · [v4.0.1 下载](https://github.com/bloc97/Anime4K/releases/tag/v4.0.1)
+
+开启「优先硬件解码」，将下面一整行粘贴到「GLSL 着色器」。示例使用官方的 Mode A（Fast）组合修复动画线条并放大画面。 [Anime4K 官方配置说明](https://github.com/bloc97/Anime4K/blob/815b122284304e6e1e244a8cf6a160eeaa07040c/GLSL_Instructions.md)
+
+~~~text
+Anime4K_Clamp_Highlights.glsl;Anime4K_Restore_CNN_M.glsl;Anime4K_Upscale_CNN_x2_M.glsl;Anime4K_AutoDownscalePre_x2.glsl;Anime4K_AutoDownscalePre_x4.glsl;Anime4K_Upscale_CNN_x2_S.glsl
+~~~
+
 ## 试用 Simple 插件
 
 从仓库里的 TypeScript 示例构建 ZIP，在应用中打开「插件源 → 安装插件」导入。安装后可以从「插件源」进入示例首页，也可以在应用首页点击「管理渠道」订阅示例栏目。双线路作品可用来验证续播，播放页的「播放地址」可用来验证主备流切换。 [Simple 打包和安装步骤](docs/PLUGIN_INSTALL.md#打包并安装-simple)

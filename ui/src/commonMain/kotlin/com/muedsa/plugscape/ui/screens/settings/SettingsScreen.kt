@@ -14,10 +14,12 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -27,10 +29,17 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.muedsa.plugscape.core.AppSettings
 import com.muedsa.plugscape.core.DanmakuSettings
+import com.muedsa.plugscape.core.DesktopPlaybackSettings
 import com.muedsa.plugscape.core.PluginExecutionSettings
 import com.muedsa.plugscape.core.logFailure
+import com.muedsa.plugscape.core.runCatchingCancellable
+import com.muedsa.plugscape.player.DesktopPlaybackConfig
+import com.muedsa.plugscape.player.LocalDesktopPlaybackConfig
 import com.muedsa.plugscape.ui.components.PlugscapeTextField
 import com.muedsa.plugscape.ui.components.rememberTvFocus
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /** 每次交互只修改对应字段，由宿主在最新快照上合并并持久化。 */
@@ -61,6 +70,9 @@ internal fun ColumnScope.SettingsScreen(
         Text("播放", style = MaterialTheme.typography.titleMedium)
         SettingSwitch("自动跳过片段", settings.skipSegmentsEnabled, isTv) {
             update { copy(skipSegmentsEnabled = it) }
+        }
+        LocalDesktopPlaybackConfig.current?.let { config ->
+            DesktopPlaybackControls(config, ::update)
         }
 
         Spacer(Modifier.height(4.dp))
@@ -140,6 +152,52 @@ internal fun ColumnScope.SettingsScreen(
         )
     }
     saveError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+}
+
+/** 文件名正在编辑时留在文本框内，整组校验成功才保存到桌面设置。 */
+@Composable
+private fun DesktopPlaybackControls(
+    config: DesktopPlaybackConfig,
+    update: (AppSettings.() -> AppSettings) -> Unit,
+) {
+    val playback = config.settings
+    val save by rememberUpdatedState(update)
+    var shaderText by remember(config.shaderDirectory) { mutableStateOf(playback.shaderFiles.joinToString(";")) }
+    var shaderError by remember { mutableStateOf<String?>(null) }
+
+    SettingSwitch("优先硬件解码", playback.hardwareDecoding, isTv = false) { enabled ->
+        update { copy(desktopPlayback = desktopPlayback.copy(hardwareDecoding = enabled)) }
+    }
+    LaunchedEffect(shaderText, playback.hardwareDecoding, config.shaderDirectory) {
+        shaderError = null
+        if (!playback.hardwareDecoding) return@LaunchedEffect
+        delay(250)
+        val files = DesktopPlaybackSettings.parseShaderFiles(shaderText)
+        runCatchingCancellable { withContext(Dispatchers.IO) { config.resolveShaderFiles(files) } }
+            .onSuccess {
+                if (files != playback.shaderFiles) {
+                    save {
+                        // 校验返回前用户可能已经关闭硬解，此时保留最后一次有效设置。
+                        if (desktopPlayback.hardwareDecoding) copy(desktopPlayback = desktopPlayback.copy(shaderFiles = files))
+                        else this
+                    }
+                }
+            }
+            .onFailure { shaderError = it.message ?: "无法读取着色器文件" }
+    }
+    PlugscapeTextField(
+        value = if (playback.hardwareDecoding) shaderText else playback.shaderFiles.joinToString(";"),
+        onValueChange = { shaderText = it },
+        label = "GLSL 着色器",
+        placeholder = "1.glsl;2.glsl",
+        singleLine = true,
+        enabled = playback.hardwareDecoding,
+        isError = shaderError != null,
+        supportingText = {
+            Text(shaderError ?: "${config.shaderDirectory} 下的文件名，用分号分隔。下次播放时生效。")
+        },
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 @Composable

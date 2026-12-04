@@ -3,6 +3,7 @@ package com.muedsa.plugscape.player
 import androidx.compose.ui.unit.IntSize
 import com.muedsa.plugscape.core.httpOriginForLog
 import com.muedsa.plugscape.core.logFailure
+import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.plugin.api.PlaybackDescriptor
 import com.sun.jna.Memory
 import com.sun.jna.Pointer
@@ -28,6 +29,7 @@ import kotlin.math.roundToLong
 /** 同一线程分派异步命令、处理事件和渲染。原生回调只通知线程有新的工作。 */
 internal class MpvPlayerController(
     private val httpDebugEnabled: () -> Boolean = { false },
+    private val playbackConfig: () -> DesktopPlaybackConfig? = { null },
 ) : PlayerController {
     private val dispatcher = Executors.newSingleThreadExecutor { work ->
         Thread(work, "Plugscape libmpv").apply { isDaemon = true }
@@ -75,6 +77,8 @@ internal class MpvPlayerController(
                         throw cancelled
                     } catch (error: Exception) {
                         fail(error)
+                    } catch (error: LinkageError) {
+                        fail(error)
                     }
                 }
             }
@@ -98,7 +102,7 @@ internal class MpvPlayerController(
             try {
                 // 每次载入独立会话，备用地址和重试不继承上一条流的事件、请求头或缓冲区。
                 val active = MpvPlaybackSession.open(
-                    DesktopMpv.library, descriptor, playWhenReady, speed, volume, wakeup, httpDebugEnabled,
+                    DesktopMpv.library, descriptor, playWhenReady, speed, volume, wakeup, httpDebugEnabled, playbackConfig(),
                 )
                 session = active
                 currentCoroutineContext().ensureActive()
@@ -304,6 +308,8 @@ private class MpvPlaybackSession(
     val api: LibMpv,
     val handle: Pointer,
     private val context: Pointer,
+    private val openGl: MpvOpenGlRenderer?,
+    private val shadersActive: Boolean,
     private val relay: PlaybackHttpRelay?,
     val httpStream: Boolean,
     val playUrl: String,
@@ -363,7 +369,7 @@ private class MpvPlaybackSession(
     fun renderFrame(viewport: IntSize, frames: MpvVideoFrames) {
         // 更新事件可能先于视频尺寸到达。等目标尺寸可用再绘制，也支持暂停时调整窗口。
         if (api.mpv_render_context_update(context) and 1L != 0L) needsFrame = true
-        val size = mpvFrameSize(IntSize(videoWidth, videoHeight), viewport) ?: return
+        val size = mpvFrameSize(IntSize(videoWidth, videoHeight), viewport, allowUpscale = shadersActive) ?: return
         if (target?.size != size) {
             target?.close()
             target = null
@@ -372,7 +378,11 @@ private class MpvPlaybackSession(
         }
         if (needsFrame) {
             val output = requireNotNull(target)
-            api.checkStatus(api.mpv_render_context_render(context, output.params), "渲染视频帧")
+            if (openGl != null) {
+                openGl.render(output)
+            } else {
+                api.checkStatus(api.mpv_render_context_render(context, output.softwareParams), "渲染视频帧")
+            }
             needsFrame = false
             frames.offer(output)
         }
@@ -382,19 +392,22 @@ private class MpvPlaybackSession(
         try {
             api.mpv_set_wakeup_callback(handle, null, null)
             api.mpv_render_context_set_update_callback(context, null, null)
-            api.mpv_render_context_free(context)
         } finally {
             try {
-                api.mpv_terminate_destroy(handle)
+                if (openGl != null) openGl.close() else api.mpv_render_context_free(context)
             } finally {
-                target?.close()
-                relay?.close()
+                try {
+                    api.mpv_terminate_destroy(handle)
+                } finally {
+                    target?.close()
+                    relay?.close()
+                }
             }
         }
     }
 
     companion object {
-        fun open(
+        suspend fun open(
             api: LibMpv,
             descriptor: PlaybackDescriptor,
             playWhenReady: Boolean,
@@ -402,6 +415,7 @@ private class MpvPlaybackSession(
             volume: Float,
             wakeup: MpvWakeup,
             httpDebugEnabled: () -> Boolean,
+            playbackConfig: DesktopPlaybackConfig?,
         ): MpvPlaybackSession {
             val http = descriptor.url.startsWith("https://", ignoreCase = true) ||
                 descriptor.url.startsWith("http://", ignoreCase = true)
@@ -411,12 +425,13 @@ private class MpvPlaybackSession(
             } else null
             var handle: Pointer? = null
             var context: Pointer? = null
+            var openGl: MpvOpenGlRenderer? = null
             try {
                 val player = requireNotNull(api.mpv_create())
                 handle = player
                 val options = mapOf(
                     "config" to "no", "load-scripts" to "no", "ytdl" to "no",
-                    "vo" to "libmpv", "terminal" to "no", "osc" to "no", "osd-level" to "0",
+                    "vo" to "libmpv", "hwdec" to "no", "terminal" to "no", "osc" to "no", "osd-level" to "0",
                     // 点播结束时保留最后一帧，直播结束后让 libmpv 发出断流事件。
                     "idle" to "yes", "keep-open" to if (descriptor.live) "no" else "yes",
                     "pause" to if (playWhenReady) "no" else "yes",
@@ -440,7 +455,14 @@ private class MpvPlaybackSession(
                     val id = MpvProperty.entries.size + index + 1L
                     api.mpv_observe_property(player, id, property.propertyName, property.format)
                 }
-                val renderContext = Memory(3).use { type ->
+                if (playbackConfig?.settings?.hardwareDecoding == true) {
+                    openGl = runCatchingCancellable { MpvOpenGlRenderer.open(api, player) }.getOrElse { failure ->
+                        if (failure !is Exception && failure !is LinkageError) throw failure
+                        logFailure("Player/mpv", failure) { "OpenGL 渲染器初始化失败，改用软件解码和渲染" }
+                        null
+                    }
+                }
+                val renderContext = openGl?.context ?: Memory(3).use { type ->
                     type.setString(0, "sw")
                     val result = PointerByReference()
                     // 1 是 render.h 中的 MPV_RENDER_PARAM_API_TYPE。
@@ -448,17 +470,45 @@ private class MpvPlaybackSession(
                     requireNotNull(result.value)
                 }
                 context = renderContext
+                var shadersActive = false
+                if (openGl != null && playbackConfig != null) {
+                    // copy 模式由 libmpv 按平台选择硬解码器，免去驱动解码表面与 OpenGL 的共享要求。
+                    api.checkStatus(api.mpv_set_property_string(player, "hwdec", "auto-copy"), "启用硬件解码")
+                    shadersActive = applyShaderFiles(api, player, playbackConfig)
+                }
                 api.mpv_set_wakeup_callback(player, wakeup, null)
                 api.mpv_render_context_set_update_callback(renderContext, wakeup, null)
-                return MpvPlaybackSession(api, player, renderContext, relay, http, relay?.url ?: descriptor.url, !playWhenReady)
+                return MpvPlaybackSession(
+                    api, player, renderContext, openGl, shadersActive, relay, http, relay?.url ?: descriptor.url,
+                    !playWhenReady,
+                )
             } catch (error: Throwable) {
                 try {
-                    context?.let(api::mpv_render_context_free)
-                    handle?.let(api::mpv_terminate_destroy)
+                    try {
+                        if (openGl != null) openGl.close() else context?.let(api::mpv_render_context_free)
+                    } finally {
+                        handle?.let(api::mpv_terminate_destroy)
+                    }
                 } finally {
                     relay?.close()
                 }
                 throw error
+            }
+        }
+
+        private fun applyShaderFiles(api: LibMpv, player: Pointer, config: DesktopPlaybackConfig): Boolean {
+            val fileNames = config.settings.shaderFiles
+            if (fileNames.isEmpty()) return false
+            return try {
+                api.setShaderFiles(player, config.resolveShaderFiles(fileNames))
+                true
+            } catch (failure: IllegalArgumentException) {
+                // 保存后移走任一文件时，跳过整组着色器并继续播放。
+                logFailure("Player/mpv", failure) { "无法读取已配置的 GLSL 着色器，${failure.message}" }
+                false
+            } catch (failure: MpvNativeFailure) {
+                logFailure("Player/mpv", failure) { "无法应用 GLSL 着色器，${failure.message}" }
+                false
             }
         }
     }

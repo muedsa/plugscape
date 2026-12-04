@@ -18,7 +18,8 @@ import androidx.compose.ui.layout.onSizeChanged
 @Composable
 actual fun rememberPlayerController(httpDebugLogging: Boolean): PlayerController {
     val enabled by rememberUpdatedState(httpDebugLogging)
-    val controller = remember { MpvPlayerController { enabled } }
+    val desktopPlayback by rememberUpdatedState(LocalDesktopPlaybackConfig.current)
+    val controller = remember { MpvPlayerController(httpDebugEnabled = { enabled }, playbackConfig = { desktopPlayback }) }
     DisposableEffect(controller) {
         onDispose { controller.release() }
     }

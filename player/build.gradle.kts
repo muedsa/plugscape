@@ -7,6 +7,17 @@ plugins {
     alias(libs.plugins.composeCompiler)
 }
 
+// 桌面制品在目标平台构建，只带该平台的 OpenGL 原生库。
+val desktopOs = System.getProperty("os.name").orEmpty().lowercase()
+val desktopArch = System.getProperty("os.arch").orEmpty().lowercase()
+val openGlNatives = when {
+    desktopOs.startsWith("windows") && desktopArch in setOf("amd64", "x86_64") -> "natives-windows-amd64"
+    desktopOs.startsWith("mac") -> "natives-macosx-universal"
+    desktopOs.startsWith("linux") && desktopArch in setOf("amd64", "x86_64") -> "natives-linux-amd64"
+    desktopOs.startsWith("linux") && desktopArch in setOf("aarch64", "arm64") -> "natives-linux-aarch64"
+    else -> null
+}
+
 kotlin {
     jvm {
         compilerOptions {
@@ -38,6 +49,13 @@ kotlin {
         }
         jvmMain.dependencies {
             implementation(libs.jna.core)
+            implementation(libs.jogamp.jogl)
+            implementation(libs.jogamp.gluegen)
+            if (openGlNatives != null) {
+                val jogampVersion = libs.versions.jogamp.get()
+                runtimeOnly("org.jogamp.jogl:jogl-all:$jogampVersion:$openGlNatives")
+                runtimeOnly("org.jogamp.gluegen:gluegen-rt:$jogampVersion:$openGlNatives")
+            }
             implementation(compose.desktop.currentOs)
         }
         commonTest.dependencies {

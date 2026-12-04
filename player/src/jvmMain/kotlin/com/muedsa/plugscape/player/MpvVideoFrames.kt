@@ -16,7 +16,7 @@ import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import kotlin.math.roundToInt
 
-/** 软件渲染的内存只由播放器线程访问。尺寸和行跨度变化时才重新分配。 */
+/** 软件渲染和 OpenGL 回读共用对齐的像素内存。Compose 只读取交付后的帧副本。 */
 internal class MpvRenderTarget(val size: IntSize) : AutoCloseable {
     val pitch = ((size.width * 4 + ALIGNMENT - 1) / ALIGNMENT) * ALIGNMENT
     val byteCount = Math.multiplyExact(pitch, size.height)
@@ -31,7 +31,9 @@ internal class MpvRenderTarget(val size: IntSize) : AutoCloseable {
         if (Native.SIZE_T_SIZE == 8) setLong(0, pitch.toLong()) else setInt(0, pitch)
     }
     // 与 render.h 中的 MPV_RENDER_PARAM_SW_* 对应。rgb0 的第四个字节是填充。
-    val params = mpvRenderParams(17 to dimensions, 18 to format, 19 to stride, 20 to pixels)
+    val softwareParams = mpvRenderParams(17 to dimensions, 18 to format, 19 to stride, 20 to pixels)
+
+    fun pixelBuffer() = pixels.getByteBuffer(0, byteCount.toLong())
 
     fun copyPixels(destination: ByteArray) {
         pixels.read(0, destination, 0, byteCount)
@@ -49,11 +51,15 @@ internal class MpvRenderTarget(val size: IntSize) : AutoCloseable {
     }
 }
 
-/** 按实际画面区域生成目标，避免为缩小显示的 4K 画面生成一张全尺寸软件帧。 */
-internal fun mpvFrameSize(video: IntSize, viewport: IntSize): IntSize? {
+/** 按显示区域等比缩小。启用着色器时允许放大到视口，供依赖输出尺寸的放大着色器使用。 */
+internal fun mpvFrameSize(video: IntSize, viewport: IntSize, allowUpscale: Boolean = false): IntSize? {
     if (video.width <= 0 || video.height <= 0 || viewport.width <= 0 || viewport.height <= 0) return null
-    val scale = minOf(viewport.width.toDouble() / video.width, viewport.height.toDouble() / video.height, 1.0)
-    return IntSize((video.width * scale).roundToInt().coerceAtLeast(1), (video.height * scale).roundToInt().coerceAtLeast(1))
+    val fit = minOf(viewport.width.toDouble() / video.width, viewport.height.toDouble() / video.height)
+    val scale = if (allowUpscale) fit else fit.coerceAtMost(1.0)
+    return IntSize(
+        (video.width * scale).roundToInt().coerceAtLeast(1),
+        (video.height * scale).roundToInt().coerceAtLeast(1),
+    )
 }
 
 /** 原生渲染在锁外进行。Compose 只取下一张快照并复用已绘制的 Skia 图像。 */

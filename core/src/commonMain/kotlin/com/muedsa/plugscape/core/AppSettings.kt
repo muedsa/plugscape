@@ -26,7 +26,18 @@ data class AppSettings(
     val homePluginOrder: List<String> = emptyList(),
     val homeChannelSubscriptions: List<ChannelRef> = emptyList(),
     val pluginExecution: PluginExecutionSettings = PluginExecutionSettings.Default,
+    val desktopPlayback: DesktopPlaybackSettings = DesktopPlaybackSettings(),
 )
+
+/** 着色器按用户输入的顺序保存相对文件名，播放器载入时解析为本机路径。 */
+data class DesktopPlaybackSettings(
+    val hardwareDecoding: Boolean = false,
+    val shaderFiles: List<String> = emptyList(),
+) {
+    companion object {
+        fun parseShaderFiles(text: String): List<String> = text.split(';').map(String::trim).filter(String::isNotEmpty)
+    }
+}
 
 /** 宿主的等待时限与 Vibe 的解释器步数独立计算。持久化使用秒和百万步，0 解除对应限制。 */
 data class PluginExecutionSettings(

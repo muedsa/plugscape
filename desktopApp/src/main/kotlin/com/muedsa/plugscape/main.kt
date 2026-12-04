@@ -18,6 +18,8 @@ import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.desktop.resources.Res
 import com.muedsa.plugscape.desktop.resources.plugscape_icon
+import com.muedsa.plugscape.player.DesktopPlaybackConfig
+import com.muedsa.plugscape.player.resolveDesktopShaderFiles
 import com.muedsa.plugscape.plugin.runtime.AcceleratorSettings
 import com.muedsa.plugscape.plugin.runtime.DefaultPluginManager
 import com.muedsa.plugscape.plugin.runtime.DownloadUrlResolver
@@ -65,6 +67,7 @@ fun main() {
     val status = runBlockingSmoke()
 
     File(dataDir).mkdirs()
+    val shaderDirectory = File(dataDir, "shaders").apply { mkdirs() }.absolutePath
     val driver = JdbcSqliteDriver("jdbc:sqlite:${File(dataDir, "plugscape.db").absolutePath}")
     val database = PluginDatabase(driver)
     initializeSchema(driver, database)
@@ -363,6 +366,9 @@ fun main() {
                 sourceGateway = contentService,
                 pageGateway = contentService,
                 dandanplayGateway = dandanplay,
+                desktopPlaybackConfig = DesktopPlaybackConfig(settings.desktopPlayback, shaderDirectory) { names ->
+                    resolveDesktopShaderFiles(shaderDirectory, names)
+                },
                 searchGateway = searchCoordinator,
             )
         }

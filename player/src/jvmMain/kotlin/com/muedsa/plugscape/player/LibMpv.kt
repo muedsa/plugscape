@@ -8,16 +8,19 @@ import com.sun.jna.Platform
 import com.sun.jna.Pointer
 import com.sun.jna.StringArray
 import com.sun.jna.Structure
+import com.sun.jna.Union
 import com.sun.jna.ptr.PointerByReference
 import java.io.File
 
-/** Kotlin 只绑定 ABI 2 中实际使用的客户端和软件渲染接口。 */
+/** Kotlin 只绑定 ABI 2 中实际使用的客户端和渲染接口。 */
 internal interface LibMpv : Library {
     fun mpv_client_api_version(): NativeLong
     fun mpv_create(): Pointer?
     fun mpv_initialize(handle: Pointer): Int
     fun mpv_terminate_destroy(handle: Pointer)
     fun mpv_set_option_string(handle: Pointer, name: String, value: String): Int
+    fun mpv_set_property_string(handle: Pointer, name: String, value: String): Int
+    fun mpv_set_property(handle: Pointer, name: String, format: Int, value: Pointer): Int
     fun mpv_command_async(handle: Pointer, id: Long, arguments: StringArray): Int
     fun mpv_observe_property(handle: Pointer, id: Long, name: String, format: Int): Int
     fun mpv_wait_event(handle: Pointer, timeout: Double): Pointer
@@ -33,6 +36,49 @@ internal interface LibMpv : Library {
 
 internal fun interface MpvWakeup : Callback {
     fun invoke(data: Pointer?)
+}
+
+internal class MpvNodeValue : Union() {
+    @JvmField var pointer: Pointer? = null
+    @JvmField var int64: Long = 0
+}
+
+@Structure.FieldOrder("value", "format")
+internal class MpvNode : Structure() {
+    @JvmField var value = MpvNodeValue()
+    @JvmField var format = 0
+
+    fun writePointer(format: Int, pointer: Pointer) {
+        this.format = format
+        value.setType(Pointer::class.java)
+        value.pointer = pointer
+        write()
+    }
+}
+
+@Structure.FieldOrder("count", "values", "keys")
+internal class MpvNodeList : Structure() {
+    @JvmField var count = 0
+    @JvmField var values: Pointer? = null
+    @JvmField var keys: Pointer? = null
+}
+
+/** 传入 mpv_node 字符串数组。各项使用 UTF-8，路径中的分号、冒号和反斜线不经过列表解析。 */
+internal fun LibMpv.setShaderFiles(handle: Pointer, paths: List<String>) {
+    val nodes = if (paths.isEmpty()) emptyArray() else MpvNode().toArray(paths.size)
+    StringArray(paths.toTypedArray(), Charsets.UTF_8.name()).use { strings ->
+        nodes.forEachIndexed { index, node ->
+            (node as MpvNode).writePointer(1, requireNotNull(strings.getPointer(index.toLong() * Native.POINTER_SIZE)))
+        }
+        val list = MpvNodeList().apply {
+            count = paths.size
+            values = nodes.firstOrNull()?.pointer
+            write()
+        }
+        val root = MpvNode().apply { writePointer(7, list.pointer) }
+        // 6 是 MPV_FORMAT_NODE，内部的 7 是 MPV_FORMAT_NODE_ARRAY。同步设置时 libmpv 会复制值。
+        checkStatus(mpv_set_property(handle, "glsl-shaders", 6, root.pointer), "设置 GLSL 着色器")
+    }
 }
 
 @Structure.FieldOrder("eventId", "error", "replyUserData", "data")

@@ -2,6 +2,7 @@ package com.muedsa.plugscape
 
 import com.muedsa.plugscape.core.AppSettings
 import com.muedsa.plugscape.core.DanmakuSettings
+import com.muedsa.plugscape.core.DesktopPlaybackSettings
 import com.muedsa.plugscape.core.PluginExecutionSettings
 import com.muedsa.plugscape.plugin.api.ChannelRef
 import java.io.File
@@ -30,6 +31,10 @@ class DesktopSettingsStore(private val file: File) {
                     ?.coerceIn(DanmakuSettings.PercentRange) ?: defaultDanmaku.opacityPercent,
             ),
             skipSegmentsEnabled = properties.getProperty("playback.skipSegmentsEnabled", "true").toBoolean(),
+            desktopPlayback = DesktopPlaybackSettings(
+                hardwareDecoding = properties.getProperty("playback.hardwareDecoding", "false").toBoolean(),
+                shaderFiles = DesktopPlaybackSettings.parseShaderFiles(properties.getProperty("playback.glslShaders", "")),
+            ),
             pluginExecution = PluginExecutionSettings.fromStored(
                 timeoutSeconds = properties.getProperty("plugin.executionTimeoutSeconds")?.toIntOrNull(),
                 maxStepsMillions = properties.getProperty("plugin.maxStepsMillions")?.toIntOrNull(),
@@ -60,6 +65,8 @@ class DesktopSettingsStore(private val file: File) {
             setProperty("danmaku.screenPercent", settings.danmaku.screenPercent.toString())
             setProperty("danmaku.opacityPercent", settings.danmaku.opacityPercent.toString())
             setProperty("playback.skipSegmentsEnabled", settings.skipSegmentsEnabled.toString())
+            setProperty("playback.hardwareDecoding", settings.desktopPlayback.hardwareDecoding.toString())
+            setProperty("playback.glslShaders", settings.desktopPlayback.shaderFiles.joinToString(";"))
             setProperty("plugin.executionTimeoutSeconds", settings.pluginExecution.timeoutSeconds.toString())
             setProperty("plugin.maxStepsMillions", settings.pluginExecution.maxStepsMillions.toString())
             setProperty("update.autoCheck", settings.autoCheckUpdates.toString())
