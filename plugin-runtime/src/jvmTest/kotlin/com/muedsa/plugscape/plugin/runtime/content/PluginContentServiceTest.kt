@@ -1,6 +1,7 @@
 package com.muedsa.plugscape.plugin.runtime.content
 
 import com.muedsa.plugscape.plugin.api.DanmakuDescriptor
+import com.muedsa.plugscape.plugin.api.DanmakuMatch
 import com.muedsa.plugscape.plugin.api.Episode
 import com.muedsa.plugscape.plugin.api.PluginError
 import com.muedsa.plugscape.plugin.runtime.DefaultPluginManager
@@ -8,6 +9,8 @@ import com.muedsa.plugscape.plugin.runtime.install.FilePluginVersionStore
 import com.muedsa.plugscape.plugin.runtime.storage.PluginDataStores
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.encodedPath
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.flow.take
@@ -27,7 +30,18 @@ class PluginContentServiceTest {
         val root = Files.createTempDirectory("plugscape-danmaku-stream").toFile()
         val manager = DefaultPluginManager(root.resolve("data").absolutePath)
         val data = PluginDataStores()
-        val service = PluginContentService(manager, data = data)
+        val proxy = DandanplayService(
+            http = HttpClient(MockEngine { request ->
+                assertEquals("proxy.example.test", request.url.host)
+                assertEquals("/api/v2/comment/103", request.url.encodedPath)
+                assertEquals("test-proxy-token", request.headers["X-Proxy-Token"])
+                respond("""{"count":1,"comments":[{"p":"1,1,16777215,1","m":"代理弹幕"}]}""")
+            }),
+            bindings = data.storage,
+            baseUrl = "https://proxy.example.test",
+            proxyToken = "test-proxy-token",
+        )
+        val service = PluginContentService(manager, data = data, dandanplayGateway = proxy)
         try {
             val source = root.resolve("source").apply { mkdirs() }
             source.resolve("plugin.json").writeText(
@@ -63,15 +77,19 @@ class PluginContentServiceTest {
             val staticOnly = episode.copy(danmaku = DanmakuDescriptor("custom", static = true))
             val liveOnly = episode.copy(danmaku = DanmakuDescriptor("custom", stream = true))
             val disabled = episode.copy(danmaku = DanmakuDescriptor("none", static = true, stream = true))
+            val proxyOnly = episode.copy(
+                danmaku = DanmakuDescriptor("dandanplay", episodeId = 103, match = DanmakuMatch("示例作品", 3)),
+            )
 
             val static = service.getDanmaku(pluginId, staticOnly).single()
             assertEquals(1000L, static.timeMs)
             assertEquals("top", static.mode)
             assertEquals("track-1", static.text)
+            assertEquals("代理弹幕", service.getDanmaku(pluginId, proxyOnly).single().text)
             for (off in listOf(episode, disabled, liveOnly)) {
                 assertTrue(service.getDanmaku(pluginId, off).isEmpty())
             }
-            for (off in listOf(episode, disabled, staticOnly)) {
+            for (off in listOf(episode, disabled, staticOnly, proxyOnly)) {
                 assertTrue(withTimeout(5_000) { service.getDanmakuStream(pluginId, off).toList() }.isEmpty())
             }
 
@@ -82,6 +100,7 @@ class PluginContentServiceTest {
             assertEquals("true", data.storage.read(pluginId)["cleaned"])
         } finally {
             service.close()
+            proxy.close()
             root.deleteRecursively()
         }
     }

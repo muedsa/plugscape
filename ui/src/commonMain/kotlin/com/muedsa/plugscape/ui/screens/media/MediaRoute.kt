@@ -152,7 +152,7 @@ internal fun MediaRoute(
                 val startPosition = saved?.resumePositionMs ?: descriptor.startPositionMs
                 val danmaku = episode.danmaku ?: media.danmaku
                 val danmakuEpisode = if (danmaku == episode.danmaku) episode else episode.copy(danmaku = danmaku)
-                // 在创建播放器前等静态批次返回。弹幕读取失败时仍然可以播放视频。
+                // 自定义静态弹幕沿用插件起播前的回调。弹弹play请求随播放页启动。
                 val comments = if (danmakuSettings.visible && danmaku?.requestsStatic == true) {
                     runCatchingCancellable { gateway.getDanmaku(target.sourceId, danmakuEpisode) }.getOrDefault(emptyList())
                 } else emptyList()
@@ -162,7 +162,7 @@ internal fun MediaRoute(
                 ensureActive()
                 lastEpisodeId = episode.id
                 lastLineId = lineId
-                playback = MediaPlayback(episode, lineId, descriptor.copy(startPositionMs = startPosition), comments, stream)
+                playback = MediaPlayback(danmakuEpisode, lineId, descriptor.copy(startPositionMs = startPosition), comments, stream)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (auth: PluginError.AuthRequired) {
@@ -195,11 +195,23 @@ internal fun MediaRoute(
 
     when {
         playing != null && loaded != null -> {
+            var comments by remember(playing) { mutableStateOf(playing.danmaku) }
+            LaunchedEffect(playing, gateway, active, danmakuSettings.visible) {
+                // 弹幕可能需要先匹配剧集再下载。让请求随当前播放页取消，并行起播视频。
+                if (!active || !danmakuSettings.visible || playing.episode.danmaku?.usesDandanplay != true) {
+                    return@LaunchedEffect
+                }
+                comments = runCatchingCancellable { gateway.getDanmaku(target.sourceId, playing.episode) }
+                    .onFailure { error ->
+                        logFailure("Dandanplay", error) { "加载插件 ${target.sourceId} 的弹弹play弹幕失败" }
+                    }
+                    .getOrDefault(emptyList())
+            }
             PlayerScreen(
                 title = "${loaded.title} · ${playing.episode.title}",
                 descriptor = playing.descriptor,
                 onBack = { playback = null },
-                danmaku = playing.danmaku,
+                danmaku = comments,
                 danmakuStream = playing.danmakuStream,
                 danmakuSettings = danmakuSettings,
                 skipSegmentsEnabled = skipSegmentsEnabled,

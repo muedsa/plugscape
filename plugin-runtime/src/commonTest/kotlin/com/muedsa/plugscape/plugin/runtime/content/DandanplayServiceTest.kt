@@ -1,0 +1,132 @@
+package com.muedsa.plugscape.plugin.runtime.content
+
+import com.muedsa.plugscape.core.DandanplayBindingKey
+import com.muedsa.plugscape.core.EpisodeProgressKey
+import com.muedsa.plugscape.plugin.api.DanmakuDescriptor
+import com.muedsa.plugscape.plugin.api.DanmakuMatch
+import com.muedsa.plugscape.plugin.api.DanmakuMatchDb
+import com.muedsa.plugscape.plugin.runtime.storage.MemoryPluginDataStore
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.encodedPath
+import io.ktor.http.headersOf
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+
+class DandanplayServiceTest {
+    private val proxyToken = "test-proxy-token"
+
+    @Test
+    fun searchesAnimeByDefaultAndLoadsTmdbSeasonsSeparately() = runTest {
+        val paths = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            assertEquals("proxy.example.test", request.url.host)
+            assertEquals(proxyToken, request.headers["X-Proxy-Token"])
+            paths += request.url.encodedPath
+            when (request.url.encodedPath) {
+                "/api/v2/search/episodes" -> {
+                    assertEquals("示例作品", request.url.parameters["anime"])
+                    assertEquals("3", request.url.parameters["episode"])
+                    respond(
+                        """{"success":true,"animes":[{"animeId":1,"animeTitle":"示例作品","episodes":[{"episodeId":103,"episodeTitle":"第3集"}]}]}""",
+                    )
+                }
+                "/api/v2/search/tmdb" -> {
+                    assertEquals("示例作品", request.url.parameters["keyword"])
+                    assertNull(request.url.parameters["episode"])
+                    respond("""{"success":true,"animes":[{"bangumiId":"tmdb-tv-10","animeTitle":"示例作品"}]}""")
+                }
+                "/api/v2/bangumi/tmdb-tv-10" -> respond(
+                    """
+                    {"success":true,"bangumi":{
+                      "seasons":[{"id":"s1","name":"第一季"},{"id":"s2","name":"第二季"}],
+                      "episodes":[
+                        {"seasonId":"s1","episodeId":203,"episodeTitle":"第3集","episodeNumber":"3"},
+                        {"seasonId":"s2","episodeId":303,"episodeTitle":"第3集","episodeNumber":"3"}
+                      ]
+                    }}
+                    """.trimIndent(),
+                )
+                else -> error("意外的弹弹play接口")
+            }
+        }
+        service(engine).use { service ->
+            val descriptor = Json.decodeFromString<DanmakuDescriptor>(
+                """{"type":"dandanplay","match":{"title":"示例作品","episode":3}}""",
+            )
+            val anime = requireNotNull(descriptor.match)
+            assertEquals(DanmakuMatchDb.ANIME, anime.db)
+            assertEquals(103L, service.matchEpisode(anime))
+
+            val tmdb = anime.copy(db = DanmakuMatchDb.TMDB)
+            assertNull(service.matchEpisode(tmdb))
+            val work = service.search(tmdb).works.single()
+            assertEquals(listOf("第一季", "第二季"), service.episodes(work).map { it.season })
+            assertEquals(listOf(203L, 303L), service.episodes(work).map { it.id })
+            assertEquals(
+                listOf("/api/v2/search/episodes", "/api/v2/search/tmdb", "/api/v2/bangumi/tmdb-tv-10"),
+                paths,
+            )
+        }
+    }
+
+    @Test
+    fun sendsProxyTokenOnlyToTheProxyWhenCommentsRedirect() = runTest {
+        var requests = 0
+        val engine = MockEngine { request ->
+            requests++
+            assertNull(request.headers["X-AppId"])
+            assertNull(request.headers["X-AppSecret"])
+            assertNull(request.headers["X-Timestamp"])
+            assertNull(request.headers["X-Signature"])
+            if (request.url.host == "proxy.example.test") {
+                assertEquals(proxyToken, request.headers["X-Proxy-Token"])
+                assertEquals("/dandanplay/api/v2/comment/123", request.url.encodedPath)
+                assertEquals("true", request.url.parameters["withRelated"])
+                assertEquals("1", request.url.parameters["chConvert"])
+                respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "https://cdn.example.test/123"))
+            } else {
+                assertEquals("cdn.example.test", request.url.host)
+                assertNull(request.headers["X-Proxy-Token"])
+                assertEquals("/123", request.url.encodedPath)
+                respond("""{"count":2,"comments":[{"cid":42,"p":"12.345,4,255,1","m":"测试弹幕"},{"cid":43,"p":"NaN,1,255,1","m":"无效时间"}]}""")
+            }
+        }
+        service(engine, baseUrl = "https://proxy.example.test/dandanplay/").use { service ->
+            val comment = service.comments(123).single()
+            assertEquals(12_345L, comment.timeMs)
+            assertEquals("bottom", comment.mode)
+            assertEquals(255, comment.color)
+            assertEquals("42", comment.id)
+            assertEquals("测试弹幕", comment.text)
+            assertEquals(listOf(comment), service.comments(123))
+            assertEquals(2, requests)
+        }
+    }
+
+    @Test
+    fun bindingsUseCanonicalEpisodeIdentityAndRemainScopedToTheWork() = runTest {
+        service(MockEngine { error("本地绑定无需调用上游") }).use { service ->
+            val first = DandanplayBindingKey("source", "media", EpisodeProgressKey.of("ep-a", "primary", "3"))
+            val otherLine = EpisodeProgressKey.of("ep-b", "backup", "3")
+            service.saveBinding(first, 103)
+            assertEquals(103L, service.readBinding(first.copy(episode = otherLine)))
+            assertNull(service.readBinding(first.copy(mediaId = "other")))
+            assertNull(service.readBinding(first.copy(sourceId = "other")))
+        }
+    }
+
+    private fun service(engine: MockEngine, baseUrl: String = "https://proxy.example.test"): DandanplayService = DandanplayService(
+        http = HttpClient(engine) { followRedirects = false },
+        bindings = MemoryPluginDataStore(),
+        baseUrl = baseUrl,
+        proxyToken = proxyToken,
+        nowSeconds = { 1_735_689_600L },
+    )
+}

@@ -6,6 +6,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlin.math.roundToLong
 
 /** 将站点 XML、弹弹 Play JSON 或宿主 JSON 转换为统一的毫秒时间轴。 */
 object DanmakuParser {
@@ -23,7 +24,7 @@ object DanmakuParser {
         }
         return when (resolved) {
             "bilibili-xml" -> parseBilibiliXml(trimmed)
-            "dandanplay-json" -> parseDandanplay(trimmed)
+            "dandanplay-json" -> runCatching { parseDandanplay(trimmed) }.getOrDefault(emptyList())
             else -> parseSimple(trimmed)
         }
     }
@@ -50,7 +51,10 @@ object DanmakuParser {
 
     @Serializable
     private data class DandanplayResponse(
-        val comments: List<DandanplayComment> = emptyList(),
+        val success: Boolean? = null,
+        val errorCode: Int = 0,
+        val count: Int? = null,
+        val comments: JsonArray? = null,
     )
 
     @Serializable
@@ -60,35 +64,44 @@ object DanmakuParser {
         val mode: Int = 1,
         val color: Int = 0xFFFFFF,
         val text: String = "",
+        val p: String? = null,
+        val m: String? = null,
     )
 
-    private fun parseDandanplay(text: String): List<DanmakuComment> {
-        val root = runCatching { json.parseToJsonElement(text) }.getOrNull() ?: return emptyList()
+    /** 官方下载接口返回 p/m。保留展开字段的解析，供已有输入格式使用。 */
+    internal fun parseDandanplay(text: String): List<DanmakuComment> {
+        val root = json.parseToJsonElement(text)
         val comments = when (root) {
-            is JsonObject -> runCatching {
-                json.decodeFromJsonElement(DandanplayResponse.serializer(), root).comments
-            }.getOrElse { return emptyList() }
-
-            is JsonArray -> runCatching {
-                json.decodeFromJsonElement(
-                    kotlinx.serialization.builtins.ListSerializer(DandanplayComment.serializer()),
-                    root,
-                )
-            }.getOrElse { return emptyList() }
-
-            else -> return emptyList()
+            is JsonObject -> {
+                val response = json.decodeFromJsonElement<DandanplayResponse>(root)
+                check(response.success != false && response.errorCode == 0) { "弹弹play弹幕查询失败" }
+                response.comments ?: if (response.count == 0) JsonArray(emptyList()) else error("弹幕响应缺少列表")
+            }
+            is JsonArray -> root
+            else -> error("弹幕响应格式无效")
         }
-        return comments.map { comment ->
+        return comments.mapNotNull { item ->
+            val comment = runCatching { json.decodeFromJsonElement<DandanplayComment>(item) }.getOrNull()
+                ?: return@mapNotNull null
+            val parameters = comment.p?.split(',', limit = 4)
+            val time = if (parameters == null) comment.time else parameters.first().toDoubleOrNull()
+            if (time == null || !time.isFinite() || time < 0.0 || time >= Long.MAX_VALUE / 1000.0) {
+                return@mapNotNull null
+            }
+            val message = comment.m ?: comment.text
+            if (message.isBlank()) return@mapNotNull null
+            val mode = if (parameters == null) comment.mode else parameters.getOrNull(1)?.toIntOrNull()
+            val color = if (parameters == null) comment.color else parameters.getOrNull(2)?.toIntOrNull()
             DanmakuComment(
                 id = comment.cid?.toString(),
-                timeMs = (comment.time * 1000).toLong(),
-                mode = when (comment.mode) {
+                timeMs = (time * 1000).roundToLong(),
+                mode = when (mode) {
                     4 -> "bottom"
                     5 -> "top"
                     else -> "scroll"
                 },
-                color = comment.color,
-                text = comment.text,
+                color = color?.takeIf { it in 0..0xFFFFFF } ?: 0xFFFFFF,
+                text = message,
             )
         }
     }

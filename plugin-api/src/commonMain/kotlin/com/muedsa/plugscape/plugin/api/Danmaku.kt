@@ -1,5 +1,6 @@
 package com.muedsa.plugscape.plugin.api
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /** 声明弹幕来源。自定义来源可分别启用静态批量加载和实时订阅。 */
@@ -9,13 +10,32 @@ data class DanmakuDescriptor(
     val static: Boolean = false,
     val stream: Boolean = false,
     val episodeId: Long? = null,
-    val matchTitle: String? = null,
-    val matchEpisode: Int? = null,
+    val match: DanmakuMatch? = null,
 ) {
-    /** 弹弹 Play 声明沿用插件的静态回调。 */
-    val requestsStatic: Boolean get() = type == "dandanplay" || (type == "custom" && static)
+    /** 由宿主匹配并下载弹幕，插件只负责提供匹配提示或弹幕库编号。 */
+    val usesDandanplay: Boolean get() = type == "dandanplay"
+
+    /** 自定义静态弹幕在起播前调用插件的 getDanmaku 获取。 */
+    val requestsStatic: Boolean get() = type == "custom" && static
 
     val requestsStream: Boolean get() = type == "custom" && stream
+}
+
+/** 作品名和集数用于匹配弹幕库，TMDB 的集数对应选定季。 */
+@Serializable
+data class DanmakuMatch(
+    val title: String,
+    val episode: Int? = null,
+    val db: DanmakuMatchDb = DanmakuMatchDb.ANIME,
+)
+
+@Serializable
+enum class DanmakuMatchDb {
+    @SerialName("anime")
+    ANIME,
+
+    @SerialName("tmdb")
+    TMDB,
 }
 
 /**

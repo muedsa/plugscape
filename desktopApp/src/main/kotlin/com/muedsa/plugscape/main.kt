@@ -22,6 +22,7 @@ import com.muedsa.plugscape.plugin.runtime.AcceleratorSettings
 import com.muedsa.plugscape.plugin.runtime.DefaultPluginManager
 import com.muedsa.plugscape.plugin.runtime.DownloadUrlResolver
 import com.muedsa.plugscape.plugin.runtime.PluginRuntimeSmoke
+import com.muedsa.plugscape.plugin.runtime.content.DandanplayService
 import com.muedsa.plugscape.plugin.runtime.content.PluginContentService
 import com.muedsa.plugscape.plugin.runtime.content.SearchCoordinator
 import com.muedsa.plugscape.plugin.runtime.createAppHttpClient
@@ -96,13 +97,17 @@ fun main() {
         releaseChecker = ReleaseUpdateChecker(releases),
         npmChecker = NpmUpdateChecker(npmRegistry),
     )
+    val dandanplay = DandanplayService.persistent(dataDir)
 
     fun downloaderFor(settings: AppSettings): PluginPackageDownloader =
         PluginPackageDownloader(installHttpClient, DownloadUrlResolver(settings.toAccelerator()))
 
     application {
-        DisposableEffect(releases) {
-            onDispose { releases.close() }
+        DisposableEffect(releases, dandanplay) {
+            onDispose {
+                releases.close()
+                dandanplay?.close()
+            }
         }
         val scope = rememberCoroutineScope()
         val settings by settingsState.collectAsState()
@@ -157,7 +162,11 @@ fun main() {
         // 引擎的步数预算在会话创建时确定。修改设置后回收旧会话，复用同一份插件数据仓库。
         val contentService = remember(execution) {
             PluginContentService(
-                manager, executionSettings = execution, data = data, httpClientFactory = httpClientFactory,
+                manager,
+                executionSettings = execution,
+                data = data,
+                httpClientFactory = httpClientFactory,
+                dandanplayGateway = dandanplay,
             )
         }
         val searchCoordinator = remember(contentService) {

@@ -29,6 +29,7 @@ import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.plugin.runtime.AcceleratorSettings
 import com.muedsa.plugscape.plugin.runtime.DefaultPluginManager
 import com.muedsa.plugscape.plugin.runtime.DownloadUrlResolver
+import com.muedsa.plugscape.plugin.runtime.content.DandanplayService
 import com.muedsa.plugscape.plugin.runtime.content.PluginContentService
 import com.muedsa.plugscape.plugin.runtime.content.SearchCoordinator
 import com.muedsa.plugscape.plugin.runtime.createAppHttpClient
@@ -99,10 +100,14 @@ class MainActivity : ComponentActivity() {
             releaseChecker = ReleaseUpdateChecker(releases),
             npmChecker = NpmUpdateChecker(npmRegistry),
         )
+        val dandanplay = DandanplayService.persistent(filesDir.absolutePath)
 
         setContent {
-            DisposableEffect(releases) {
-                onDispose { releases.close() }
+            DisposableEffect(releases, dandanplay) {
+                onDispose {
+                    releases.close()
+                    dandanplay?.close()
+                }
             }
             val scope = rememberCoroutineScope()
             val settings by settingsState.collectAsState()
@@ -157,7 +162,11 @@ class MainActivity : ComponentActivity() {
             // 将新限制应用到新会话，同时复用插件数据仓库以维持 Cookie 和设置的串行读写。
             val contentService = remember(execution) {
                 PluginContentService(
-                    manager, executionSettings = execution, data = data, httpClientFactory = httpClientFactory,
+                    manager,
+                    executionSettings = execution,
+                    data = data,
+                    httpClientFactory = httpClientFactory,
+                    dandanplayGateway = dandanplay,
                 )
             }
             val searchCoordinator = remember(contentService) {
