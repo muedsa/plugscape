@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+                 xmlns:aapt="http://schemas.android.com/aapt">
+
+    <!-- 首帧与动画起点一致，快速启动时也能看到半透明字标。 -->
+    <aapt:attr name="android:drawable">
+        <vector
+                android:width="108dp"
+                android:height="108dp"
+                android:viewportWidth="128"
+                android:viewportHeight="128">
+
+            <!-- splashRoot：整组做 缩放 + 旋转 -->
+            <group
+                    android:name="splashRoot"
+                    android:pivotX="64"
+                    android:pivotY="64"
+                    android:rotation="-90"
+                    android:scaleX="0.4"
+                    android:scaleY="0.4">
+
+                <!-- 与静态图标共用缩放比例，为系统图标安全区留出余量。 -->
+                <group
+                        android:pivotX="64"
+                        android:pivotY="64"
+                        android:scaleX="0.85"
+                        android:scaleY="0.85">
+
+                    <path
+                            android:name="logoPath"
+                            android:fillColor="#F1F5FF"
+                            android:fillAlpha="0.5"
+                            android:fillType="evenOdd"
+                            android:pathData="M46 31h20c17.5 0 30 10.8 30 26S83.5 83 66 83H51v9a6 6 0 0 1-6 6h-8a6 6 0 0 1-6-6V46a15 15 0 0 1 15-15Zm7 15v22a2.7 2.7 0 0 0 4.1 2.3L75 59.3a2.7 2.7 0 0 0 0-4.6l-17.9-11A2.7 2.7 0 0 0 53 46Z" />
+                </group>
+            </group>
+        </vector>
+    </aapt:attr>
+
+    <!-- ===== 动画 1：整组 放大 + 回弹 + 旋转归位 ===== -->
+    <target android:name="splashRoot">
+        <aapt:attr name="android:animation">
+            <set android:ordering="together">
+                <objectAnimator
+                        android:propertyName="scaleX"
+                        android:duration="@integer/plugscape_splash_animation_duration"
+                        android:valueFrom="0.4"
+                        android:valueTo="1.0"
+                        android:interpolator="@android:interpolator/overshoot" />
+                <objectAnimator
+                        android:propertyName="scaleY"
+                        android:duration="@integer/plugscape_splash_animation_duration"
+                        android:valueFrom="0.4"
+                        android:valueTo="1.0"
+                        android:interpolator="@android:interpolator/overshoot" />
+                <objectAnimator
+                        android:propertyName="rotation"
+                        android:duration="@integer/plugscape_splash_animation_duration"
+                        android:valueFrom="-90"
+                        android:valueTo="0"
+                        android:interpolator="@android:interpolator/decelerate_quint" />
+            </set>
+        </aapt:attr>
+    </target>
+
+    <!-- ===== 动画 2：字标淡入（比缩放更快，先"看见"再"站稳"） ===== -->
+    <target android:name="logoPath">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                    android:propertyName="fillAlpha"
+                    android:duration="260"
+                    android:valueFrom="0.5"
+                    android:valueTo="1"
+                    android:interpolator="@android:interpolator/linear" />
+        </aapt:attr>
+    </target>
+
+</animated-vector>

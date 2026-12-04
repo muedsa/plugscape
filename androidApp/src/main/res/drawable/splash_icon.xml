@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+        android:width="108dp"
+        android:height="108dp"
+        android:viewportWidth="128"
+        android:viewportHeight="128">
+    <!-- 与动画结束时的尺寸一致，为系统图标安全区留出余量。 -->
+    <group
+            android:pivotX="64"
+            android:pivotY="64"
+            android:scaleX="0.85"
+            android:scaleY="0.85">
+        <path
+                android:fillColor="#F1F5FF"
+                android:fillType="evenOdd"
+                android:pathData="M46 31h20c17.5 0 30 10.8 30 26S83.5 83 66 83H51v9a6 6 0 0 1-6 6h-8a6 6 0 0 1-6-6V46a15 15 0 0 1 15-15Zm7 15v22a2.7 2.7 0 0 0 4.1 2.3L75 59.3a2.7 2.7 0 0 0 0-4.6l-17.9-11A2.7 2.7 0 0 0 53 46Z" />
+    </group>
+</vector>
