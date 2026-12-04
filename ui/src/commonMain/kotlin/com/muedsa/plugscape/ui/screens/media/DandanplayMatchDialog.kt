@@ -14,7 +14,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -39,6 +38,7 @@ import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.plugin.api.DanmakuMatch
 import com.muedsa.plugscape.plugin.api.DanmakuMatchDb
+import com.muedsa.plugscape.ui.components.PlugscapeTextField
 import com.muedsa.plugscape.ui.components.rememberTvFocus
 import com.muedsa.plugscape.ui.components.requestFocusOnPlacement
 import kotlinx.coroutines.launch
@@ -116,7 +116,7 @@ internal fun DandanplayMatchDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (work == null) {
-                    OutlinedTextField(
+                    PlugscapeTextField(
                         value = query,
                         onValueChange = {
                             query = it
@@ -124,9 +124,10 @@ internal fun DandanplayMatchDialog(
                             error = null
                         },
                         enabled = !busy,
-                        label = { Text("作品名") },
+                        label = "作品名",
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth(),
+                        fieldModifier = Modifier
                             .rememberTvFocus(isTv)
                             .then(initialFocus(!canSearch && works.isEmpty())),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),

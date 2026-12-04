@@ -31,6 +31,7 @@ dependencies {
     implementation(libs.okio)
     implementation(libs.ktor.client.core)
     implementation(libs.ktor.server.cio)
+    implementation(libs.ktor.server.websockets)
 
     testImplementation(libs.junit)
 }

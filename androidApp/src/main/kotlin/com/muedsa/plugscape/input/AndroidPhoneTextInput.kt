@@ -1,4 +1,4 @@
-package com.muedsa.plugscape.search
+package com.muedsa.plugscape.input
 
 import android.Manifest
 import android.content.Context
@@ -11,15 +11,15 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import com.muedsa.plugscape.ui.screens.search.PhoneSearchInput
-import com.muedsa.plugscape.ui.screens.search.PhoneSearchInputUnavailable
+import com.muedsa.plugscape.ui.components.PhoneTextInput
+import com.muedsa.plugscape.ui.components.PhoneTextInputUnavailable
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.Inet4Address
 
 @Composable
-internal fun rememberPhoneSearchInput(context: Context): PhoneSearchInput {
+internal fun rememberPhoneTextInput(context: Context): PhoneTextInput {
     val permissionRequest = remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         permissionRequest.value?.complete(granted)
@@ -27,7 +27,7 @@ internal fun rememberPhoneSearchInput(context: Context): PhoneSearchInput {
     }
 
     return remember(context, launcher) {
-        PhoneSearchInput { onReady ->
+        PhoneTextInput { fields, onInput, onReady ->
             // Android 17 起，即使只接收手机发来的 TCP 连接，也需要局域网权限。
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN &&
                 context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED
@@ -43,12 +43,12 @@ internal fun rememberPhoneSearchInput(context: Context): PhoneSearchInput {
                     }
                 }
                 if (!request.await()) {
-                    throw PhoneSearchInputUnavailable("请在电视的系统设置中允许 Plugscape 访问局域网。")
+                    throw PhoneTextInputUnavailable("请在电视的系统设置中允许 Plugscape 访问局域网。")
                 }
             }
             val address = withContext(Dispatchers.IO) { findLanIpv4Address(context) }
-                ?: throw PhoneSearchInputUnavailable("电视没有可用的局域网 IPv4 地址，请检查 Wi-Fi 或有线网络。")
-            awaitLanSearchKeyword(address, onReady)
+                ?: throw PhoneTextInputUnavailable("电视没有可用的局域网 IPv4 地址，请检查 Wi-Fi 或有线网络。")
+            serveLanPhoneInput(address, fields, onInput, onReady)
         }
     }
 }

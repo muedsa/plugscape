@@ -32,6 +32,8 @@ import com.muedsa.plugscape.plugin.api.PluginPageGateway
 import com.muedsa.plugscape.plugin.api.PluginPageRef
 import com.muedsa.plugscape.plugin.api.SourceGateway
 import com.muedsa.plugscape.ui.components.LocalMediaImageLoader
+import com.muedsa.plugscape.ui.components.PhoneInputHost
+import com.muedsa.plugscape.ui.components.PhoneTextInput
 import com.muedsa.plugscape.ui.components.rememberAppImageLoader
 import com.muedsa.plugscape.ui.navigation.AppTab
 import com.muedsa.plugscape.ui.navigation.DesktopBackPage
@@ -45,7 +47,6 @@ import com.muedsa.plugscape.ui.screens.media.MediaRoute
 import com.muedsa.plugscape.ui.screens.media.MediaTarget
 import com.muedsa.plugscape.ui.screens.pages.PluginPageRoute
 import com.muedsa.plugscape.ui.screens.pages.PluginSettingWrites
-import com.muedsa.plugscape.ui.screens.search.PhoneSearchInput
 import com.muedsa.plugscape.ui.screens.search.SearchScreen
 import com.muedsa.plugscape.ui.screens.settings.SettingsScreen
 import com.muedsa.plugscape.ui.screens.sources.InstallPluginDialog
@@ -82,7 +83,7 @@ fun App(
     isTv: Boolean = false,
     watchStore: WatchStore? = null,
     favoriteStore: FavoriteStore? = null,
-    phoneSearchInput: PhoneSearchInput? = null,
+    phoneTextInput: PhoneTextInput? = null,
     dandanplayGateway: DandanplayGateway? = null,
 ) {
     val settingsScope = rememberCoroutineScope()
@@ -223,7 +224,6 @@ fun App(
                                 onOpenMedia = { push(AppRoute.Media(it)) },
                                 onAuthenticate = authenticateFrom(null, AppTab.SEARCH),
                                 active = baseActive && installRequest == null,
-                                phoneSearchInput = phoneSearchInput,
                             )
 
                             AppTab.SETTINGS -> SettingsScreen(settings, isTv, onUpdateSettings)
@@ -257,7 +257,6 @@ fun App(
                                             watchStore = watchStore,
                                             isTv = isTv,
                                             active = active,
-                                            phoneSearchInput = phoneSearchInput,
                                             onOpenMedia = { mediaId, episode -> openMedia(route.pluginId, mediaId, episode) },
                                             onOpenPage = pageGateway?.let {
                                                 { pageId -> push(AppRoute.PluginPage(PluginPageRef(route.pluginId, pageId))) }
@@ -384,7 +383,9 @@ fun App(
         }
     }
     CompositionLocalProvider(LocalMediaImageLoader provides rememberAppImageLoader(settings.httpDebugLogging)) {
-        PlugscapeTheme(isTv = isTv, content = appContent)
+        PlugscapeTheme(isTv = isTv) {
+            PhoneInputHost(phoneTextInput.takeIf { isTv }, content = appContent)
+        }
     }
 }
 

@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -30,6 +29,7 @@ import com.muedsa.plugscape.core.AppSettings
 import com.muedsa.plugscape.core.DanmakuSettings
 import com.muedsa.plugscape.core.PluginExecutionSettings
 import com.muedsa.plugscape.core.logFailure
+import com.muedsa.plugscape.ui.components.PlugscapeTextField
 import com.muedsa.plugscape.ui.components.rememberTvFocus
 import kotlin.math.roundToInt
 
@@ -117,24 +117,26 @@ internal fun ColumnScope.SettingsScreen(
         SettingSwitch("GitHub 查询与下载加速", settings.githubAcceleratorEnabled, isTv) {
             update { copy(githubAcceleratorEnabled = it) }
         }
-        OutlinedTextField(
+        PlugscapeTextField(
             value = settings.githubAcceleratorPrefix,
             onValueChange = { update { copy(githubAcceleratorPrefix = it.trim()) } },
-            label = { Text("代理前缀") },
+            label = "代理前缀",
             singleLine = true,
             enabled = settings.githubAcceleratorEnabled,
-            modifier = Modifier.fillMaxWidth().rememberTvFocus(isTv),
+            modifier = Modifier.fillMaxWidth(),
+            fieldModifier = Modifier.rememberTvFocus(isTv),
         )
         SettingSwitch("NPM 镜像", settings.npmMirrorEnabled, isTv) {
             update { copy(npmMirrorEnabled = it) }
         }
-        OutlinedTextField(
+        PlugscapeTextField(
             value = settings.npmRegistry,
             onValueChange = { update { copy(npmRegistry = it.trim()) } },
-            label = { Text("NPM registry") },
+            label = "NPM registry",
             singleLine = true,
             enabled = settings.npmMirrorEnabled,
-            modifier = Modifier.fillMaxWidth().rememberTvFocus(isTv),
+            modifier = Modifier.fillMaxWidth(),
+            fieldModifier = Modifier.rememberTvFocus(isTv),
         )
     }
     saveError?.let { Text(it, color = MaterialTheme.colorScheme.error) }

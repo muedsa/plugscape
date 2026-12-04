@@ -19,8 +19,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -44,7 +42,9 @@ import com.muedsa.plugscape.core.SourceSearchResult
 import com.muedsa.plugscape.core.SourceSearchStatus
 import com.muedsa.plugscape.plugin.api.MediaRow
 import com.muedsa.plugscape.plugin.api.PluginPageRef
+import com.muedsa.plugscape.ui.components.LocalPhoneInput
 import com.muedsa.plugscape.ui.components.MediaGridSpacing
+import com.muedsa.plugscape.ui.components.PlugscapeTextField
 import com.muedsa.plugscape.ui.components.mediaGridMode
 import com.muedsa.plugscape.ui.components.mediaSection
 import com.muedsa.plugscape.ui.components.rememberTvFocus
@@ -67,7 +67,6 @@ internal fun SearchScreen(
     isTv: Boolean = false,
     sourceId: String? = null,
     active: Boolean = true,
-    phoneSearchInput: PhoneSearchInput? = null,
 ) {
     val scope = rememberCoroutineScope()
     val resultListState = rememberLazyListState()
@@ -76,7 +75,6 @@ internal fun SearchScreen(
     val keyboardController = LocalSoftwareKeyboardController.current
     var query by remember { mutableStateOf("") }
     var submittedQuery by remember { mutableStateOf("") }
-    var submittedFromPhone by remember { mutableStateOf(false) }
     var searching by remember { mutableStateOf(false) }
     var results by remember { mutableStateOf<List<SearchGroup>?>(null) }
     val pageLoads = remember { mutableMapOf<String, Job>() }
@@ -84,16 +82,12 @@ internal fun SearchScreen(
     var message by remember { mutableStateOf<String?>(null) }
     var focusResults by remember { mutableStateOf(false) }
     var focusSourceId by remember { mutableStateOf<String?>(null) }
-    val remoteInput = phoneSearchInput.takeIf { isTv }
-    // 搜索页仍可能留在导航栈中。失去前台后立即结束扫码会话。
-    var showPhoneInput by remember(active, remoteInput) { mutableStateOf(false) }
 
-    fun submitSearch(keyword: String = query.trim(), fromPhone: Boolean = false) {
+    fun submitSearch(keyword: String = query.trim()) {
         if (keyword.isEmpty() || searching) return
         pageLoads.values.forEach { it.cancel() }
         pageLoads.clear()
         submittedQuery = keyword
-        submittedFromPhone = fromPhone
         searchVersion++
         resultListState.requestScrollToItem(0)
         results = emptyList()
@@ -156,7 +150,7 @@ internal fun SearchScreen(
     }
 
     val current = results
-    val canOpenAuth = active && !showPhoneInput && !resultListState.isScrollInProgress
+    val canOpenAuth = active && LocalPhoneInput.current?.pairing != true && !resultListState.isScrollInProgress
     val authActions = current.orEmpty().associate { group ->
         val id = group.result.sourceId
         key(id) {
@@ -189,7 +183,6 @@ internal fun SearchScreen(
         }
     }
 
-    val returnToPhoneInput = submittedFromPhone && remoteInput != null
     val restoreSearchFocus = if (active && focusResults && firstWithMatches == null && !searching) {
         Modifier.requestFocusOnPlacement(searchControlRequester) { focusResults = false }
     } else {
@@ -202,28 +195,13 @@ internal fun SearchScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (remoteInput != null) {
-                // 遥控器从导航进入搜索时，先到手机输入按钮，避免经过输入框时唤起电视键盘。
-                OutlinedButton(
-                    enabled = active && !searching,
-                    onClick = {
-                        keyboardController?.hide()
-                        showPhoneInput = true
-                    },
-                    modifier = Modifier
-                        .rememberTvFocus(isTv)
-                        .then(if (returnToPhoneInput) restoreSearchFocus else Modifier),
-                ) { Text("手机输入") }
-            }
-            OutlinedTextField(
+            PlugscapeTextField(
                 value = query,
                 onValueChange = { query = it },
                 singleLine = true,
-                label = { Text("搜索作品") },
-                modifier = Modifier
-                    .weight(1f)
-                    .rememberTvFocus(isTv)
-                    .then(if (returnToPhoneInput) Modifier else restoreSearchFocus),
+                label = "搜索作品",
+                modifier = Modifier.weight(1f),
+                fieldModifier = Modifier.rememberTvFocus(isTv).then(restoreSearchFocus),
                 keyboardOptions = if (isTv) KeyboardOptions(imeAction = ImeAction.Search) else KeyboardOptions.Default,
                 keyboardActions = if (isTv) KeyboardActions(onSearch = { submitSearch() }) else KeyboardActions.Default,
             )
@@ -334,17 +312,6 @@ internal fun SearchScreen(
         }
     }
 
-    if (active && showPhoneInput && remoteInput != null) {
-        PhoneSearchInputDialog(
-            input = remoteInput,
-            onKeyword = { keyword ->
-                showPhoneInput = false
-                query = keyword
-                submitSearch(keyword, fromPhone = true)
-            },
-            onDismiss = { showPhoneInput = false },
-        )
-    }
 }
 
 private data class SearchGroup(

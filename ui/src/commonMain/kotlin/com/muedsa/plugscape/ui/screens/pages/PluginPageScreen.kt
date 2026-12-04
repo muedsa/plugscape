@@ -25,7 +25,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -61,6 +60,7 @@ import com.muedsa.plugscape.ui.components.currentMediaImageLoader
 import com.muedsa.plugscape.ui.components.isCompactWindow
 import com.muedsa.plugscape.ui.components.mediaGridMode
 import com.muedsa.plugscape.ui.components.mediaSection
+import com.muedsa.plugscape.ui.components.PlugscapeTextField
 import com.muedsa.plugscape.ui.components.rememberTvFocus
 import com.muedsa.plugscape.ui.components.rememberTvRowFocus
 import kotlinx.serialization.json.Json
@@ -308,18 +308,19 @@ private fun PageFieldInput(
                         }
                     }
                 } else Modifier
-                OutlinedTextField(
+                PlugscapeTextField(
                     value = value,
                     onValueChange = onChange,
-                    label = { Text(field.label) },
-                    placeholder = { field.placeholder?.let { Text(it) } },
+                    label = field.label,
+                    placeholder = field.placeholder,
                     enabled = enabled,
                     readOnly = readOnly,
                     singleLine = !multiline,
                     minLines = if (multiline) 3 else 1,
                     maxLines = if (multiline) 6 else 1,
                     isError = error != null,
-                    modifier = Modifier.fillMaxWidth().rememberTvFocus(isTv).then(tvNavigation),
+                    modifier = Modifier.fillMaxWidth(),
+                    fieldModifier = Modifier.rememberTvFocus(isTv).then(tvNavigation),
                     visualTransformation = if (field.type == "password") PasswordVisualTransformation() else VisualTransformation.None,
                     keyboardOptions = KeyboardOptions(
                         keyboardType = when (field.type) {

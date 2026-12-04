@@ -11,7 +11,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -33,6 +32,7 @@ import com.muedsa.plugscape.core.ReleaseAssetRef
 import com.muedsa.plugscape.core.ReleaseRef
 import com.muedsa.plugscape.core.ReleaseRepositoryRef
 import com.muedsa.plugscape.core.runCatchingCancellable
+import com.muedsa.plugscape.ui.components.PlugscapeTextField
 import com.muedsa.plugscape.ui.components.rememberTvFocus
 import kotlinx.coroutines.launch
 
@@ -80,20 +80,21 @@ internal fun ReleaseAttachmentPicker(
             )
         }
     }
-    OutlinedTextField(
+    PlugscapeTextField(
         value = input,
         onValueChange = {
             input = it
             clearQuery()
         },
-        label = { Text("公开仓库地址或 owner/repo") },
+        label = "公开仓库地址或 owner/repo",
         isError = invalidRepository,
         supportingText = if (invalidRepository) {
             { Text("请输入所选平台的仓库根地址或仓库名") }
         } else null,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
         singleLine = true,
-        modifier = Modifier.fillMaxWidth().rememberTvFocus(isTv),
+        modifier = Modifier.fillMaxWidth(),
+        fieldModifier = Modifier.rememberTvFocus(isTv),
     )
     OutlinedButton(
         onClick = {

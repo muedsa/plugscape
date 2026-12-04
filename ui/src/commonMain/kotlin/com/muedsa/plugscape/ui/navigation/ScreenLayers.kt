@@ -15,6 +15,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import com.muedsa.plugscape.ui.components.LocalPhoneInputPageActive
 import com.muedsa.plugscape.ui.components.LocalTvFocus
 import com.muedsa.plugscape.ui.components.TvFocusHistory
 
@@ -60,6 +61,9 @@ internal fun FocusRestoringScreen(
         Modifier
     }
     Box(Modifier.fillMaxSize().then(focus)) {
-        CompositionLocalProvider(LocalTvFocus provides history.takeIf { isTv }) { content() }
+        CompositionLocalProvider(
+            LocalTvFocus provides history.takeIf { isTv },
+            LocalPhoneInputPageActive provides (active && LocalPhoneInputPageActive.current),
+        ) { content() }
     }
 }

@@ -50,7 +50,7 @@ import com.muedsa.plugscape.plugin.runtime.update.CoroutineUpdateScheduler
 import com.muedsa.plugscape.plugin.runtime.update.PluginUpdateCoordinator
 import com.muedsa.plugscape.plugin.runtime.update.ReleaseUpdateChecker
 import com.muedsa.plugscape.plugin.runtime.update.SqlPluginUpdateStore
-import com.muedsa.plugscape.search.rememberPhoneSearchInput
+import com.muedsa.plugscape.input.rememberPhoneTextInput
 import com.muedsa.plugscape.ui.App
 import java.io.File
 import kotlin.time.Duration.Companion.hours
@@ -224,7 +224,7 @@ class MainActivity : ComponentActivity() {
                 watchStore = watchStore,
                 favoriteStore = favoriteStore,
                 isTv = isTv,
-                phoneSearchInput = if (isTv) rememberPhoneSearchInput(this@MainActivity) else null,
+                phoneTextInput = if (isTv) rememberPhoneTextInput(this@MainActivity) else null,
                 sources = sources,
                 updateVersions = updates.mapValues { it.value.latestVersion.orEmpty() },
                 releaseUpdatesNeedingAsset = updates.mapNotNull { (id, update) ->

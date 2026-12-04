@@ -10,7 +10,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
@@ -29,6 +28,7 @@ import com.muedsa.plugscape.core.PluginReleaseCatalog
 import com.muedsa.plugscape.core.ReleaseAssetRef
 import com.muedsa.plugscape.core.ReleaseRef
 import com.muedsa.plugscape.core.ReleaseRepositoryRef
+import com.muedsa.plugscape.ui.components.PlugscapeTextField
 import com.muedsa.plugscape.ui.components.rememberTvFocus
 
 /** 收集插件安装参数。入口取决于宿主提供的能力，实际的来源解析、下载和包校验由安装服务完成。 */
@@ -108,17 +108,17 @@ internal fun InstallPluginDialog(
                     } else Unit
 
                     InstallMode.NPM -> {
-                        OutlinedTextField(
+                        PlugscapeTextField(
                             value = packageName,
                             onValueChange = { packageName = it },
-                            label = { Text("NPM 包名") },
+                            label = "NPM 包名",
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        OutlinedTextField(
+                        PlugscapeTextField(
                             value = version,
                             onValueChange = { version = it },
-                            label = { Text("版本（可选，默认 latest）") },
+                            label = "版本（可选，默认 latest）",
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -138,10 +138,10 @@ internal fun InstallPluginDialog(
                                 Text("选择 zip 文件")
                             }
                         }
-                        if (onInstallUrl != null) OutlinedTextField(
+                        if (onInstallUrl != null) PlugscapeTextField(
                             value = url,
                             onValueChange = { url = it },
-                            label = { Text("插件 zip 的 URL") },
+                            label = "插件 zip 的 URL",
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Uri,
