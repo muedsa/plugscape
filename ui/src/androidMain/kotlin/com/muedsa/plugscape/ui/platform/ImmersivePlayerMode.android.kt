@@ -9,9 +9,9 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 
-/** 播放期间隐藏系统栏，手机同时进入横屏，离开播放时恢复宿主方向。 */
+/** 播放期间隐藏系统栏并按需保持屏幕常亮，手机同时进入横屏。 */
 @Composable
-actual fun ImmersivePlayerMode(enabled: Boolean, isTv: Boolean) {
+actual fun ImmersivePlayerMode(enabled: Boolean, isTv: Boolean, keepScreenOn: Boolean) {
     val activity = LocalActivity.current ?: return
     val view = LocalView.current
     DisposableEffect(enabled, activity, view) {
@@ -25,6 +25,14 @@ actual fun ImmersivePlayerMode(enabled: Boolean, isTv: Boolean) {
         }
         onDispose {
             controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+    if (enabled && keepScreenOn) {
+        DisposableEffect(view) {
+            // 仅在需要常亮时向当前窗口请求，暂停或离开后恢复 View 原有的设置。
+            val previousKeepScreenOn = view.keepScreenOn
+            view.keepScreenOn = true
+            onDispose { view.keepScreenOn = previousKeepScreenOn }
         }
     }
     if (enabled && !isTv) {

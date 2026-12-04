@@ -102,8 +102,6 @@ fun PlayerScreen(
     skipSegmentsEnabled: Boolean = true,
     danmakuMatchDialog: (@Composable (onDismiss: () -> Unit) -> Unit)? = null,
 ) {
-    ImmersivePlayerMode(enabled = active, isTv = isTv)
-
     val colors = MaterialTheme.colorScheme
     val controlsBackground = colors.surface.copy(alpha = 0.94f)
     val controller = rememberPlayerController(httpDebugLogging)
@@ -154,6 +152,11 @@ fun PlayerScreen(
     var danmakuDiscontinuity by remember(controller) { mutableIntStateOf(0) }
     var speed by remember { mutableStateOf(1f) }
     val foreground = isDesktopPlatform || lifecycleState.isAtLeast(Lifecycle.State.STARTED)
+    // 缓冲期间保留播放意图，用户暂停或退到后台后让系统恢复休眠计时。
+    val keepScreenOn = foreground && !leaving && state.error == null &&
+        (state.playing || (state.buffering && state.playWhenReady))
+    ImmersivePlayerMode(enabled = active, isTv = isTv, keepScreenOn = keepScreenOn)
+
     val autoSkipReady = skipSegmentsEnabled && descriptor.skipSegments.isNotEmpty() && active && foreground &&
         !applyingLoad && !leaving && !dragging && !showVideoInfo && state.playing && !state.buffering && state.seekable
     val skipSegment = if (autoSkipReady) state.skipSegmentAt(descriptor.skipSegments) else null
