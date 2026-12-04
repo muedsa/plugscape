@@ -1,11 +1,14 @@
 package com.muedsa.plugscape
 
 import android.content.ActivityNotFoundException
+import android.content.ContentResolver
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -53,6 +56,7 @@ import com.muedsa.plugscape.plugin.runtime.update.ReleaseUpdateChecker
 import com.muedsa.plugscape.plugin.runtime.update.SqlPluginUpdateStore
 import com.muedsa.plugscape.input.rememberPhoneTextInput
 import com.muedsa.plugscape.ui.App
+import com.muedsa.plugscape.ui.screens.sources.OpenedPluginZipDialog
 import java.io.File
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
@@ -63,8 +67,21 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Android 宿主入口。组装数据库、插件服务和系统文件选择器，再把状态与操作回调交给共享 UI。 */
+/** Android 宿主入口。组装插件服务，统一处理应用内文件选择和文件管理器打开请求。 */
 class MainActivity : ComponentActivity() {
+    private var pendingPluginZip by mutableStateOf<Uri?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        // 已打开应用时通过同一个 Activity 接收文件，保留当前导航和播放会话。
+        intent.openedPluginZip()?.let { pendingPluginZip = it }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(PENDING_PLUGIN_ZIP, pendingPluginZip?.toString())
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // 先切换到正式主题，再让系统栏和 Compose 使用该主题初始化。
         installSplashScreen()
@@ -73,6 +90,13 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+
+        // 重建时只恢复待处理的文件，避免重新安装上一次已经处理过的启动 Intent。
+        pendingPluginZip = if (savedInstanceState == null) {
+            intent.openedPluginZip()
+        } else {
+            savedInstanceState.getString(PENDING_PLUGIN_ZIP)?.let(Uri::parse)
+        }
 
         val isTv = (resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) ==
             Configuration.UI_MODE_TYPE_TELEVISION
@@ -192,36 +216,39 @@ class MainActivity : ComponentActivity() {
                     .resolveActivity(packageManager) != null
             }
 
-            // 文件选择器返回内容 URI。只在安装期间将其复制为安装器可读取的本地 ZIP，结束后清理缓存文件。
-            val installLauncher = rememberLauncherForActivityResult(
-                ActivityResultContracts.OpenDocument(),
-            ) { uri ->
-                if (uri != null) {
-                    launchChecking {
-                        message = runCatchingCancellable {
-                            val file = File(cacheDir, "plugin-${System.currentTimeMillis()}.zip")
+            /** 两个本地入口共用安装器。用独立缓存文件承接内容 URI，结束或取消后清理。 */
+            fun installPluginZip(uri: Uri, onResult: (String) -> Unit = {}) {
+                launchChecking {
+                    message = null
+                    val result = runCatchingCancellable {
+                        val installed = withContext(Dispatchers.IO) {
+                            val file = File.createTempFile("plugin-", ".zip", cacheDir)
                             try {
-                                withContext(Dispatchers.IO) {
-                                    contentResolver.openInputStream(uri)?.use { input ->
-                                        file.outputStream().use { output -> input.copyTo(output) }
-                                    } ?: error("无法读取所选文件")
-                                }
-                                val installed = withContext(Dispatchers.IO) {
-                                    manager.installFromZip(file.absolutePath)
-                                }
-                                refresh()
-                                "已安装 ${installed.manifest.name} ${installed.version}"
+                                contentResolver.openInputStream(uri)?.use { input ->
+                                    file.outputStream().use { output -> input.copyTo(output) }
+                                } ?: error("无法读取所选文件")
+                                manager.installFromZip(file.absolutePath)
                             } finally {
                                 file.delete()
                             }
-                        }.getOrElse { error ->
-                            if (error !is InstallException) {
-                                logFailure("PluginInstall", error) { "导入本地插件文件失败" }
-                            }
-                            "安装失败：${error.message}"
                         }
+                        refresh()
+                        "已安装 ${installed.manifest.name} ${installed.version}"
+                    }.getOrElse { error ->
+                        if (error !is InstallException) {
+                            logFailure("PluginInstall", error) { "导入本地插件文件失败" }
+                        }
+                        "安装失败：${error.message}"
                     }
+                    message = result
+                    onResult(result)
                 }
+            }
+
+            val installLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocument(),
+            ) { uri ->
+                if (uri != null) installPluginZip(uri)
             }
 
             App(
@@ -408,8 +435,30 @@ class MainActivity : ComponentActivity() {
                 dandanplayGateway = dandanplay,
                 searchGateway = searchCoordinator,
             )
+
+            pendingPluginZip?.let { uri ->
+                OpenedPluginZipDialog(
+                    isTv = isTv,
+                    onDismiss = { pendingPluginZip = null },
+                    onInstall = {
+                        pendingPluginZip = null
+                        Toast.makeText(this@MainActivity, "正在安装插件…", Toast.LENGTH_SHORT).show()
+                        // 外部入口可以出现在任意页面，安装结果也要在当前页面可见。
+                        installPluginZip(uri) { result ->
+                            Toast.makeText(this@MainActivity, result, Toast.LENGTH_LONG).show()
+                        }
+                    },
+                )
+            }
         }
     }
+}
+
+private const val PENDING_PLUGIN_ZIP = "pendingPluginZip"
+
+/** 外部打开使用系统授予的内容 URI。安装器读取并验证 ZIP 与插件清单。 */
+private fun Intent.openedPluginZip(): Uri? = data?.takeIf { uri ->
+    action == Intent.ACTION_VIEW && uri.scheme == ContentResolver.SCHEME_CONTENT
 }
 
 private fun AppSettings.toAccelerator(): AcceleratorSettings = AcceleratorSettings(

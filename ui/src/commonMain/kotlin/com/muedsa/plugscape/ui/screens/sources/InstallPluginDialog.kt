@@ -30,6 +30,7 @@ import com.muedsa.plugscape.core.ReleaseRef
 import com.muedsa.plugscape.core.ReleaseRepositoryRef
 import com.muedsa.plugscape.ui.components.PlugscapeTextField
 import com.muedsa.plugscape.ui.components.rememberTvFocus
+import com.muedsa.plugscape.ui.theme.PlugscapeTheme
 
 /** 收集插件安装参数。入口取决于宿主提供的能力，实际的来源解析、下载和包校验由安装服务完成。 */
 @Composable
@@ -153,23 +154,7 @@ internal fun InstallPluginDialog(
                 }
 
                 // 本地 ZIP 和各网络来源共用提示，切换安装方式时仍能看到。
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.tertiaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text("请确认插件来源可信", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            text = "不安全的插件可能泄露你提供的账号、验证码或其他登录凭据，也可能发起额外的网络请求，导致流量消耗或应用卡顿。",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                }
+                PluginSourceNotice()
             }
         },
         confirmButton = {
@@ -210,6 +195,49 @@ internal fun InstallPluginDialog(
             }
         },
     )
+}
+
+/** 外部应用可以提供 ZIP。确认之后才交给安装器，避免外部 Intent 直接触发插件代码执行。 */
+@Composable
+fun OpenedPluginZipDialog(
+    isTv: Boolean,
+    onDismiss: () -> Unit,
+    onInstall: () -> Unit,
+) {
+    PlugscapeTheme(isTv = isTv) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("安装 ZIP 插件") },
+            text = { PluginSourceNotice() },
+            confirmButton = {
+                TextButton(onClick = onInstall, modifier = Modifier.rememberTvFocus(isTv)) {
+                    Text("安装")
+                }
+            },
+            dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        )
+    }
+}
+
+@Composable
+private fun PluginSourceNotice() {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text("请确认插件来源可信", style = MaterialTheme.typography.titleSmall)
+            Text(
+                text = "不安全的插件可能泄露你提供的账号、验证码或其他登录凭据，也可能发起额外的网络请求，导致流量消耗或应用卡顿。",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
 }
 
 private enum class InstallMode(val label: String) {
