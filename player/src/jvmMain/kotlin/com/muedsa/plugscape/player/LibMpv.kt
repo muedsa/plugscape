@@ -18,10 +18,12 @@ internal interface LibMpv : Library {
     fun mpv_create(): Pointer?
     fun mpv_initialize(handle: Pointer): Int
     fun mpv_terminate_destroy(handle: Pointer)
+    fun mpv_set_option(handle: Pointer, name: String, format: Int, value: Pointer): Int
     fun mpv_set_option_string(handle: Pointer, name: String, value: String): Int
     fun mpv_set_property_string(handle: Pointer, name: String, value: String): Int
     fun mpv_set_property(handle: Pointer, name: String, format: Int, value: Pointer): Int
     fun mpv_command_async(handle: Pointer, id: Long, arguments: StringArray): Int
+    fun mpv_get_property_async(handle: Pointer, id: Long, name: String, format: Int): Int
     fun mpv_observe_property(handle: Pointer, id: Long, name: String, format: Int): Int
     fun mpv_wait_event(handle: Pointer, timeout: Double): Pointer
     fun mpv_set_wakeup_callback(handle: Pointer, callback: MpvWakeup?, data: Pointer?)
@@ -44,9 +46,14 @@ internal class MpvNodeValue : Union() {
 }
 
 @Structure.FieldOrder("value", "format")
-internal class MpvNode : Structure() {
+internal class MpvNode(pointer: Pointer? = null) : Structure(pointer) {
     @JvmField var value = MpvNodeValue()
     @JvmField var format = 0
+
+    init {
+        // 读取原生结果时先取类型，再按类型读取 union 的指针或标志值。
+        if (pointer != null) readField("format")
+    }
 
     fun writePointer(format: Int, pointer: Pointer) {
         this.format = format
@@ -54,31 +61,76 @@ internal class MpvNode : Structure() {
         value.pointer = pointer
         write()
     }
+
+    fun readList(expectedFormat: Int): MpvNodeList? =
+        if (format == expectedFormat) pointer.getPointer(0)?.let(::MpvNodeList) else null
 }
 
 @Structure.FieldOrder("count", "values", "keys")
-internal class MpvNodeList : Structure() {
+internal class MpvNodeList(pointer: Pointer? = null) : Structure(pointer) {
     @JvmField var count = 0
     @JvmField var values: Pointer? = null
     @JvmField var keys: Pointer? = null
+
+    init {
+        if (pointer != null) read()
+    }
 }
 
-/** 传入 mpv_node 字符串数组。各项使用 UTF-8，路径中的分号、冒号和反斜线不经过列表解析。 */
-internal fun LibMpv.setShaderFiles(handle: Pointer, paths: List<String>) {
-    val nodes = if (paths.isEmpty()) emptyArray() else MpvNode().toArray(paths.size)
-    StringArray(paths.toTypedArray(), Charsets.UTF_8.name()).use { strings ->
+internal fun LibMpv.setShaderFiles(handle: Pointer, paths: List<String>) = withMpvStringArray(paths) { node ->
+    checkStatus(mpv_set_property(handle, "glsl-shaders", 6, node), "设置 GLSL 着色器")
+}
+
+/** 在载入主视频前配置当前会话的外部音轨，让 libmpv 一起准备两路流。 */
+internal fun LibMpv.setAudioFile(handle: Pointer, url: String) = withMpvStringArray(listOf(url)) { node ->
+    checkStatus(mpv_set_option(handle, "audio-files", 6, node), "设置独立音轨")
+}
+
+/** 传入 mpv_node 字符串数组。路径和 URL 中的分号、冒号不经过列表解析。 */
+private inline fun withMpvStringArray(items: List<String>, use: (Pointer) -> Unit) {
+    val nodes = if (items.isEmpty()) emptyArray() else MpvNode().toArray(items.size)
+    StringArray(items.toTypedArray(), Charsets.UTF_8.name()).use { strings ->
         nodes.forEachIndexed { index, node ->
             (node as MpvNode).writePointer(1, requireNotNull(strings.getPointer(index.toLong() * Native.POINTER_SIZE)))
         }
         val list = MpvNodeList().apply {
-            count = paths.size
+            count = items.size
             values = nodes.firstOrNull()?.pointer
             write()
         }
         val root = MpvNode().apply { writePointer(7, list.pointer) }
-        // 6 是 MPV_FORMAT_NODE，内部的 7 是 MPV_FORMAT_NODE_ARRAY。同步设置时 libmpv 会复制值。
-        checkStatus(mpv_set_property(handle, "glsl-shaders", 6, root.pointer), "设置 GLSL 着色器")
+        // 7 是 MPV_FORMAT_NODE_ARRAY，包含逐项 UTF-8 字符串。同步设置时 libmpv 会复制值。
+        use(root.pointer)
     }
+}
+
+/** track-list 为数组，数组中的每项是包含 type 和 external 等字段的映射。 */
+internal fun Pointer.hasExternalAudioTrack(): Boolean {
+    val list = MpvNode(this).readList(7) ?: return false
+    val tracks = list.values ?: return false
+    val nodeSize = MpvNode().size().toLong()
+    for (index in 0 until list.count) {
+        val track = MpvNode(tracks.share(index * nodeSize)).readList(8) ?: continue
+        val keys = track.keys ?: continue
+        val values = track.values ?: continue
+        var audio = false
+        var external = false
+        for (field in 0 until track.count) {
+            val key = keys.getPointer(field.toLong() * Native.POINTER_SIZE)?.getString(0, "UTF-8")
+            when (key) {
+                "type" -> {
+                    val value = MpvNode(values.share(field * nodeSize))
+                    audio = value.format == 1 && value.pointer.getPointer(0)?.getString(0, "UTF-8") == "audio"
+                }
+                "external" -> {
+                    val value = MpvNode(values.share(field * nodeSize))
+                    external = value.format == 3 && value.pointer.getInt(0) != 0
+                }
+            }
+        }
+        if (audio && external) return true
+    }
+    return false
 }
 
 @Structure.FieldOrder("eventId", "error", "replyUserData", "data")
@@ -96,6 +148,7 @@ internal class MpvEvent(pointer: Pointer) : Structure(pointer) {
         // 与 client.h 中的 mpv_event_id 对应。
         const val NONE = 0
         const val SHUTDOWN = 1
+        const val GET_PROPERTY_REPLY = 3
         const val COMMAND_REPLY = 5
         const val END_FILE = 7
         const val FILE_LOADED = 8

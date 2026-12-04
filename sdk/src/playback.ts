@@ -21,6 +21,15 @@ export interface Subtitle {
   headers?: Record<string, string>;
 }
 
+/** 与对应视频共用时间轴的独立音轨，例如 B 站返回的 AAC 分轨。 */
+export interface ExternalAudio {
+  url: string;
+  /** 对于带初始化信息和索引的单轨 fMP4 文件，填写 `mp4`。 */
+  kind?: StreamKind;
+  /** 音频请求使用的完整请求头，省略时使用空请求头。 */
+  headers?: Record<string, string>;
+}
+
 /** 播放页可切换的备用媒体地址，使用和主地址相同的时间轴。 */
 export interface Alternative {
   /** 在本次播放描述中区分候选项的 ID。 */
@@ -31,6 +40,8 @@ export interface Alternative {
   kind: StreamKind;
   /** 此地址使用的完整请求头，省略时使用空请求头。 */
   headers?: Record<string, string>;
+  /** 此备用地址对应的独立音轨。省略时从本地址读取内置音轨。 */
+  audio?: ExternalAudio;
 }
 
 /**
@@ -54,6 +65,8 @@ export interface PlaybackDescriptor {
   subtitles?: Subtitle[];
   /** 可在播放页手动选择的备用地址，点播切换时接续当前进度。 */
   alternatives?: Alternative[];
+  /** 此主地址对应的独立音轨。播放器会同步载入视频和音频。 */
+  audio?: ExternalAudio;
 }
 
 /** 一条与视频时间轴对齐的弹幕。 */

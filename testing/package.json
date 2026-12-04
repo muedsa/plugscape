@@ -1,6 +1,6 @@
 {
   "name": "@plugscape/testing",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "description": "Node host mock for Plugscape plugins",
   "type": "module",
   "main": "./dist/index.js",

@@ -810,6 +810,8 @@ internal data class PlaybackLoadRequest(
         kind = alternative?.kind ?: primary.kind,
         // 播放地址可能属于不同来源，使用对应的整套请求头。
         headers = alternative?.headers ?: primary.headers,
+        // 备用地址可能自带内置音轨。切换时用该组合声明的音轨，包括显式清空的情况。
+        audio = if (alternative == null) primary.audio else alternative.audio,
         startPositionMs = startPositionMs,
     )
 }

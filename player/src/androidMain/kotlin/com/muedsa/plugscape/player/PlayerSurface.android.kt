@@ -28,6 +28,9 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.FilteringMediaSource
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.ui.PlayerView
 import com.muedsa.plugscape.core.httpOriginForLog
 import com.muedsa.plugscape.core.logFailure
@@ -92,6 +95,7 @@ class Media3PlayerController(
     private val _mediaInfo = MutableStateFlow(PlaybackMediaInfo())
     override val mediaInfo: StateFlow<PlaybackMediaInfo> = _mediaInfo
     private var loadSequence = 0L
+    private var requiresExternalAudio = false
     private val eventWindow = Timeline.Window()
 
     override val currentPositionMs: Long
@@ -204,6 +208,12 @@ class Media3PlayerController(
     /** 暂停、跳转和播放结束也采样当前位置，离开时可保存最后一帧的进度。 */
     private fun updatePlaybackState() {
         val playbackState = player.playbackState
+        if (requiresExternalAudio && playbackState == Player.STATE_READY && !player.currentTracks.isTypeSelected(C.TRACK_TYPE_AUDIO)) {
+            // 两路都准备完成后，空轨道或不受支持的音频也应提示失败，防止继续无声播放。
+            player.stop()
+            _state.update { it.copy(playing = false, buffering = false, seekable = false, error = "独立音频轨道不可用") }
+            return
+        }
         val playing = player.isPlaying
         _state.update {
             it.copy(
@@ -224,27 +234,40 @@ class Media3PlayerController(
     override suspend fun load(descriptor: PlaybackDescriptor, playWhenReady: Boolean) {
         val mediaId = (++loadSequence).toString()
         _mediaInfo.value = PlaybackMediaInfo()
-        // 为当前播放地址创建独立数据源工厂，随该媒体源传递插件解析得到的请求头。
-        val dataSourceFactory = DefaultHttpDataSource.Factory()
-            .setDefaultRequestProperties(descriptor.headers)
-        val mediaItem = MediaItem.Builder().setMediaId(mediaId).setUri(descriptor.url).apply {
-            // 签名链接可能没有文件扩展名。插件明确声明的流类型优先于 Media3 的 URL 推断。
-            when (descriptor.kind) {
+        val videoSource = mediaSource(mediaId, descriptor.url, descriptor.kind, descriptor.headers)
+        val audio = descriptor.audio
+        requiresExternalAudio = audio != null
+        val source = if (audio == null) {
+            videoSource
+        } else {
+            val audioSource = mediaSource("$mediaId-audio", audio.url, audio.kind, audio.headers)
+            // 组合共用视频时间轴。明确选择外置音轨，避免主地址自带音轨时被 Media3 自动选中。
+            MergingMediaSource(
+                FilteringMediaSource(videoSource, C.TRACK_TYPE_VIDEO),
+                FilteringMediaSource(audioSource, C.TRACK_TYPE_AUDIO),
+            )
+        }
+        _state.value = PlayerState(live = descriptor.live, playWhenReady = playWhenReady)
+        // 初始位置随媒体源提交，Media3 在解析时间线后定位；未指定时使用流的默认起点。
+        val startPosition = descriptor.startPositionMs.takeIf { it > 0L } ?: C.TIME_UNSET
+        player.setMediaSource(source, startPosition)
+        player.playWhenReady = playWhenReady
+        player.prepare()
+    }
+
+    private fun mediaSource(mediaId: String, url: String, kind: StreamKind, headers: Map<String, String>): MediaSource {
+        // 每路流独立携带其请求头，媒体定位的 Range 由 Media3 的数据源添加。
+        val dataSourceFactory = DefaultHttpDataSource.Factory().setDefaultRequestProperties(headers)
+        val mediaItem = MediaItem.Builder().setMediaId(mediaId).setUri(url).apply {
+            // 签名链接可能没有文件扩展名，显式标明 HLS 和 DASH 清单类型。
+            when (kind) {
                 StreamKind.HLS -> setMimeType(MimeTypes.APPLICATION_M3U8)
                 StreamKind.DASH -> setMimeType(MimeTypes.APPLICATION_MPD)
                 else -> Unit
             }
         }.build()
-        val mediaSource = DefaultMediaSourceFactory(
-            Media3HttpDebugDataSource.factory(dataSourceFactory, descriptor.headers, httpDebugEnabled),
-        )
+        return DefaultMediaSourceFactory(Media3HttpDebugDataSource.factory(dataSourceFactory, headers, httpDebugEnabled))
             .createMediaSource(mediaItem)
-        _state.value = PlayerState(live = descriptor.live, playWhenReady = playWhenReady)
-        // 初始位置随媒体源提交，Media3 在解析时间线后定位；未指定时使用流的默认起点。
-        val startPosition = descriptor.startPositionMs.takeIf { it > 0L } ?: C.TIME_UNSET
-        player.setMediaSource(mediaSource, startPosition)
-        player.playWhenReady = playWhenReady
-        player.prepare()
     }
 
     override fun play() {

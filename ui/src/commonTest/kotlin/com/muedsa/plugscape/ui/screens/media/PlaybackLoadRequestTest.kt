@@ -2,12 +2,14 @@ package com.muedsa.plugscape.ui.screens.media
 
 import com.muedsa.plugscape.player.PlaybackRecovery
 import com.muedsa.plugscape.player.PlayerState
+import com.muedsa.plugscape.plugin.api.ExternalAudio
 import com.muedsa.plugscape.plugin.api.PlaybackAlternative
 import com.muedsa.plugscape.plugin.api.PlaybackDescriptor
 import com.muedsa.plugscape.plugin.api.StreamKind
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class PlaybackLoadRequestTest {
@@ -21,7 +23,13 @@ class PlaybackLoadRequestTest {
         assertTrue(switched.playWhenReady)
         assertEquals(1, switched.addressIndex)
         assertEquals(
-            primary.copy(url = alternative.url, kind = alternative.kind, headers = alternative.headers, startPositionMs = 17_250L),
+            primary.copy(
+                url = alternative.url,
+                kind = alternative.kind,
+                headers = alternative.headers,
+                startPositionMs = 17_250L,
+                audio = alternative.audio,
+            ),
             switched.descriptor(primary, alternative),
         )
 
@@ -33,6 +41,16 @@ class PlaybackLoadRequestTest {
 
         val pausedAfterPlaying = paused.copy(started = true)
         assertFalse(switched.next(index = 0, previous = pausedAfterPlaying, positionMs = 28_000L).playWhenReady)
+    }
+
+    @Test
+    fun switchesToTheAlternativesEmbeddedAudioWhenNoExternalAudioIsDeclared() {
+        val request = PlaybackLoadRequest(startPositionMs = 17_000L, addressIndex = 1)
+        val merged = request.descriptor(primary, alternative.copy(audio = null))
+
+        assertEquals(alternative.url, merged.url)
+        assertNull(merged.audio)
+        assertEquals(17_000L, merged.startPositionMs)
     }
 
     @Test
@@ -74,6 +92,7 @@ class PlaybackLoadRequestTest {
         assertEquals(1, vod.attempt)
         assertEquals(37_000L, vod.startPositionMs)
         assertEquals(alternative.headers, vod.descriptor(primary, alternative).headers)
+        assertEquals(alternative.audio, vod.descriptor(primary, alternative).audio)
         assertTrue(vod.playWhenReady)
 
         val live = vod.reconnect(failed.copy(recovery = PlaybackRecovery.LIVE_EDGE, playWhenReady = false), 60_000L)
@@ -89,11 +108,17 @@ class PlaybackLoadRequestTest {
         url = "https://backup.example.test/stream",
         kind = StreamKind.HLS,
         headers = mapOf("Referer" to "https://backup.example.test/"),
+        audio = ExternalAudio(
+            url = "https://audio.example.test/backup.m4s",
+            kind = StreamKind.MP4,
+            headers = mapOf("Referer" to "https://audio.example.test/"),
+        ),
     )
     private val primary = PlaybackDescriptor(
         url = "https://primary.example.test/video.mp4",
         kind = StreamKind.MP4,
         headers = mapOf("Authorization" to "Bearer test-token"),
         alternatives = listOf(alternative),
+        audio = ExternalAudio(url = "https://primary.example.test/audio.m4s", kind = StreamKind.MP4),
     )
 }

@@ -178,7 +178,15 @@ data class SubtitleTrack(
     val headers: Map<String, String> = emptyMap(),
 )
 
-/** 同一剧集的备用地址，使用和主地址相同的时间轴，以及此地址独立的格式和请求头。 */
+/** 独立音轨与其对应的视频使用同一时间轴，并携带自己的请求头。 */
+@Serializable
+data class ExternalAudio(
+    val url: String,
+    val kind: StreamKind = StreamKind.OTHER,
+    val headers: Map<String, String> = emptyMap(),
+)
+
+/** 同一剧集的备用播放组合，可为这个地址指定对应的音轨。 */
 @Serializable
 data class PlaybackAlternative(
     val id: String,
@@ -186,6 +194,7 @@ data class PlaybackAlternative(
     val url: String,
     val kind: StreamKind,
     val headers: Map<String, String> = emptyMap(),
+    val audio: ExternalAudio? = null,
 )
 
 /** 插件声明的流格式，用于向宿主提供播放来源提示。 */
@@ -214,6 +223,7 @@ enum class StreamKind {
  * @property startPositionMs 建议起播位置，单位为毫秒，默认从头播放。
  * @property skipSegments 插件建议的跳过区间，具体支持由播放器和界面决定。
  * @property alternatives 播放页内可选择的备用地址，切换后仍按原剧集记录观看进度。
+ * @property audio 主地址对应的独立音轨，随视频一起载入和释放。
  */
 @Serializable
 data class PlaybackDescriptor(
@@ -226,4 +236,5 @@ data class PlaybackDescriptor(
     val skipSegments: List<SkipSegment> = emptyList(),
     val subtitles: List<SubtitleTrack> = emptyList(),
     val alternatives: List<PlaybackAlternative> = emptyList(),
+    val audio: ExternalAudio? = null,
 )

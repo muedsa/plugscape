@@ -190,6 +190,12 @@ internal class MpvPlayerController(
             when (event.eventId) {
                 MpvEvent.NONE -> break
                 MpvEvent.SHUTDOWN -> error("mpv 会话已结束")
+                MpvEvent.GET_PROPERTY_REPLY -> if (event.replyUserData == ExternalAudioCheckId && !next.ended) {
+                    val value = event.data?.let(::MpvPropertyValue)
+                    if (event.error < 0 || value?.format != 6 || value.data?.hasExternalAudioTrack() != true) {
+                        throw MpvUnavailable("独立音频轨道不可用")
+                    }
+                }
                 MpvEvent.COMMAND_REPLY -> {
                     if (event.error >= 0) continue
                     val command = MpvCommand.entries.getOrNull((event.replyUserData - 1).toInt()) ?: continue
@@ -222,6 +228,7 @@ internal class MpvPlayerController(
                 MpvEvent.FILE_LOADED -> {
                     active.fileLoaded = true
                     next = next.copy(started = true)
+                    active.checkExternalAudio()
                 }
                 MpvEvent.PLAYBACK_RESTART -> playbackClock.reset()
                 MpvEvent.PROPERTY_CHANGE -> {
@@ -282,6 +289,8 @@ internal class MpvPlayerController(
     }
 }
 
+private const val ExternalAudioCheckId = 1L
+
 private enum class MpvCommand(val commandName: String, val label: String) {
     LOAD("loadfile", "载入媒体"),
     SEEK("seek", "跳转播放位置"),
@@ -310,7 +319,8 @@ private class MpvPlaybackSession(
     private val context: Pointer,
     private val openGl: MpvOpenGlRenderer?,
     private val shadersActive: Boolean,
-    private val relay: PlaybackHttpRelay?,
+    private val relays: List<PlaybackHttpRelay>,
+    private val requiresExternalAudio: Boolean,
     val httpStream: Boolean,
     val playUrl: String,
     var paused: Boolean,
@@ -327,6 +337,13 @@ private class MpvPlaybackSession(
         // 渲染线程不能同步等待 mpv 核心，否则核心可能正在等这一线程取帧。
         val args = StringArray(arrayOf(command.commandName, *arguments), "UTF-8")
         api.checkStatus(api.mpv_command_async(handle, command.ordinal + 1L, args), command.label)
+    }
+
+    fun checkExternalAudio() {
+        if (!requiresExternalAudio) return
+        // 音轨打开失败时 libmpv 仍可能准备好视频。检查已加载的轨道，避免把声卡不可用误认为音频源失败。
+        val status = api.mpv_get_property_async(handle, ExternalAudioCheckId, "track-list", 6)
+        api.checkStatus(status, "检查独立音轨")
     }
 
     fun readProperty(property: MpvProperty, data: Pointer?, current: PlayerState): PlayerState {
@@ -399,8 +416,11 @@ private class MpvPlaybackSession(
                 try {
                     api.mpv_terminate_destroy(handle)
                 } finally {
-                    target?.close()
-                    relay?.close()
+                    try {
+                        target?.close()
+                    } finally {
+                        relays.forEach(PlaybackHttpRelay::close)
+                    }
                 }
             }
         }
@@ -417,16 +437,19 @@ private class MpvPlaybackSession(
             httpDebugEnabled: () -> Boolean,
             playbackConfig: DesktopPlaybackConfig?,
         ): MpvPlaybackSession {
-            val http = descriptor.url.startsWith("https://", ignoreCase = true) ||
-                descriptor.url.startsWith("http://", ignoreCase = true)
-            // 调试时让普通 HTTP/S 地址也经过转发，记录实际的上游响应、重定向和分片请求。
-            val relay = if (http && (descriptor.headers.isNotEmpty() || httpDebugEnabled())) {
-                PlaybackHttpRelay(descriptor, httpDebugEnabled)
-            } else null
+            val relays = mutableListOf<PlaybackHttpRelay>()
+            fun playbackUrl(source: PlaybackDescriptor): String {
+                // 每路流保留自己的一组请求头和 Range 转发。调试模式也转发未指定请求头的请求。
+                if (!source.url.isHttpStream() || (source.headers.isEmpty() && !httpDebugEnabled())) return source.url
+                return PlaybackHttpRelay(source, httpDebugEnabled).also(relays::add).url
+            }
             var handle: Pointer? = null
             var context: Pointer? = null
             var openGl: MpvOpenGlRenderer? = null
             try {
+                val videoUrl = playbackUrl(descriptor)
+                val audio = descriptor.audio
+                val audioUrl = audio?.let { playbackUrl(PlaybackDescriptor(it.url, it.kind, it.headers)) }
                 val player = requireNotNull(api.mpv_create())
                 handle = player
                 val options = mapOf(
@@ -440,6 +463,7 @@ private class MpvPlaybackSession(
                 for ((name, value) in options) {
                     api.checkStatus(api.mpv_set_option_string(player, name, value), "配置 $name")
                 }
+                audioUrl?.let { api.setAudioFile(player, it) }
                 if (descriptor.startPositionMs > 0 && !descriptor.live) {
                     val position = (descriptor.startPositionMs / 1000.0).toString()
                     api.checkStatus(api.mpv_set_option_string(player, "start", position), "设置起播位置")
@@ -479,8 +503,11 @@ private class MpvPlaybackSession(
                 api.mpv_set_wakeup_callback(player, wakeup, null)
                 api.mpv_render_context_set_update_callback(renderContext, wakeup, null)
                 return MpvPlaybackSession(
-                    api, player, renderContext, openGl, shadersActive, relay, http, relay?.url ?: descriptor.url,
-                    !playWhenReady,
+                    api, player, renderContext, openGl, shadersActive, relays,
+                    requiresExternalAudio = audioUrl != null,
+                    httpStream = descriptor.url.isHttpStream() || audio?.url?.isHttpStream() == true,
+                    playUrl = videoUrl,
+                    paused = !playWhenReady,
                 )
             } catch (error: Throwable) {
                 try {
@@ -490,7 +517,7 @@ private class MpvPlaybackSession(
                         handle?.let(api::mpv_terminate_destroy)
                     }
                 } finally {
-                    relay?.close()
+                    relays.forEach(PlaybackHttpRelay::close)
                 }
                 throw error
             }
@@ -513,6 +540,8 @@ private class MpvPlaybackSession(
         }
     }
 }
+
+private fun String.isHttpStream(): Boolean = startsWith("https://", ignoreCase = true) || startsWith("http://", ignoreCase = true)
 
 private fun Pointer?.secondsToMillis(): Long? =
     this?.getDouble(0)?.takeIf { it.isFinite() && it >= 0.0 }?.let { (it * 1000).roundToLong() }
