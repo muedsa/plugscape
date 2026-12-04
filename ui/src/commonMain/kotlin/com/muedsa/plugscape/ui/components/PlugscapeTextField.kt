@@ -1,10 +1,13 @@
 package com.muedsa.plugscape.ui.components
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedIconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -15,17 +18,26 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.AlignmentLine
+import androidx.compose.ui.layout.HorizontalAlignmentLine
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.muedsa.plugscape.ui.resources.Res
+import com.muedsa.plugscape.ui.resources.phone_input
+import org.jetbrains.compose.resources.painterResource
+
+private val SupportingAreaTop = HorizontalAlignmentLine(::minOf)
 
 /** 文本框共用原有编辑回调，TV 聚焦后可同时接收手机网页输入。 */
 @Composable
@@ -93,6 +105,17 @@ internal fun PlugscapeTextField(
             if (!focused) phone.focus.clear(owner)
         }
     }
+    val fieldSupportingText: (@Composable () -> Unit)? = if (canPair && supportingText != null) {
+        {
+            Box(Modifier.layout { measurable, constraints ->
+                val text = measurable.measure(constraints)
+                // Material 3 在边框下方为辅助文字留出 4.dp。从文字的顶部向上标出边框下沿。
+                layout(text.width, text.height, mapOf(SupportingAreaTop to -4.dp.roundToPx())) {
+                    text.placeRelative(0, 0)
+                }
+            }) { supportingText() }
+        }
+    } else supportingText
     val field: @Composable (Modifier) -> Unit = { layout ->
         OutlinedTextField(
             value = value,
@@ -100,7 +123,7 @@ internal fun PlugscapeTextField(
             label = { Text(label) },
             modifier = layout.then(fieldModifier).then(focusBinding),
             placeholder = if (placeholder == null) null else { { Text(placeholder) } },
-            supportingText = supportingText,
+            supportingText = fieldSupportingText,
             enabled = enabled,
             readOnly = readOnly,
             singleLine = singleLine,
@@ -113,16 +136,25 @@ internal fun PlugscapeTextField(
         )
     }
     if (canPair) {
-        Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            // 手机输入入口在文本框外，遥控器可以先打开二维码，再把焦点交给文本框。
-            OutlinedButton(
+        // Material 3 为浮动标签在边框上方预留半行高度，和辅助文字一样从对齐区域中扣除。
+        val labelLineHeight = MaterialTheme.typography.bodySmall.lineHeight.takeIf { it.isSp } ?: 16.sp
+        val outlineTop = with(LocalDensity.current) { (labelLineHeight.toDp() / 2).roundToPx() }
+        Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // 入口独立于文本框，遥控器可以先打开二维码，关闭配对窗口后再把焦点交给文本框。
+            OutlinedIconButton(
                 onClick = {
                     keyboard?.hide()
                     phone.openPairing { restoreFocus = true }
                 },
-                modifier = Modifier.rememberTvFocus(true),
-            ) { Text("手机输入") }
-            field(Modifier.weight(1f))
+                modifier = Modifier.alignBy { it.measuredHeight / 2 }.rememberTvFocus(true),
+            ) {
+                Icon(painterResource(Res.drawable.phone_input), contentDescription = "手机输入")
+            }
+            field(Modifier.weight(1f).alignBy { measured ->
+                val outlineBottom = measured[SupportingAreaTop].takeUnless { it == AlignmentLine.Unspecified }
+                    ?: measured.measuredHeight
+                (outlineTop + outlineBottom) / 2
+            })
         }
     } else {
         field(modifier)
