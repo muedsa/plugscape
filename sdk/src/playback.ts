@@ -74,9 +74,22 @@ export interface DanmakuComment {
 /** 实时弹幕在收到时对齐播放器的位置。插件只需提供弹幕内容。 */
 export type LiveDanmakuComment = Omit<DanmakuComment, "timeMs">;
 
+/** 由弹弹play搜索作品和剧集。TMDB 的 episode 表示所选季中的集数。 */
+export interface DanmakuMatch {
+  title: string;
+  episode?: number;
+  /** 省略时使用弹弹play的 anime 数据库。 */
+  db?: "anime" | "tmdb";
+}
+
 /** 弹幕来源声明。剧集声明优先于作品声明。 */
 export type DanmakuDescriptor =
-  | { type: "dandanplay"; episodeId?: number; match?: { title: string; episode?: number } }
+  | {
+      type: "dandanplay";
+      /** 已知弹幕库编号时由宿主直接取弹幕。 */
+      episodeId?: number;
+      match?: DanmakuMatch;
+    }
   | {
       type: "custom";
       /** 为 true 时，开播前调用 `getDanmaku` 加载静态弹幕。默认为 false。 */
