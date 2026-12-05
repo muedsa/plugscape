@@ -59,6 +59,7 @@ import com.muedsa.plugscape.ui.components.CompactPagePadding
 import com.muedsa.plugscape.ui.components.EpisodeCard
 import com.muedsa.plugscape.ui.components.MediaGridMode
 import com.muedsa.plugscape.ui.components.MediaGridSpacing
+import com.muedsa.plugscape.ui.components.PageActionButton
 import com.muedsa.plugscape.ui.components.SectionHeader
 import com.muedsa.plugscape.ui.components.isCompactWindow
 import com.muedsa.plugscape.ui.components.mediaGridMode
@@ -91,6 +92,7 @@ fun MediaDetailScreen(
     initialLineId: String? = null,
     favoriteMessage: String? = null,
     episodeFocusHistory: MutableMap<String?, Episode> = remember(detail.id) { mutableMapOf() },
+    onDetailAction: ((actionId: String, lineId: String?) -> Unit)? = null,
 ) {
     val sources = detail.playSources
     var preferredLineId by remember(detail.id, initialLineId) { mutableStateOf(initialLineId) }
@@ -283,6 +285,13 @@ fun MediaDetailScreen(
                                     modifier = Modifier.rememberTvFocus(isTv),
                                     onClick = { showLineDialog = true },
                                 )
+                            }
+                            if (onDetailAction != null) {
+                                detail.actions.forEach { action ->
+                                    key(action.id) {
+                                        PageActionButton(action, isTv) { onDetailAction(action.id, selectedLineId) }
+                                    }
+                                }
                             }
                         }
                         favoriteMessage?.let {

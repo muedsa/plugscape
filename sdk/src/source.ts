@@ -52,7 +52,7 @@ export interface SourceDefinition {
     args: Record<string, string>,
     ctx: { settings: Record<string, string> },
   ): Promise<PageSpec> | PageSpec;
-  /** 处理按钮和轮询，将结果交给宿主更新页面、导航或关闭页面。 */
+  /** 处理自定义页按钮、轮询和媒体详情动作。详情动作的 `pageId` 固定为 `"detail"`。 */
   onPageEvent?(pageId: string, event: PageEvent): Promise<PageResult> | PageResult;
   /** 返回插件首页的栏目。为每个栏目提供独立的封面比例，便于宿主按平台排版。 */
   home?(): Promise<{ rows: MediaRow[] }>;

@@ -106,19 +106,23 @@ export interface PluginPageEntry {
 export interface PageEvent {
   /** 按钮的 `id` 或页面的 `poll.action`。 */
   actionId: string;
-  /** 表单值均为字符串。数字需要转换，多选需要 `JSON.parse`。轮询时是空对象。 */
+  /** 表单值均为字符串。数字需要转换，多选需要 `JSON.parse`。轮询和媒体详情动作使用空对象。 */
   values: Record<string, string>;
-  /** 动作发生时页面上声明的 `state`。 */
+  /** 页面声明的流程数据。媒体详情动作由宿主提供 `mediaId` 和可选的 `lineId`。 */
   state: Record<string, string>;
 }
 
 /** `onPageEvent` 返回的界面操作。 */
 export type PageResult =
-  /** 用新的页面定义替换当前页面，例如显示验证码或更新扫码状态。 */
+  /** 用新的页面定义更新当前插件自定义页，例如显示验证码或更新扫码状态。 */
   | { type: "update"; page: PageSpec }
   /** 打开同一插件的另一页，`args` 会传给目标页的 `getPage`。 */
   | { type: "openPage"; pageId: string; args?: Record<string, string> }
   /** 打开当前插件的作品详情。 */
   | { type: "openMedia"; mediaId: string }
   /** 关闭当前页面，可向打开方回传字符串结果。 */
-  | { type: "close"; result?: Record<string, string> };
+  | { type: "close"; result?: Record<string, string> }
+  /** 短暂展示一条消息，用户可以继续在当前页面操作。 */
+  | { type: "toast"; message: string }
+  /** 操作完成后由宿主保持当前界面。 */
+  | { type: "none" };

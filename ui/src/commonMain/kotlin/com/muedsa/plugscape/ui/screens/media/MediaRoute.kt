@@ -16,7 +16,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -38,8 +40,11 @@ import com.muedsa.plugscape.plugin.api.DanmakuComment
 import com.muedsa.plugscape.plugin.api.Episode
 import com.muedsa.plugscape.plugin.api.LiveDanmakuComment
 import com.muedsa.plugscape.plugin.api.MediaDetail
+import com.muedsa.plugscape.plugin.api.PageEvent
+import com.muedsa.plugscape.plugin.api.PageResult
 import com.muedsa.plugscape.plugin.api.PlaybackDescriptor
 import com.muedsa.plugscape.plugin.api.PluginError
+import com.muedsa.plugscape.plugin.api.PluginPageGateway
 import com.muedsa.plugscape.plugin.api.PluginPageRef
 import com.muedsa.plugscape.plugin.api.SourceGateway
 import com.muedsa.plugscape.ui.components.requestFocusOnPlacement
@@ -48,6 +53,7 @@ import com.muedsa.plugscape.ui.navigation.DesktopBackPage
 import com.muedsa.plugscape.ui.navigation.PluginAuthenticationRequest
 import com.muedsa.plugscape.ui.platform.PlatformBackHandler
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -72,6 +78,7 @@ internal data class MediaTarget(
 internal fun MediaRoute(
     target: MediaTarget,
     gateway: SourceGateway,
+    pageGateway: PluginPageGateway?,
     dandanplayGateway: DandanplayGateway?,
     danmakuSettings: DanmakuSettings,
     skipSegmentsEnabled: Boolean,
@@ -82,9 +89,12 @@ internal fun MediaRoute(
     watchStore: WatchStore?,
     favoriteStore: FavoriteStore?,
     onOpenRelated: (String) -> Unit,
+    onPageResult: (PageResult) -> Unit,
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val isActive by rememberUpdatedState(active)
+    val handlePageResult by rememberUpdatedState(onPageResult)
     var detail by remember { mutableStateOf<MediaDetail?>(null) }
     var detailError by remember { mutableStateOf<String?>(null) }
     var detailAuth by remember { mutableStateOf<PluginAuthenticationRequest?>(null) }
@@ -98,6 +108,8 @@ internal fun MediaRoute(
     var resolving by remember { mutableStateOf(false) }
     var playError by remember { mutableStateOf<String?>(null) }
     var playAuth by remember { mutableStateOf<PluginAuthenticationRequest?>(null) }
+    var actionAuth by remember { mutableStateOf<PluginAuthenticationRequest?>(null) }
+    var submittingAction by remember { mutableStateOf(false) }
     var favoriteError by remember { mutableStateOf<String?>(null) }
     val progressUpdates = remember(watchStore, target.sourceId, target.mediaId) {
         watchStore?.progress(target.sourceId, target.mediaId)?.catch { failure ->
@@ -140,12 +152,50 @@ internal fun MediaRoute(
     val playing = playback
     val cover = loaded?.cover ?: loaded?.backdrop
 
+    fun canHandleDetailAction(): Boolean = isActive && playback == null && !resolving
+
+    suspend fun submitDetailAction(actionId: String, lineId: String?) {
+        val pages = pageGateway ?: return
+        if (submittingAction || !canHandleDetailAction()) return
+        val reference = PluginPageRef(target.sourceId, "detail")
+        val event = PageEvent(
+            actionId = actionId,
+            state = buildMap {
+                put("mediaId", target.mediaId)
+                if (lineId != null) put("lineId", lineId)
+            },
+        )
+        submittingAction = true
+        actionAuth = null
+        try {
+            val result = runCatchingCancellable { pages.onPageEvent(reference, event) }
+            currentCoroutineContext().ensureActive()
+            // 用户可能在插件执行期间离开详情或开始播放，迟到的结果不再触发界面操作。
+            if (!canHandleDetailAction()) return
+            result.onSuccess(handlePageResult).onFailure { failure ->
+                actionAuth = (failure as? PluginError.AuthRequired)?.page?.let { page ->
+                    PluginAuthenticationRequest(page) {
+                        scope.launch {
+                            // 等验证页出栈，再用点击时的作品与线路提交同一动作。
+                            snapshotFlow { isActive }.first { it }
+                            submitDetailAction(actionId, lineId)
+                        }
+                    }
+                }
+                if (actionAuth == null) handlePageResult(PageResult.Toast(failure.message ?: "操作失败"))
+            }
+        } finally {
+            submittingAction = false
+        }
+    }
+
     fun play(episode: Episode, lineId: String?, resume: EpisodeProgress? = null) {
         val media = loaded ?: return
         if (resolving) return
         resolving = true
         playError = null
         playAuth = null
+        actionAuth = null
         scope.launch {
             try {
                 val descriptor = gateway.resolvePlay(target.sourceId, episode, lineId)
@@ -184,7 +234,7 @@ internal fun MediaRoute(
         }
     }
 
-    AutoOpenPluginAuthentication(detailAuth ?: playAuth, active, onAuthenticate)
+    AutoOpenPluginAuthentication(detailAuth ?: actionAuth ?: playAuth, active, onAuthenticate)
 
     LaunchedEffect(loaded, active) {
         val media = loaded ?: return@LaunchedEffect
@@ -321,7 +371,10 @@ internal fun MediaRoute(
                     hasPlaybackError = playError != null,
                     onPlay = { episode, lineId -> play(episode, lineId) },
                     onOpenMedia = onOpenRelated,
-                    onPlaybackLogin = playAuth?.let { request ->
+                    onDetailAction = if (pageGateway == null) null else { actionId, lineId ->
+                        scope.launch { submitDetailAction(actionId, lineId) }
+                    },
+                    onPlaybackLogin = (actionAuth ?: playAuth)?.let { request ->
                         onAuthenticate?.let { login -> { request.open(login) } }
                     },
                 )

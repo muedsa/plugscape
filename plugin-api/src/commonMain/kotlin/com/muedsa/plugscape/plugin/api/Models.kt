@@ -150,6 +150,8 @@ data class MediaDetail(
     val danmaku: DanmakuDescriptor? = null,
     val disableProgress: Boolean = false,
     val extras: Map<String, String> = emptyMap(),
+    /** 详情页按钮，提交事件时使用固定的页面 ID `detail`。 */
+    val actions: List<PageAction> = emptyList(),
 )
 
 /** 单源搜索响应。[hasMore] 表示还能按页码继续请求。 */

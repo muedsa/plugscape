@@ -1,9 +1,14 @@
 package com.muedsa.plugscape.ui
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -15,7 +20,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import com.muedsa.plugscape.core.AppSettings
 import com.muedsa.plugscape.core.DandanplayGateway
 import com.muedsa.plugscape.core.EpisodeProgress
@@ -55,6 +62,7 @@ import com.muedsa.plugscape.ui.screens.sources.InstallPluginDialog
 import com.muedsa.plugscape.ui.screens.sources.PluginBrowseScreen
 import com.muedsa.plugscape.ui.screens.sources.SourcesScreen
 import com.muedsa.plugscape.ui.theme.PlugscapeTheme
+import kotlinx.coroutines.launch
 
 /**
  * 共享界面入口，统一应用 [PlugscapeTheme]、一级导航、插件浏览和媒体页面。
@@ -89,9 +97,10 @@ fun App(
     dandanplayGateway: DandanplayGateway? = null,
     desktopPlaybackConfig: DesktopPlaybackConfig? = null,
 ) {
-    val settingsScope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope()
     val currentPageGateway by rememberUpdatedState(pageGateway)
-    val pluginSettingWrites = remember(settingsScope) { PluginSettingWrites(settingsScope) { currentPageGateway } }
+    val pluginSettingWrites = remember(scope) { PluginSettingWrites(scope) { currentPageGateway } }
+    val snackbarHostState = remember { SnackbarHostState() }
     var installRequest by remember { mutableStateOf<InstallRequest?>(null) }
     var stack by remember { mutableStateOf<List<BackStackEntry>>(emptyList()) }
     var tab by remember { mutableStateOf(AppTab.HOME) }
@@ -135,6 +144,29 @@ fun App(
         val name = sources.firstOrNull { it.manifest.id == pluginId }?.manifest?.name
             ?: pluginId
         push(AppRoute.Media(MediaTarget(pluginId, name, mediaId, resumeEpisode)))
+    }
+
+    /** 自定义页和媒体详情共用导航与提示。只接收当前栈顶发出的界面结果。 */
+    fun handlePageResult(entry: BackStackEntry, pluginId: String, result: PageResult) {
+        if (stack.lastOrNull() !== entry) return
+        when (result) {
+            is PageResult.OpenPage -> push(AppRoute.PluginPage(PluginPageRef(pluginId, result.pageId, result.args)))
+            is PageResult.OpenMedia -> openMedia(pluginId, result.mediaId)
+            is PageResult.Close -> {
+                pop(entry)
+                (entry.route as? AppRoute.PluginPage)?.onComplete?.invoke(result.result)
+            }
+
+            is PageResult.Toast -> if (result.message.isNotBlank()) {
+                scope.launch {
+                    // 轮询也可能产生提示，用新消息替换正在显示的消息，避免积压过期提示。
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    snackbarHostState.showSnackbar(result.message)
+                }
+            }
+
+            is PageResult.Update, PageResult.None -> Unit
+        }
     }
 
     fun authenticateFrom(
@@ -278,6 +310,7 @@ fun App(
                                     MediaRoute(
                                         target = target,
                                         gateway = sourceGateway,
+                                        pageGateway = pageGateway,
                                         dandanplayGateway = dandanplayGateway,
                                         danmakuSettings = settings.danmaku,
                                         skipSegmentsEnabled = settings.skipSegmentsEnabled,
@@ -294,6 +327,7 @@ fun App(
                                                 )
                                             }
                                         },
+                                        onPageResult = { result -> handlePageResult(entry, target.sourceId, result) },
                                         onBack = { pop(entry) },
                                     )
                                 }
@@ -310,20 +344,7 @@ fun App(
                                         active = active,
                                         onAuthenticate = authenticateFrom(entry),
                                         onOpenMedia = { openMedia(pluginId, it) },
-                                        onResult = result@{ result ->
-                                            if (stack.lastOrNull() !== entry) return@result
-                                            when (result) {
-                                                is PageResult.OpenPage -> push(
-                                                    AppRoute.PluginPage(PluginPageRef(pluginId, result.pageId, result.args)),
-                                                )
-                                                is PageResult.OpenMedia -> openMedia(pluginId, result.mediaId)
-                                                is PageResult.Close -> {
-                                                    pop(entry)
-                                                    route.onComplete?.invoke(result.result)
-                                                }
-                                                is PageResult.Update -> Unit
-                                            }
-                                        },
+                                        onResult = { result -> handlePageResult(entry, pluginId, result) },
                                     )
                                 }
                             } else {
@@ -332,6 +353,13 @@ fun App(
                         }
                     }
                 }
+            }
+
+            Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 24.dp, vertical = 12.dp),
+                )
             }
 
             val request = installRequest

@@ -9,7 +9,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -24,6 +27,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.muedsa.plugscape.core.EpisodeProgress
 import com.muedsa.plugscape.plugin.api.Episode
+import com.muedsa.plugscape.plugin.api.PageAction
 
 @Composable
 fun ActionPill(
@@ -61,6 +65,27 @@ fun ActionPill(
                 maxLines = 1,
             )
         }
+    }
+}
+
+/** 插件自定义页与视频详情共用按钮样式和 TV 焦点。 */
+@Composable
+internal fun PageActionButton(action: PageAction, isTv: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+    val modifier = Modifier.rememberTvFocus(isTv)
+    if (action.style == "secondary") {
+        OutlinedButton(onClick = onClick, enabled = enabled, modifier = modifier) { Text(action.label) }
+    } else {
+        val colors = MaterialTheme.colorScheme
+        Button(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = modifier,
+            colors = if (action.style == "danger") {
+                ButtonDefaults.buttonColors(containerColor = colors.error, contentColor = colors.onError)
+            } else {
+                ButtonDefaults.buttonColors()
+            },
+        ) { Text(action.label) }
     }
 }
 

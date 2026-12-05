@@ -19,12 +19,10 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -50,11 +48,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.muedsa.plugscape.plugin.api.MediaRow
-import com.muedsa.plugscape.plugin.api.PageAction
 import com.muedsa.plugscape.plugin.api.PageBlock
 import com.muedsa.plugscape.plugin.api.PageField
 import com.muedsa.plugscape.plugin.api.PageSpec
 import com.muedsa.plugscape.ui.components.CompactPagePadding
+import com.muedsa.plugscape.ui.components.PageActionButton
 import com.muedsa.plugscape.ui.components.QrCode
 import com.muedsa.plugscape.ui.components.currentMediaImageLoader
 import com.muedsa.plugscape.ui.components.isCompactWindow
@@ -333,26 +331,6 @@ private fun PageFieldInput(
             }
         }
         if (error != null) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-    }
-}
-
-@Composable
-private fun PageActionButton(action: PageAction, isTv: Boolean, enabled: Boolean, onClick: () -> Unit) {
-    val modifier = Modifier.rememberTvFocus(isTv)
-    if (action.style == "secondary") {
-        OutlinedButton(onClick = onClick, enabled = enabled, modifier = modifier) { Text(action.label) }
-    } else {
-        val colors = MaterialTheme.colorScheme
-        Button(
-            onClick = onClick,
-            enabled = enabled,
-            modifier = modifier,
-            colors = if (action.style == "danger") {
-                ButtonDefaults.buttonColors(containerColor = colors.error, contentColor = colors.onError)
-            } else {
-                ButtonDefaults.buttonColors()
-            },
-        ) { Text(action.label) }
     }
 }
 

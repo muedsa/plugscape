@@ -1,5 +1,7 @@
 package com.muedsa.plugscape.plugin.api
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -17,12 +19,14 @@ data class PluginPageRef(
     val args: Map<String, String> = emptyMap(),
 )
 
-/** 宿主提交按钮或轮询事件。state 是插件上一次返回的流程数据，例如验证码挑战 ID。 */
+/** 提交按钮或轮询事件。详情动作的 [state] 由宿主设置为作品和线路上下文。 */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class PageEvent(
     val actionId: String,
-    val values: Map<String, String> = emptyMap(),
-    val state: Map<String, String> = emptyMap(),
+    // SDK 将两组数据声明为必填对象。无表单或流程数据时也需要序列化空对象。
+    @EncodeDefault val values: Map<String, String> = emptyMap(),
+    @EncodeDefault val state: Map<String, String> = emptyMap(),
 )
 
 /** 页面事件产生的结果。导航目标由宿主在当前插件的范围内解析。 */
@@ -43,6 +47,14 @@ sealed interface PageResult {
     @Serializable
     @SerialName("close")
     data class Close(val result: Map<String, String> = emptyMap()) : PageResult
+
+    @Serializable
+    @SerialName("toast")
+    data class Toast(val message: String) : PageResult
+
+    @Serializable
+    @SerialName("none")
+    data object None : PageResult
 }
 
 interface PluginPageGateway {

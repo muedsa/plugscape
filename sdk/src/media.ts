@@ -1,3 +1,4 @@
+import type { PageAction } from "./pages.js";
 import type { DanmakuDescriptor } from "./playback.js";
 
 /**
@@ -90,6 +91,11 @@ export interface MediaDetail {
   playSources?: PlaySource[];
   /** 详情页下方展示的合集、推荐或相关作品。 */
   rows?: MediaRow[];
+  /**
+   * 详情页顶部的操作按钮。每个按钮在当前详情内使用唯一 ID。
+   * 点击后调用 `onPageEvent("detail", event)`。宿主回传 `event.state.mediaId`，有播放线路时也回传 `event.state.lineId`。
+   */
+  actions?: PageAction[];
   /** 作品级弹幕来源声明。为单集选择来源时可在该集的 `danmaku` 中声明。 */
   danmaku?: DanmakuDescriptor;
   /** 设为 `true` 时关闭该作品的播放进度记录，例如持续更新的节目流。 */
