@@ -92,6 +92,8 @@ internal fun MediaRoute(
     var playback by remember { mutableStateOf<MediaPlayback?>(null) }
     var lastEpisodeId by remember { mutableStateOf(target.resumeEpisode?.episodeId) }
     var lastLineId by remember { mutableStateOf(target.resumeEpisode?.lineId) }
+    // 播放时详情页会离开组合，线路内的选集位置随媒体路由保留。
+    val episodeFocusHistory = remember(target) { mutableMapOf<String?, Episode>() }
     var pendingResume by remember { mutableStateOf(target.resumeEpisode?.resumePositionMs != null) }
     var resolving by remember { mutableStateOf(false) }
     var playError by remember { mutableStateOf<String?>(null) }
@@ -166,6 +168,7 @@ internal fun MediaRoute(
                 ensureActive()
                 lastEpisodeId = episode.id
                 lastLineId = lineId
+                if (isTv) episodeFocusHistory[lineId] = episode
                 playback = MediaPlayback(danmakuEpisode, lineId, descriptor.copy(startPositionMs = startPosition), comments, stream)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -313,6 +316,7 @@ internal fun MediaRoute(
                     isTv = isTv,
                     initialEpisodeId = lastEpisodeId,
                     initialLineId = lastLineId,
+                    episodeFocusHistory = episodeFocusHistory,
                     playbackMessage = if (resolving) "正在解析播放地址…" else playError,
                     hasPlaybackError = playError != null,
                     onPlay = { episode, lineId -> play(episode, lineId) },

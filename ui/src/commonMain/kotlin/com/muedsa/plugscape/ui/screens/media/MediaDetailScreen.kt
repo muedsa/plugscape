@@ -26,6 +26,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -34,6 +36,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -86,6 +90,7 @@ fun MediaDetailScreen(
     onPlaybackLogin: (() -> Unit)? = null,
     initialLineId: String? = null,
     favoriteMessage: String? = null,
+    episodeFocusHistory: MutableMap<String?, Episode> = remember(detail.id) { mutableMapOf() },
 ) {
     val sources = detail.playSources
     var preferredLineId by remember(detail.id, initialLineId) { mutableStateOf(initialLineId) }
@@ -93,12 +98,20 @@ fun MediaDetailScreen(
     val selectedLineId = selectedSource?.id
     val canChooseLine = sources.size > 1
     var showLineDialog by remember(detail.id) { mutableStateOf(false) }
+    var previousLineEpisode by remember(detail.id) { mutableStateOf<Episode?>(null) }
     val episodes = selectedSource?.episodes ?: detail.episodes
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
-    val focusEpisode = episodes.firstOrNull { selectedLineId == initialLineId && it.id == initialEpisodeId }
-        ?: episodes.firstOrNull()
+    val focusEpisode = remember(episodes, selectedLineId, initialLineId, initialEpisodeId, previousLineEpisode) {
+        val remembered = episodeFocusHistory[selectedLineId]
+        val canonicalId = (remembered ?: previousLineEpisode)?.canonicalEpisodeId?.takeIf(String::isNotBlank)
+        // 同线路恢复上次聚焦。首次切换到其他线路时，按插件声明的跨线路标识定位同一集。
+        episodes.firstOrNull { it.id == remembered?.id }
+            ?: episodes.firstOrNull { selectedLineId == initialLineId && it.id == initialEpisodeId }
+            ?: canonicalId?.let { id -> episodes.firstOrNull { it.canonicalEpisodeId == id } }
+            ?: episodes.firstOrNull()
+    }
     var needsInitialFocus by remember(detail.id, selectedLineId, focusEpisode?.id, isTv) {
         mutableStateOf(isTv && focusEpisode != null)
     }
@@ -132,6 +145,25 @@ fun MediaDetailScreen(
             else -> 64.dp
         }
         val contentWidth = maxWidth - horizontalPadding * 2
+        val episodeColumns = when {
+            compact -> 2
+            isTv -> 6
+            else -> 8
+        }
+        val ranges = remember(isTv, episodes.size, episodeColumns) {
+            if (isTv) tvEpisodeRanges(episodes.size, episodeColumns) else emptyList()
+        }
+        var selectedRangeIndex by remember(selectedLineId, episodes, ranges, focusEpisode?.id) {
+            // 列数或剧集数量改变时，用剧集标识重新定位，旧区间的下标可能已经指向另一组。
+            val rememberedId = episodeFocusHistory[selectedLineId]?.id
+            val episodeIndex = episodes.indexOfFirst { it.id == rememberedId }.takeIf { it >= 0 }
+                ?: episodes.indexOfFirst { it.id == focusEpisode?.id }
+            mutableIntStateOf(ranges.indexOfFirst { episodeIndex in it }.coerceAtLeast(0))
+        }
+        val selectedRange = ranges.getOrNull(selectedRangeIndex)
+        val visibleEpisodes = selectedRange?.let { episodes.subList(it.first, it.last + 1) } ?: episodes
+        val rangeRequester = remember { FocusRequester() }
+        val gridEntryRequester = remember { FocusRequester() }
         val topPadding = when {
             image == null -> if (compactWindow) 8.dp else 16.dp
             compactWindow -> (maxHeight * 0.08f).coerceIn(24.dp, 60.dp)
@@ -304,20 +336,39 @@ fun MediaDetailScreen(
                                 modifier = Modifier.rememberTvFocus(isTv),
                             ) { Text("登录此来源") }
                         }
-                        EpisodeGrid(
-                            episodes = episodes,
-                            lineId = selectedLineId,
-                            columns = when {
-                                compact -> 2
-                                isTv -> 6
-                                else -> 8
-                            },
-                            progress = progress,
-                            focusEpisodeId = focusEpisode?.id,
-                            initialFocusModifier = initialFocusModifier,
-                            showFocus = isTv,
-                            onPlay = { episode -> onPlay(episode, selectedLineId) },
-                        )
+                        if (selectedRange != null) {
+                            EpisodeRangePicker(
+                                ranges = ranges,
+                                selectedIndex = selectedRangeIndex,
+                                width = contentWidth,
+                                rangeRequester = rangeRequester,
+                                episodeRequester = gridEntryRequester,
+                                onSelect = { index ->
+                                    if (index != selectedRangeIndex) {
+                                        needsInitialFocus = false
+                                        selectedRangeIndex = index
+                                        episodeFocusHistory[selectedLineId] = episodes[ranges[index].first]
+                                    }
+                                },
+                            )
+                            Spacer(Modifier.height(8.dp))
+                        }
+                        // 切换区间和线路会更换剧集卡片，避免把旧卡片的焦点节点复用给其他剧集。
+                        key(selectedLineId, selectedRange) {
+                            EpisodeGrid(
+                                episodes = visibleEpisodes,
+                                lineId = selectedLineId,
+                                columns = episodeColumns,
+                                progress = progress,
+                                focusEpisodeId = focusEpisode?.id,
+                                initialFocusModifier = initialFocusModifier,
+                                rangeRequester = rangeRequester.takeIf { selectedRange != null },
+                                gridEntryRequester = gridEntryRequester.takeIf { selectedRange != null },
+                                showFocus = isTv,
+                                onFocus = { episode -> episodeFocusHistory[selectedLineId] = episode },
+                                onPlay = { episode -> onPlay(episode, selectedLineId) },
+                            )
+                        }
                     }
                 }
 
@@ -341,7 +392,11 @@ fun MediaDetailScreen(
             selectedIndex = sources.indexOfFirst { it.id == selectedLineId },
             isTv = isTv,
             onSelect = { index ->
-                preferredLineId = sources[index].id
+                val nextLineId = sources[index].id
+                if (nextLineId != selectedLineId) {
+                    previousLineEpisode = episodeFocusHistory[selectedLineId] ?: focusEpisode
+                    preferredLineId = nextLineId
+                }
                 showLineDialog = false
             },
             onDismiss = { showLineDialog = false },
@@ -388,22 +443,36 @@ private fun EpisodeGrid(
     progress: Map<EpisodeProgressKey, EpisodeProgress>,
     focusEpisodeId: String?,
     initialFocusModifier: Modifier,
+    rangeRequester: FocusRequester?,
+    gridEntryRequester: FocusRequester?,
     showFocus: Boolean,
+    onFocus: (Episode) -> Unit,
     onPlay: (Episode) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        episodes.chunked(columns).forEach { chunk ->
+        episodes.chunked(columns).forEachIndexed { rowIndex, chunk ->
+            val returnToRange = if (rowIndex == 0 && rangeRequester != null) {
+                Modifier.focusProperties { up = rangeRequester }
+            } else Modifier
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                chunk.forEach { episode ->
+                chunk.forEachIndexed { columnIndex, episode ->
+                    val entry = if (rowIndex == 0 && columnIndex == 0 && gridEntryRequester != null) {
+                        Modifier.focusRequester(gridEntryRequester)
+                    } else Modifier
+                    val recordFocus = if (showFocus) {
+                        Modifier.onFocusChanged { if (it.isFocused) onFocus(episode) }
+                    } else Modifier
                     EpisodeCard(
                         episode = episode,
                         progress = progress.progressFor(episode, lineId),
-                        modifier = Modifier.weight(1f).then(
-                            if (episode.id == focusEpisodeId) initialFocusModifier else Modifier,
-                        ),
+                        modifier = Modifier.weight(1f)
+                            .then(returnToRange)
+                            .then(entry)
+                            .then(if (episode.id == focusEpisodeId) initialFocusModifier else Modifier)
+                            .then(recordFocus),
                         showFocus = showFocus,
                         onClick = { onPlay(episode) },
                     )
