@@ -81,8 +81,10 @@ internal fun PlugscapeTextField(
             KeyboardType.Decimal -> "decimal"
             else -> "text"
         }
+        // 在组合阶段读取焦点，遥控器只移动焦点时也会触发重组并同步到手机。
+        val shouldPublishFocus = canPair && focused && windowFocused && !phone.pairing
         SideEffect {
-            if (canPair && focused && windowFocused && !phone.pairing) {
+            if (shouldPublishFocus) {
                 phone.focus.update(owner, label, value, singleLine, inputMode, password) { onChange(it) }
             } else {
                 phone.focus.clear(owner)
