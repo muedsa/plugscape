@@ -69,7 +69,6 @@ import com.muedsa.plugscape.plugin.api.PlaybackAlternative
 import com.muedsa.plugscape.plugin.api.PlaybackDescriptor
 import com.muedsa.plugscape.plugin.api.SkipSegment
 import com.muedsa.plugscape.ui.components.rememberTvFocus
-import com.muedsa.plugscape.ui.components.formatPlaybackTime
 import com.muedsa.plugscape.ui.components.isDesktopPlatform
 import com.muedsa.plugscape.ui.components.requestFocusOnPlacement
 import com.muedsa.plugscape.ui.navigation.DesktopBackButton
@@ -114,6 +113,7 @@ fun PlayerScreen(
     val progressLock = remember(controller) { Mutex() }
     val playFocusRequester = remember { FocusRequester() }
     val videoFocusRequester = remember { FocusRequester() }
+    val speedFocusRequester = remember { FocusRequester() }
     val addressFocusRequester = remember { FocusRequester() }
     val infoFocusRequester = remember { FocusRequester() }
     val danmakuMatchRequester = remember { FocusRequester() }
@@ -128,7 +128,7 @@ fun PlayerScreen(
     val skipTracker = remember(controller, descriptor, request.attempt, skipSegmentsEnabled) { AutomaticSkipTracker() }
     var skipNotice by remember(skipTracker) { mutableStateOf<SkipSegment?>(null) }
     var headerHeight by remember { mutableIntStateOf(0) }
-    val canSeek = duration != null && state.seekable && !applyingLoad && state.error == null
+    val canSeek = !applyingLoad && state.seekableDurationMs() != null
     var reconnectAttempts by remember(controller, descriptor) { mutableIntStateOf(0) }
     var showAddressDialog by remember(descriptor) { mutableStateOf(false) }
     var focusAddress by remember { mutableStateOf(false) }
@@ -141,12 +141,14 @@ fun PlayerScreen(
     var savedCheckpoint by remember(controller) { mutableStateOf<PlaybackCheckpoint?>(null) }
     var progressSaveFailed by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
-    var focusPlay by remember { mutableStateOf(isTv) }
+    var focusPlay by remember { mutableStateOf(false) }
     var dragging by remember { mutableStateOf(false) }
     var dragPosition by remember { mutableStateOf(0f) }
-    var controlsVisible by remember { mutableStateOf(true) }
+    var controlsVisible by remember(isTv) { mutableStateOf(!isTv) }
+    val tvShortcuts = remember(controller) { TvPlaybackShortcuts() }
+    val tvSeekPreview = tvShortcuts.preview
+    var tvProgressVisible by remember { mutableStateOf(false) }
     var tvKeyActivity by remember { mutableIntStateOf(0) }
-    var wakeKey by remember { mutableStateOf<Key?>(null) }
     var tvBackPressedAt by remember { mutableStateOf<TimeMark?>(null) }
     var danmakuEnabled by remember { mutableStateOf(true) }
     var danmakuDiscontinuity by remember(controller) { mutableIntStateOf(0) }
@@ -158,7 +160,8 @@ fun PlayerScreen(
     ImmersivePlayerMode(enabled = active, isTv = isTv, keepScreenOn = keepScreenOn)
 
     val autoSkipReady = skipSegmentsEnabled && descriptor.skipSegments.isNotEmpty() && active && foreground &&
-        !applyingLoad && !leaving && !dragging && !showVideoInfo && state.playing && !state.buffering && state.seekable
+        !applyingLoad && !leaving && !dragging && tvSeekPreview == null && !showVideoInfo &&
+        state.playing && !state.buffering && state.seekable
     val skipSegment = if (autoSkipReady) state.skipSegmentAt(descriptor.skipSegments) else null
     val completed = !applyingLoad && state.completedVod()
     val shouldReconnect = active && foreground && !leaving && !showAddressDialog && !showVideoInfo &&
@@ -169,6 +172,10 @@ fun PlayerScreen(
             reconnectAttempts
         else -> null
     }
+    val playbackError = state.error?.takeUnless { showVideoInfo || reconnectNumber != null }
+    fun isWatchingTv() = isTv && active && foreground && !leaving && !controlsVisible && !dialogOpen &&
+        !showVideoInfo && playbackError == null
+    val tvWatching = isWatchingTv()
 
     suspend fun checkpointProgress() {
         val save = saveProgress ?: return
@@ -196,20 +203,56 @@ fun PlayerScreen(
     }
 
     fun showControls() {
-        if (isTv && !controlsVisible) focusPlay = true
+        if (isTv && !controlsVisible) {
+            focusPlay = true
+            tvShortcuts.cancel()
+            tvProgressVisible = false
+        }
         controlsVisible = true
         tvBackPressedAt = null
     }
 
+    fun hideControls() {
+        controlsVisible = false
+        if (isTv) {
+            focusPlay = false
+            focusAddress = false
+            focusVideoInfo = false
+            focusDanmakuMatch = false
+            dragging = false
+            tvShortcuts.cancel()
+            tvProgressVisible = false
+        }
+    }
+
+    fun seekableDurationMs(): Long? = controller.state.value.seekableDurationMs()
+        ?.takeIf { !leaving && appliedAttempt == playbackRequest.attempt }
+
+    fun seekToPosition(positionMs: Long) {
+        // 释放按键或滑块时按当前时间线校验，期间可能已切换地址或更新直播窗口。
+        val durationMs = seekableDurationMs() ?: return
+        controller.seekTo(positionMs.coerceIn(0L, durationMs))
+        danmakuDiscontinuity++
+    }
+
+    fun togglePlayback() {
+        val latest = controller.state.value
+        if (leaving || appliedAttempt != playbackRequest.attempt || latest.error != null) return
+        // TV 按确认时使用播放意图，缓冲期间也能暂停并取消自动续播。
+        val playing = if (isTv) latest.playWhenReady else latest.playing
+        if (playing) controller.pause() else controller.play()
+    }
+
     fun openAddressDialog() {
         if (leaving || showVideoInfo || appliedAttempt != playbackRequest.attempt) return
-        showControls()
+        // TV 也能从错误提示切换播放地址，关闭弹窗后由错误提示恢复焦点。
+        if (!isTv || controlsVisible) showControls()
         showAddressDialog = true
     }
 
     fun dismissAddressDialog() {
         showAddressDialog = false
-        focusAddress = isTv
+        focusAddress = isTv && controlsVisible
     }
 
     fun openVideoInfo() {
@@ -239,7 +282,9 @@ fun PlayerScreen(
         reconnectAttempts = 0
         playbackRequest = playbackRequest.next(index, previous, controller.currentPositionMs)
         dragging = false
-        showControls()
+        tvShortcuts.cancel()
+        if (!isTv || controlsVisible) showControls()
+        tvBackPressedAt = null
     }
 
     fun requestBack() {
@@ -253,12 +298,12 @@ fun PlayerScreen(
             return
         }
         val previous = tvBackPressedAt
-        if (!controlsVisible && previous != null && previous.elapsedNow() < TvBackWindow) {
+        if (!controlsVisible && !tvProgressVisible && previous != null && previous.elapsedNow() < TvBackWindow) {
             tvBackPressedAt = null
             leave()
         } else {
             // 控件可见时先收起，并把这次返回记为双击的第一下。
-            controlsVisible = false
+            hideControls()
             tvBackPressedAt = TimeSource.Monotonic.markNow()
         }
     }
@@ -274,6 +319,7 @@ fun PlayerScreen(
     PlatformBackHandler(enabled = active && !dialogOpen, onBack = ::requestBack)
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
         // Android 手机和 TV 进入后台时同时取消缓冲中的自动播放，再保存最新位置。
+        tvShortcuts.reset()
         if (!isDesktopPlatform) controller.pause()
         scope.launch { checkpointProgress() }
     }
@@ -292,15 +338,18 @@ fun PlayerScreen(
     LaunchedEffect(controller, state.playing, state.ended, duration) {
         if (!state.playing || state.ended) checkpointProgress()
     }
-    LaunchedEffect(active, completed, request.attempt, leaving) {
-        if (!active || !completed || leaving) return@LaunchedEffect
+    LaunchedEffect(active, completed, request.attempt, leaving, tvSeekPreview != null) {
+        if (!active || !completed || leaving || tvSeekPreview != null) return@LaunchedEffect
         delay(3_000.milliseconds)
         // 手动重播、切地址或离开页面都会让这次结束事件失效。
         if (playbackRequest.attempt == request.attempt && controller.state.value.completedVod()) leave()
     }
 
     LaunchedEffect(canSeek) {
-        if (!canSeek) dragging = false
+        if (!canSeek) {
+            dragging = false
+            if (tvShortcuts.preview != null) tvShortcuts.cancel()
+        }
     }
 
     LaunchedEffect(controller, descriptor, request) {
@@ -327,6 +376,7 @@ fun PlayerScreen(
         ) return@LaunchedEffect
         // 重连复用切换地址的载入流程，让进度、请求头与弹幕仍归属当前剧集。
         reconnectAttempts++
+        tvShortcuts.cancel()
         playbackRequest = request.reconnect(latest, controller.currentPositionMs)
         dragging = false
     }
@@ -338,7 +388,9 @@ fun PlayerScreen(
         reconnectAttempts = 0
     }
     LaunchedEffect(skipTracker, autoSkipReady, skipSegment) {
-        if (!autoSkipReady || leaving || dragging || appliedAttempt != playbackRequest.attempt) return@LaunchedEffect
+        if (!autoSkipReady || leaving || dragging || tvShortcuts.preview != null ||
+            appliedAttempt != playbackRequest.attempt
+        ) return@LaunchedEffect
         // 状态快照用于感知区间变化，真正跳转前再从播放器时钟读取位置。
         val segment = skipTracker.next(controller.state.value, descriptor.skipSegments, controller.currentPositionMs)
             ?: return@LaunchedEffect
@@ -355,14 +407,39 @@ fun PlayerScreen(
     // 操作弹窗或查看信息时保持控件可见，关闭后为恢复的焦点重新开始倒计时。
     LaunchedEffect(active, state.playing, controlsVisible, dragging, tvKeyActivity, dialogOpen, showVideoInfo, applyingLoad) {
         if (active && controlsVisible && state.playing && !dragging && !dialogOpen && !showVideoInfo && !applyingLoad) {
-            delay(3_000.milliseconds)
-            controlsVisible = false
+            delay(ControlsTimeout)
+            hideControls()
         }
     }
-    LaunchedEffect(state.playing, state.playWhenReady, state.ended) {
+    LaunchedEffect(isTv, state.playing, state.playWhenReady, state.ended) {
         // 跳转可能短暂中断播放或直接到达片尾。自动跳过期间，只有实际暂停才唤起控件。
         val paused = !state.playWhenReady && !state.ended
-        if (!state.playing && (paused || skipNotice == null)) showControls()
+        if (!isTv && !state.playing && (paused || skipNotice == null)) showControls()
+    }
+    LaunchedEffect(isTv, playbackError != null) {
+        if (isTv && playbackError != null) hideControls()
+    }
+    LaunchedEffect(tvWatching, active, foreground) {
+        if (!tvWatching) {
+            if (active && foreground) tvShortcuts.cancel() else tvShortcuts.reset()
+            tvProgressVisible = false
+        }
+    }
+    LaunchedEffect(tvSeekPreview) {
+        if (tvSeekPreview == null) return@LaunchedEffect
+        // 长按以固定节奏更新预览。遥控器的自动重复速度不会转成连续的播放器跳转。
+        delay(TvSeekHoldDelay)
+        while (tvShortcuts.preview === tvSeekPreview) {
+            val durationMs = seekableDurationMs() ?: break
+            tvSeekPreview.advance(durationMs)
+            delay(TvSeekRepeatInterval)
+        }
+    }
+    LaunchedEffect(tvWatching, tvProgressVisible, tvSeekPreview, state.playWhenReady, tvKeyActivity) {
+        if (tvWatching && tvProgressVisible && tvSeekPreview == null && state.playWhenReady) {
+            delay(ControlsTimeout)
+            tvProgressVisible = false
+        }
     }
 
     val infoKeys = if (active && showVideoInfo) Modifier.onPreviewKeyEvent { event ->
@@ -371,28 +448,26 @@ fun PlayerScreen(
             true
         } else false
     } else Modifier
-    val tvKeys = if (isTv && active && !dialogOpen && !showVideoInfo) Modifier.onPreviewKeyEvent { event ->
-        when (event.key) {
-            Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight,
-            Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
-                tvKeyActivity++
-                tvBackPressedAt = null
-                when {
-                    event.key == wakeKey -> {
-                        if (event.type == KeyEventType.KeyUp) wakeKey = null
-                        true
-                    }
-                    !controlsVisible && event.type == KeyEventType.KeyDown -> {
-                        // 吞掉唤出按键的按下、重复与松开，避免同时触发播放或跳转。
-                        wakeKey = event.key
-                        showControls()
-                        true
-                    }
-                    else -> false
-                }
-            }
-            else -> false
+    val tvKeys = if (isTv && active) Modifier.onPreviewKeyEvent { event ->
+        if (!event.key.isTvPlaybackNavigation) return@onPreviewKeyEvent false
+        if (!dialogOpen && !showVideoInfo) {
+            tvKeyActivity++
+            tvBackPressedAt = null
         }
+        val command = tvShortcuts.handle(event.key, event.type, isWatchingTv(), seekableDurationMs()) {
+            controller.currentPositionMs
+        }
+        when (command) {
+            TvPlaybackCommand.ShowProgress -> tvProgressVisible = true
+            TvPlaybackCommand.TogglePlayback -> {
+                togglePlayback()
+                tvProgressVisible = true
+            }
+            TvPlaybackCommand.OpenControls -> showControls()
+            is TvPlaybackCommand.Seek -> seekToPosition(command.positionMs)
+            TvPlaybackCommand.Consumed, null -> Unit
+        }
+        command != null
     } else Modifier
 
     Box(
@@ -401,11 +476,11 @@ fun PlayerScreen(
             .background(colors.scrim)
             .then(infoKeys)
             .then(tvKeys)
-            .pointerInput(isTv, showVideoInfo, dialogOpen) {
-                if (showVideoInfo || dialogOpen) return@pointerInput
+            .pointerInput(isTv, showVideoInfo, dialogOpen, playbackError != null) {
+                if (showVideoInfo || dialogOpen || (isTv && playbackError != null)) return@pointerInput
                 detectTapGestures {
                     if (controlsVisible) {
-                        controlsVisible = false
+                        hideControls()
                     } else {
                         showControls()
                     }
@@ -429,8 +504,8 @@ fun PlayerScreen(
             settings = danmakuSettings,
         )
 
-        if (isTv && active && !controlsVisible) {
-            // 控件退出组合后由画面接收遥控焦点，方向键仍能唤出控件。
+        if (tvWatching) {
+            // 进度提示与画面共用一个焦点，退出完整面板后遥控器立即恢复快捷操作。
             Box(
                 modifier = Modifier
                     .size(1.dp)
@@ -439,8 +514,20 @@ fun PlayerScreen(
             )
         }
 
+        if (isTv) {
+            AnimatedVisibility(
+                visible = tvWatching && tvProgressVisible && !completed,
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(20.dp),
+                enter = fadeIn(),
+                exit = fadeOut(),
+            ) {
+                TvPlaybackProgress(state, previewPositionMs = tvSeekPreview?.positionMs)
+            }
+        }
+
+        val panelVisible = controlsVisible && (!isTv || playbackError == null)
         AnimatedVisibility(
-            visible = controlsVisible,
+            visible = panelVisible,
             enter = fadeIn(),
             exit = fadeOut(),
         ) {
@@ -448,7 +535,9 @@ fun PlayerScreen(
             // 桌面载入新地址需要切到播放器线程，切换期间先隐藏前一条流的快照。
             val mediaInfo = if (applyingLoad) PlaybackMediaInfo() else reportedInfo
             val videoSummary = remember(mediaInfo.video) { mediaInfo.video.summaryLabel() }
-            val headerActionsEnabled = !applyingLoad && !leaving && !showVideoInfo && !dialogOpen
+            // 退出动画中的 TV 面板仍可见，控件在画面拿回焦点时同步退出导航。
+            val panelInteractive = !isTv || (panelVisible && active)
+            val headerActionsEnabled = panelInteractive && !applyingLoad && !leaving && !showVideoInfo && !dialogOpen
             val matchAction: @Composable () -> Unit = {
                 if (danmakuMatchDialog != null) {
                     val focus = if (focusDanmakuMatch && headerActionsEnabled) {
@@ -547,7 +636,7 @@ fun PlayerScreen(
                         .padding(horizontal = 20.dp, vertical = 10.dp),
                 ) {
                     val position = if (dragging && canSeek) dragPosition.toLong() else state.positionMs
-                    val elapsed = formatPlaybackTime(duration?.let { position.coerceAtMost(it) } ?: position)
+                    val playEnabled = panelInteractive && !applyingLoad && state.error == null
                     if (progressSaveFailed) {
                         Text("观看进度保存失败", color = colors.error, style = MaterialTheme.typography.bodySmall)
                     }
@@ -558,17 +647,11 @@ fun PlayerScreen(
                                 dragging = true
                                 dragPosition = it
                             },
-                            // 松开时按播放器最新的时间线校验位置，直播窗口等媒体可能在拖动期间变化。
                             onValueChangeFinished = {
-                                val latest = controller.state.value
-                                val latestDuration = latest.durationMs
-                                if (dragging && latest.seekable && latestDuration != null) {
-                                    controller.seekTo(dragPosition.toLong().coerceIn(0L, latestDuration))
-                                    danmakuDiscontinuity++
-                                }
+                                if (dragging) seekToPosition(dragPosition.toLong())
                                 dragging = false
                             },
-                            enabled = canSeek,
+                            enabled = panelInteractive && canSeek,
                             valueRange = 0f..duration.toFloat(),
                         )
                     }
@@ -582,43 +665,49 @@ fun PlayerScreen(
                             modifier = Modifier
                                 .rememberTvFocus(isTv)
                                 .then(
-                                    if (focusPlay) {
+                                    if (focusPlay && playEnabled) {
                                         Modifier.requestFocusOnPlacement(playFocusRequester) { focusPlay = false }
                                     } else Modifier,
                                 ),
-                            onClick = {
-                                if (state.playing) controller.pause() else controller.play()
-                            },
-                            enabled = !applyingLoad && state.error == null,
+                            onClick = ::togglePlayback,
+                            enabled = playEnabled,
                         ) {
-                            Text(if (state.playing) "暂停" else "播放")
+                            val playing = if (isTv) state.playWhenReady else state.playing
+                            Text(if (playing) "暂停" else "播放")
                         }
                         Text(
-                            text = when {
-                                duration != null -> "$elapsed / ${formatPlaybackTime(duration)}"
-                                state.live -> "直播"
-                                else -> elapsed
-                            },
+                            text = state.positionLabel(position),
                             color = colors.onSurface,
                             style = MaterialTheme.typography.bodySmall,
                         )
                         if (danmaku.isNotEmpty() || danmakuStream != null) {
-                            TextButton(onClick = { danmakuEnabled = !danmakuEnabled }) {
+                            TextButton(
+                                onClick = { danmakuEnabled = !danmakuEnabled },
+                                enabled = panelInteractive,
+                            ) {
                                 Text(
                                     text = if (danmakuEnabled) "弹幕 开" else "弹幕 关",
                                 )
                             }
                         }
                         Spacer(Modifier.weight(1f))
-                        TextButton(onClick = {
-                            speed = when (speed) {
-                                1f -> 1.25f
-                                1.25f -> 1.5f
-                                1.5f -> 2f
-                                else -> 1f
-                            }
-                            controller.setSpeed(speed)
-                        }) {
+                        // 载入时播放按钮不可用，下键打开面板仍有可导航的入口。
+                        val speedFocus = if (focusPlay && panelInteractive && !playEnabled) {
+                            Modifier.requestFocusOnPlacement(speedFocusRequester) { focusPlay = false }
+                        } else Modifier
+                        TextButton(
+                            onClick = {
+                                speed = when (speed) {
+                                    1f -> 1.25f
+                                    1.25f -> 1.5f
+                                    1.5f -> 2f
+                                    else -> 1f
+                                }
+                                controller.setSpeed(speed)
+                            },
+                            modifier = speedFocus,
+                            enabled = panelInteractive,
+                        ) {
                             Text("${speed}x")
                         }
                     }
@@ -654,7 +743,13 @@ fun PlayerScreen(
             }
         }
 
-        state.error?.takeUnless { showVideoInfo || reconnectNumber != null }?.let { error ->
+        playbackError?.let { error ->
+            val retryRequester = remember { FocusRequester() }
+            var focusRetry by remember(isTv, active, dialogOpen, error) { mutableStateOf(isTv && active && !dialogOpen) }
+            val retryEnabled = !applyingLoad && !leaving
+            val retryFocus = if (focusRetry && retryEnabled) {
+                Modifier.requestFocusOnPlacement(retryRequester) { focusRetry = false }
+            } else Modifier
             Surface(
                 modifier = Modifier.align(Alignment.Center).padding(24.dp),
                 shape = MaterialTheme.shapes.large,
@@ -672,8 +767,8 @@ fun PlayerScreen(
                     )
                     Button(
                         onClick = { loadAddress(request.addressIndex) },
-                        enabled = !applyingLoad && !leaving,
-                        modifier = Modifier.rememberTvFocus(isTv),
+                        enabled = retryEnabled,
+                        modifier = Modifier.rememberTvFocus(isTv).then(retryFocus),
                     ) {
                         Text("重试")
                     }
@@ -769,7 +864,12 @@ private fun PlaybackFormatLabel(summary: String, modifier: Modifier = Modifier) 
 }
 
 private val TvBackWindow = 1_500.milliseconds
+private val ControlsTimeout = 3_000.milliseconds
+private val TvSeekHoldDelay = 450.milliseconds
+private val TvSeekRepeatInterval = 200.milliseconds
 private const val MaxReconnectAttempts = 2
+
+private fun PlayerState.seekableDurationMs(): Long? = durationMs?.takeIf { seekable && error == null && it > 0L }
 
 private data class PlaybackCheckpoint(val positionMs: Long, val durationMs: Long?, val ended: Boolean)
 
