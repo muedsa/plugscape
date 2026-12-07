@@ -335,7 +335,6 @@ internal fun MediaRoute(
             if (loaded != null) {
                 MediaDetailScreen(
                     detail = loaded,
-                    sourceName = target.sourceName,
                     progress = if (loaded.disableProgress) emptyMap() else progress,
                     isFavorite = favorite?.getOrNull() == true,
                     favoriteMessage = favoriteError ?: "读取收藏状态失败".takeIf { favorite?.isFailure == true },

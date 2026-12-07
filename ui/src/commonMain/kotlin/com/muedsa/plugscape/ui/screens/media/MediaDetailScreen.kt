@@ -77,7 +77,6 @@ private const val EPISODE_SECTION_INDEX = 2
 @Composable
 fun MediaDetailScreen(
     detail: MediaDetail,
-    sourceName: String,
     modifier: Modifier = Modifier,
     progress: Map<EpisodeProgressKey, EpisodeProgress> = emptyMap(),
     isFavorite: Boolean = false,
@@ -234,16 +233,14 @@ fun MediaDetailScreen(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = buildString {
-                                detail.status?.let { append(it).append(" · ") }
-                                append(sourceName)
-                                if (episodes.isNotEmpty()) append(" · 全 ${episodes.size} 集")
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
-                        )
+                        detail.status?.takeIf(String::isNotBlank)?.let { status ->
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = status,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
                         if (detail.tags.isNotEmpty()) {
                             Spacer(Modifier.height(4.dp))
                             Text(
@@ -320,7 +317,7 @@ fun MediaDetailScreen(
                                     if (canChooseLine && selectedSource != null) {
                                         append(selectedSource.name).append(" · ")
                                     }
-                                    append("全 ${episodes.size} 集")
+                                    append("${episodes.size} 集")
                                 },
                                 modifier = Modifier.widthIn(max = contentWidth.coerceAtLeast(0.dp) * 0.6f),
                                 style = MaterialTheme.typography.labelSmall,
