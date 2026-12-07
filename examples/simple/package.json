@@ -12,7 +12,7 @@
     "@noble/ciphers": "2.4.0",
     "@noble/hashes": "2.4.0",
     "@plugscape/sdk": "workspace:*",
-    "node-html-parser": "9.0.7"
+    "node-html-parser": "9.0.10"
   },
   "devDependencies": {
     "@plugscape/testing": "workspace:*",
