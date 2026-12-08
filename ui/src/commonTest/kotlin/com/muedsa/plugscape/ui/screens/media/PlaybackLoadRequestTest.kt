@@ -77,6 +77,36 @@ class PlaybackLoadRequestTest {
     }
 
     @Test
+    fun synchronizesSelectedLiveAddressFromDefaultAndStartsPlayback() {
+        val request = PlaybackLoadRequest(
+            startPositionMs = 53_000L,
+            addressIndex = 1,
+            playWhenReady = false,
+            attempt = 2,
+        )
+        val synced = request.atLiveEdge()
+
+        assertEquals(1, synced.addressIndex)
+        assertEquals(3, synced.attempt)
+        assertTrue(synced.playWhenReady)
+        assertEquals(
+            primary.copy(
+                url = alternative.url,
+                kind = alternative.kind,
+                headers = alternative.headers,
+                live = true,
+                startPositionMs = 0L,
+                audio = alternative.audio,
+            ),
+            synced.descriptor(primary, alternative),
+        )
+        val retry = synced.next(index = 1, previous = PlayerState(error = "直播连接中断"), positionMs = 0L)
+        assertTrue(retry.descriptor(primary, alternative).live)
+        val switched = synced.next(index = 0, previous = PlayerState(live = true), positionMs = 0L)
+        assertFalse(switched.descriptor(primary, null).live)
+    }
+
+    @Test
     fun reconnectsTheSameAddressUsingCurrentPositionOrLiveEdge() {
         val failed = PlayerState(
             started = true,
@@ -100,6 +130,7 @@ class PlaybackLoadRequestTest {
         assertEquals(2, live.attempt)
         assertEquals(0L, live.startPositionMs)
         assertFalse(live.playWhenReady)
+        assertTrue(live.descriptor(primary, alternative).live)
     }
 
     private val alternative = PlaybackAlternative(

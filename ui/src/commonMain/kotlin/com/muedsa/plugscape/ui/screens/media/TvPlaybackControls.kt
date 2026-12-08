@@ -31,7 +31,7 @@ internal val Key.isTvPlaybackNavigation: Boolean
 internal sealed interface TvPlaybackCommand {
     data object Consumed : TvPlaybackCommand
     data object ShowProgress : TvPlaybackCommand
-    data object TogglePlayback : TvPlaybackCommand
+    data object PrimaryAction : TvPlaybackCommand
     data object OpenControls : TvPlaybackCommand
     data class Seek(val positionMs: Long) : TvPlaybackCommand
 }
@@ -47,6 +47,7 @@ internal class TvPlaybackShortcuts {
         key: Key,
         type: KeyEventType,
         watching: Boolean,
+        live: Boolean,
         durationMs: Long?,
         currentPositionMs: () -> Long,
     ): TvPlaybackCommand? {
@@ -58,7 +59,8 @@ internal class TvPlaybackShortcuts {
                 heldKeys += key
                 if (activeKey != null) return TvPlaybackCommand.Consumed
                 activeKey = key
-                if (key == Key.DirectionLeft || key == Key.DirectionRight) {
+                // 直播的方向键仍由观看区接收，以免焦点离开画面，且不会创建进度预览。
+                if (!live && (key == Key.DirectionLeft || key == Key.DirectionRight)) {
                     preview = durationMs?.let { SeekPreview(currentPositionMs(), it, key == Key.DirectionRight) }
                     TvPlaybackCommand.ShowProgress
                 } else TvPlaybackCommand.Consumed
@@ -71,10 +73,10 @@ internal class TvPlaybackShortcuts {
                 cancel()
                 if (!watching) return TvPlaybackCommand.Consumed
                 when (key) {
-                    Key.DirectionLeft, Key.DirectionRight -> if (target != null && durationMs != null) {
+                    Key.DirectionLeft, Key.DirectionRight -> if (!live && target != null && durationMs != null) {
                         TvPlaybackCommand.Seek(target.coerceIn(0L, durationMs))
                     } else TvPlaybackCommand.Consumed
-                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> TvPlaybackCommand.TogglePlayback
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> TvPlaybackCommand.PrimaryAction
                     Key.DirectionDown -> TvPlaybackCommand.OpenControls
                     else -> TvPlaybackCommand.Consumed
                 }

@@ -123,12 +123,14 @@ fun PlayerScreen(
     }
     var appliedAttempt by remember(controller, descriptor) { mutableIntStateOf(-1) }
     val request = playbackRequest
+    fun isLivePlayback(playback: PlayerState): Boolean = descriptor.live || playbackRequest.knownLive || playback.live
+    val live = isLivePlayback(state)
     val alternative = alternatives.getOrNull(request.addressIndex - 1)
     val applyingLoad = appliedAttempt != request.attempt
     val skipTracker = remember(controller, descriptor, request.attempt, skipSegmentsEnabled) { AutomaticSkipTracker() }
     var skipNotice by remember(skipTracker) { mutableStateOf<SkipSegment?>(null) }
     var headerHeight by remember { mutableIntStateOf(0) }
-    val canSeek = !applyingLoad && state.seekableDurationMs() != null
+    val canSeek = !applyingLoad && !live && state.seekableDurationMs() != null
     var reconnectAttempts by remember(controller, descriptor) { mutableIntStateOf(0) }
     var showAddressDialog by remember(descriptor) { mutableStateOf(false) }
     var focusAddress by remember { mutableStateOf(false) }
@@ -225,8 +227,11 @@ fun PlayerScreen(
         }
     }
 
-    fun seekableDurationMs(): Long? = controller.state.value.seekableDurationMs()
-        ?.takeIf { !leaving && appliedAttempt == playbackRequest.attempt }
+    fun seekableDurationMs(): Long? {
+        val latest = controller.state.value
+        if (leaving || appliedAttempt != playbackRequest.attempt || isLivePlayback(latest)) return null
+        return latest.seekableDurationMs()
+    }
 
     fun seekToPosition(positionMs: Long) {
         // 释放按键或滑块时按当前时间线校验，期间可能已切换地址或更新直播窗口。
@@ -235,9 +240,15 @@ fun PlayerScreen(
         danmakuDiscontinuity++
     }
 
-    fun togglePlayback() {
+    fun performPlaybackAction() {
         val latest = controller.state.value
         if (leaving || appliedAttempt != playbackRequest.attempt || latest.error != null) return
+        if (isLivePlayback(latest)) {
+            // 与断流重连共用载入流程，重新建立当前地址的直播窗口，无时移能力的流也能同步。
+            reconnectAttempts = 0
+            playbackRequest = playbackRequest.atLiveEdge()
+            return
+        }
         // TV 按确认时使用播放意图，缓冲期间也能暂停并取消自动续播。
         val playing = if (isTv) latest.playWhenReady else latest.playing
         if (playing) controller.pause() else controller.play()
@@ -345,11 +356,12 @@ fun PlayerScreen(
         if (playbackRequest.attempt == request.attempt && controller.state.value.completedVod()) leave()
     }
 
-    LaunchedEffect(canSeek) {
+    LaunchedEffect(canSeek, live) {
         if (!canSeek) {
             dragging = false
             if (tvShortcuts.preview != null) tvShortcuts.cancel()
         }
+        if (live) tvProgressVisible = false
     }
 
     LaunchedEffect(controller, descriptor, request) {
@@ -454,14 +466,15 @@ fun PlayerScreen(
             tvKeyActivity++
             tvBackPressedAt = null
         }
-        val command = tvShortcuts.handle(event.key, event.type, isWatchingTv(), seekableDurationMs()) {
+        val liveNow = isLivePlayback(controller.state.value)
+        val command = tvShortcuts.handle(event.key, event.type, isWatchingTv(), liveNow, seekableDurationMs()) {
             controller.currentPositionMs
         }
         when (command) {
             TvPlaybackCommand.ShowProgress -> tvProgressVisible = true
-            TvPlaybackCommand.TogglePlayback -> {
-                togglePlayback()
-                tvProgressVisible = true
+            TvPlaybackCommand.PrimaryAction -> {
+                performPlaybackAction()
+                tvProgressVisible = !liveNow
             }
             TvPlaybackCommand.OpenControls -> showControls()
             is TvPlaybackCommand.Seek -> seekToPosition(command.positionMs)
@@ -514,7 +527,7 @@ fun PlayerScreen(
             )
         }
 
-        if (isTv) {
+        if (isTv && !live) {
             AnimatedVisibility(
                 visible = tvWatching && tvProgressVisible && !completed,
                 modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(20.dp),
@@ -640,7 +653,7 @@ fun PlayerScreen(
                     if (progressSaveFailed) {
                         Text("观看进度保存失败", color = colors.error, style = MaterialTheme.typography.bodySmall)
                     }
-                    if (duration != null) {
+                    if (!live && duration != null) {
                         Slider(
                             value = position.coerceIn(0L, duration).toFloat(),
                             onValueChange = {
@@ -669,14 +682,20 @@ fun PlayerScreen(
                                         Modifier.requestFocusOnPlacement(playFocusRequester) { focusPlay = false }
                                     } else Modifier,
                                 ),
-                            onClick = ::togglePlayback,
+                            onClick = ::performPlaybackAction,
                             enabled = playEnabled,
                         ) {
                             val playing = if (isTv) state.playWhenReady else state.playing
-                            Text(if (playing) "暂停" else "播放")
+                            Text(
+                                when {
+                                    live -> "同步直播"
+                                    playing -> "暂停"
+                                    else -> "播放"
+                                },
+                            )
                         }
                         Text(
-                            text = state.positionLabel(position),
+                            text = if (live) "直播" else state.positionLabel(position),
                             color = colors.onSurface,
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -879,11 +898,12 @@ internal data class PlaybackLoadRequest(
     val addressIndex: Int = 0,
     val playWhenReady: Boolean = true,
     val attempt: Int = 0,
+    val knownLive: Boolean = false,
 ) {
     fun next(index: Int, previous: PlayerState, positionMs: Long): PlaybackLoadRequest = copy(
         addressIndex = index,
         startPositionMs = when {
-            previous.live || previous.ended -> 0L
+            previous.live || knownLive || previous.ended -> 0L
             // 新地址可能以暂停状态准备完成，用户也可以在起播前拖动进度条。
             previous.started || (previous.seekable && !previous.buffering && previous.error == null) ->
                 positionMs.coerceAtLeast(0L)
@@ -897,20 +917,28 @@ internal data class PlaybackLoadRequest(
             else -> playWhenReady
         },
         attempt = attempt + 1,
+        // Media3 解析得到的直播状态随同一地址的重试保留，切换地址后由播放器重新识别。
+        knownLive = index == addressIndex && (knownLive || previous.live),
     )
 
-    /** 直播窗口从默认位置重新建立。点播沿用失败前的位置和播放意图。 */
-    fun reconnect(previous: PlayerState, positionMs: Long): PlaybackLoadRequest {
-        val retry = next(addressIndex, previous, positionMs)
-        return retry.copy(
-            startPositionMs = if (previous.recovery == PlaybackRecovery.LIVE_EDGE) 0L else retry.startPositionMs,
-            playWhenReady = previous.playWhenReady,
+    /** 载入同一地址的直播默认位置，并让重新缓冲期间的控制层继续显示为直播。 */
+    fun atLiveEdge(playWhenReady: Boolean = true): PlaybackLoadRequest =
+        copy(
+            startPositionMs = 0L,
+            playWhenReady = playWhenReady,
+            attempt = attempt + 1,
+            knownLive = true,
         )
-    }
+
+    /** 断流重连沿用失败前的播放意图，直播从默认位置恢复。 */
+    fun reconnect(previous: PlayerState, positionMs: Long): PlaybackLoadRequest =
+        if (previous.recovery == PlaybackRecovery.LIVE_EDGE) atLiveEdge(previous.playWhenReady)
+        else next(addressIndex, previous, positionMs).copy(playWhenReady = previous.playWhenReady)
 
     fun descriptor(primary: PlaybackDescriptor, alternative: PlaybackAlternative?): PlaybackDescriptor = primary.copy(
         url = alternative?.url ?: primary.url,
         kind = alternative?.kind ?: primary.kind,
+        live = primary.live || knownLive,
         // 播放地址可能属于不同来源，使用对应的整套请求头。
         headers = alternative?.headers ?: primary.headers,
         // 备用地址可能自带内置音轨。切换时用该组合声明的音轨，包括显式清空的情况。

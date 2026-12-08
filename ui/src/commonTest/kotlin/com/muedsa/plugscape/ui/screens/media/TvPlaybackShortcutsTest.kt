@@ -36,10 +36,10 @@ class TvPlaybackShortcutsTest {
     }
 
     @Test
-    fun opensControlsAndTogglesPlaybackOnlyFromWatching() {
+    fun opensControlsAndDispatchesPlaybackActionOnlyFromWatching() {
         assertEquals(TvPlaybackCommand.Consumed, press(Key.DirectionCenter))
         assertEquals(TvPlaybackCommand.Consumed, press(Key.DirectionCenter))
-        assertEquals(TvPlaybackCommand.TogglePlayback, release(Key.DirectionCenter))
+        assertEquals(TvPlaybackCommand.PrimaryAction, release(Key.DirectionCenter))
         assertEquals(TvPlaybackCommand.Consumed, press(Key.DirectionDown))
         assertEquals(TvPlaybackCommand.OpenControls, release(Key.DirectionDown))
 
@@ -58,9 +58,35 @@ class TvPlaybackShortcutsTest {
         assertNull(press(Key.DirectionRight, watching = false))
     }
 
-    private fun press(key: Key, watching: Boolean = true, durationMs: Long? = 90_000L, positionMs: Long = 30_000L) =
-        shortcuts.handle(key, KeyEventType.KeyDown, watching, durationMs) { positionMs }
+    @Test
+    fun liveWindowConsumesSeekKeysAndUsesThePrimaryAction() {
+        for (key in listOf(Key.DirectionLeft, Key.DirectionRight)) {
+            assertEquals(TvPlaybackCommand.Consumed, press(key, live = true))
+            assertNull(shortcuts.preview)
+            assertEquals(TvPlaybackCommand.Consumed, release(key, live = true))
+        }
+        assertEquals(TvPlaybackCommand.Consumed, press(Key.DirectionCenter, live = true))
+        assertEquals(TvPlaybackCommand.Consumed, press(Key.DirectionCenter, live = true))
+        assertEquals(TvPlaybackCommand.PrimaryAction, release(Key.DirectionCenter, live = true))
+        assertEquals(TvPlaybackCommand.Consumed, press(Key.DirectionDown, live = true))
+        assertEquals(TvPlaybackCommand.OpenControls, release(Key.DirectionDown, live = true))
+    }
 
-    private fun release(key: Key, watching: Boolean = true, durationMs: Long? = 90_000L) =
-        shortcuts.handle(key, KeyEventType.KeyUp, watching, durationMs) { error("松开按键时应使用预览位置") }
+    @Test
+    fun ignoresPendingSeekWhenPlayerDetectsLiveBeforeRelease() {
+        assertEquals(TvPlaybackCommand.ShowProgress, press(Key.DirectionRight))
+        assertEquals(TvPlaybackCommand.Consumed, release(Key.DirectionRight, live = true))
+        assertNull(shortcuts.preview)
+    }
+
+    private fun press(
+        key: Key,
+        watching: Boolean = true,
+        durationMs: Long? = 90_000L,
+        positionMs: Long = 30_000L,
+        live: Boolean = false,
+    ) = shortcuts.handle(key, KeyEventType.KeyDown, watching, live, durationMs) { positionMs }
+
+    private fun release(key: Key, watching: Boolean = true, durationMs: Long? = 90_000L, live: Boolean = false) =
+        shortcuts.handle(key, KeyEventType.KeyUp, watching, live, durationMs) { error("松开按键时应使用预览位置") }
 }
