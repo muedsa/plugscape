@@ -34,6 +34,8 @@ import com.muedsa.plugscape.core.ReleaseRef
 import com.muedsa.plugscape.core.ReleaseRepositoryRef
 import com.muedsa.plugscape.core.SourceSearchGateway
 import com.muedsa.plugscape.core.WatchStore
+import com.muedsa.plugscape.core.logFailure
+import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.player.DesktopPlaybackConfig
 import com.muedsa.plugscape.player.LocalDesktopPlaybackConfig
 import com.muedsa.plugscape.plugin.api.PageResult
@@ -97,11 +99,24 @@ fun App(
     dandanplayGateway: DandanplayGateway? = null,
     desktopPlaybackConfig: DesktopPlaybackConfig? = null,
     onRemoveSource: (suspend (InstalledPlugin) -> Unit)? = null,
+    onSetSourceGlobalSearch: (suspend (String, Boolean) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val currentPageGateway by rememberUpdatedState(pageGateway)
     val pluginSettingWrites = remember(scope) { PluginSettingWrites(scope) { currentPageGateway } }
     val snackbarHostState = remember { SnackbarHostState() }
+    val toggleSourceGlobalSearch: ((String, Boolean) -> Unit)? = onSetSourceGlobalSearch?.let { save ->
+        { pluginId, enabled ->
+            // 保存随 App 存活，切换到搜索页时可以完成正在写入的偏好。
+            scope.launch {
+                runCatchingCancellable { save(pluginId, enabled) }.onFailure { failure ->
+                    logFailure("Plugin/$pluginId", failure) { "保存聚合搜索设置失败" }
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    snackbarHostState.showSnackbar("保存聚合搜索设置失败，请重试")
+                }
+            }
+        }
+    }
     var installRequest by remember { mutableStateOf<InstallRequest?>(null) }
     var stack by remember { mutableStateOf<List<BackStackEntry>>(emptyList()) }
     var tab by remember { mutableStateOf(AppTab.HOME) }
@@ -232,6 +247,7 @@ fun App(
                                 updateMessage = updateMessage,
                                 isTv = isTv,
                                 onToggleSource = onToggleSource,
+                                onToggleSourceGlobalSearch = toggleSourceGlobalSearch,
                                 onOpenSource = ::openSource,
                                 onRemoveSource = onRemoveSource,
                                 onCheckUpdates = onCheckUpdates,

@@ -295,6 +295,10 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 },
+                onSetSourceGlobalSearch = { pluginId, enabled ->
+                    manager.setGlobalSearch(pluginId, enabled)
+                    refresh()
+                },
                 onInstallFromFile = if (canPickFile) {
                     {
                         try {

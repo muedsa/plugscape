@@ -121,17 +121,20 @@ class DefaultPluginManager(
         }
     }
 
-    override suspend fun setEnabled(pluginId: String, enabled: Boolean) {
+    override suspend fun setEnabled(pluginId: String, enabled: Boolean) =
+        setDisabledFlag(pluginId, DISABLED_KEY, disabled = !enabled)
+
+    override suspend fun setGlobalSearch(pluginId: String, enabled: Boolean) =
+        setDisabledFlag(pluginId, GLOBAL_SEARCH_DISABLED_KEY, disabled = !enabled)
+
+    /** 只记录用户关闭的状态。与卸载共用锁，避免删除后到达的写入重建插件状态。 */
+    private suspend fun setDisabledFlag(pluginId: String, key: String, disabled: Boolean) {
         stateLock.withLock {
             if (activeRecord(pluginId) == null) return@withLock
             pluginState.update(pluginId) { state ->
-                if (enabled) state - "disabled" else state + ("disabled" to "true")
+                if (disabled) state + (key to "true") else state - key
             }
         }
-    }
-
-    override suspend fun setGlobalSearch(pluginId: String, enabled: Boolean) {
-        // 预留给设置层，当前插件列表继续使用 InstalledPlugin 的全局搜索默认值。
     }
 
     override suspend fun reload(pluginId: String) {
@@ -147,10 +150,12 @@ class DefaultPluginManager(
         check(manifest.id == record.pluginId) { "安装记录与插件清单 ID 不一致" }
         // 升级宿主后，版本仓库里可能还有早期 API 的记录。加载前再验证清单版本。
         check(PluginApiVersion.supports(manifest.apiVersion)) { "不支持插件 API ${manifest.apiVersion}" }
-        val enabled = pluginState.readSnapshot(record.pluginId)["disabled"] != "true"
+        val state = pluginState.readSnapshot(record.pluginId)
+        val enabled = state[DISABLED_KEY] != "true"
         return InstalledPlugin(
             manifest = manifest,
             enabled = enabled,
+            globalSearch = state[GLOBAL_SEARCH_DISABLED_KEY] != "true",
             health = if (enabled) SourceHealth.OK else SourceHealth.DISABLED,
             installPath = directory.toString(),
             sourceUrl = record.sourceUrl,
@@ -230,5 +235,7 @@ class DefaultPluginManager(
 
     private companion object {
         const val MANIFEST_NAME = "plugin.json"
+        const val DISABLED_KEY = "disabled"
+        const val GLOBAL_SEARCH_DISABLED_KEY = "globalSearchDisabled"
     }
 }

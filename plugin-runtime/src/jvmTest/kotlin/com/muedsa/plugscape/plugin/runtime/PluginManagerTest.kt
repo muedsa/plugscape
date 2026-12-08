@@ -8,10 +8,12 @@ import com.muedsa.plugscape.plugin.api.PluginChannel
 import com.muedsa.plugscape.plugin.api.PluginError
 import com.muedsa.plugscape.plugin.api.PluginManifest
 import com.muedsa.plugscape.plugin.runtime.content.PluginContentService
+import com.muedsa.plugscape.plugin.runtime.content.SearchCoordinator
 import com.muedsa.plugscape.plugin.runtime.install.InstallErrorCode
 import com.muedsa.plugscape.plugin.runtime.install.InstallException
 import java.io.File
 import java.nio.file.Files
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -135,13 +137,21 @@ class PluginManagerTest {
     }
 
     @Test
-    fun keepsDisabledStateAfterRestartAndUpgrade() = runBlocking {
+    fun keepsSourcePreferencesAfterRestartAndUpgrade() = runBlocking {
         val root = Files.createTempDirectory("plugscape-plugin-state").toFile()
         try {
             val source = root.resolve("source").apply { mkdirs() }
             val dataDir = root.resolve("data").absolutePath
             val id = "com.example.disabled"
-            source.resolve("main.js").writeText("export default { search() { return { items: [] }; } };")
+            source.resolve("main.js").writeText(
+                """
+                import { defineSource } from "@plugscape/sdk";
+
+                export default defineSource({
+                  search(query) { return { items: [{ id: "result", title: query }] }; }
+                });
+                """.trimIndent(),
+            )
             fun writeManifest(version: String) {
                 source.resolve("plugin.json").writeText(Json.encodeToString(
                     PluginManifest(id, "启用状态测试", version, "1.0", entry = "main.js"),
@@ -150,15 +160,37 @@ class PluginManagerTest {
 
             writeManifest("1.0.0")
             val manager = DefaultPluginManager(dataDir)
-            assertTrue(manager.installFromDirectory(source.absolutePath).enabled)
+            val installed = manager.installFromDirectory(source.absolutePath)
+            assertTrue(installed.enabled)
+            assertTrue(installed.globalSearch)
+            manager.setGlobalSearch(id, false)
+            assertTrue(manager.installed().single().enabled)
             manager.setEnabled(id, false)
 
             val reopened = DefaultPluginManager(dataDir)
-            assertEquals(SourceHealth.DISABLED, reopened.installed().single().health)
+            val reopenedSource = reopened.installed().single()
+            assertEquals(SourceHealth.DISABLED, reopenedSource.health)
+            assertFalse(reopenedSource.globalSearch)
             writeManifest("1.1.0")
-            assertFalse(reopened.installFromDirectory(source.absolutePath).enabled)
+            val upgraded = reopened.installFromDirectory(source.absolutePath)
+            assertFalse(upgraded.enabled)
+            assertFalse(upgraded.globalSearch)
             reopened.setEnabled(id, true)
-            assertTrue(DefaultPluginManager(dataDir).installed().single().enabled)
+            val enabledSource = DefaultPluginManager(dataDir).installed().single()
+            assertTrue(enabledSource.enabled)
+            assertFalse(enabledSource.globalSearch)
+
+            val content = PluginContentService(reopened)
+            try {
+                val search = SearchCoordinator(reopened, content)
+                assertTrue(search.search("作品").toList().isEmpty())
+                assertEquals("作品", search.searchSource(id, "作品").toList().single().items.single().title)
+                reopened.setGlobalSearch(id, true)
+                assertEquals(id, search.search("作品").toList().single().sourceId)
+                assertTrue(DefaultPluginManager(dataDir).installed().single().globalSearch)
+            } finally {
+                content.close()
+            }
         } finally {
             root.deleteRecursively()
         }

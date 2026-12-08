@@ -234,6 +234,10 @@ fun main() {
                         }
                     }
                 },
+                onSetSourceGlobalSearch = { pluginId, enabled ->
+                    manager.setGlobalSearch(pluginId, enabled)
+                    refresh()
+                },
                 onCheckUpdates = {
                     launchChecking {
                         message = null

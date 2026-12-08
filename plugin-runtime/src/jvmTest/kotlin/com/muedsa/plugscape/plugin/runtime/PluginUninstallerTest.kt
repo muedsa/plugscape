@@ -83,6 +83,7 @@ class PluginUninstallerTest {
                 }
                 withTimeout(5_000) { started.await() }
                 manager.setEnabled(removeId, false)
+                manager.setGlobalSearch(removeId, false)
                 var settings = AppSettings(
                     homePluginOrder = listOf(removeId, keepId),
                     homeChannelSubscriptions = listOf(ChannelRef(removeId, "home"), ChannelRef(keepId, "home")),
@@ -125,7 +126,11 @@ class PluginUninstallerTest {
                     expectedUpdate = PluginUpdateTarget(removeId, "1.1.0"),
                 ))
                 assertNull(manager.installed(removeId))
-                assertTrue(manager.installFromDirectory(update.absolutePath).enabled)
+                // 已卸载插件的迟到写入应丢弃，重装后恢复默认参与聚合搜索。
+                manager.setGlobalSearch(removeId, false)
+                val reinstalled = manager.installFromDirectory(update.absolutePath)
+                assertTrue(reinstalled.enabled)
+                assertTrue(reinstalled.globalSearch)
             } finally {
                 content.close()
             }
