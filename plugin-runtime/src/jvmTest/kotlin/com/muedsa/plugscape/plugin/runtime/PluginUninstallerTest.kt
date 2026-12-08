@@ -142,7 +142,7 @@ class PluginUninstallerTest {
             """
             {
               "id": "$id", "name": "删除测试", "version": "$version",
-              "apiVersion": "1.0", "permissions": ["storage"]
+              "apiVersion": "1.0", "entry": "main.js", "permissions": ["storage"]
             }
             """.trimIndent(),
         )

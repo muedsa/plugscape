@@ -55,7 +55,7 @@ class PluginInitTest {
                 """
                 {
                   "id": "com.test.init", "name": "初始化测试", "version": "1.0.0", "apiVersion": "1.0",
-                  "permissions": ["storage"],
+                  "entry": "main.js", "permissions": ["storage"],
                   "settings": [{ "key": "layout", "label": "布局", "type": "text", "default": "poster" }]
                 }
                 """.trimIndent(),
@@ -308,7 +308,7 @@ class PluginInitTest {
 
     private fun managerFor(source: String, permissions: Set<PluginPermission>): PluginManager {
         val plugin = InstalledPlugin(
-            PluginManifest("com.test.init", "初始化测试", "1.0.0", "1.0", permissions = permissions),
+            PluginManifest("com.test.init", "初始化测试", "1.0.0", "1.0", entry = "main.js", permissions = permissions),
         )
         return object : PluginManager {
             override fun installed() = listOf(plugin)

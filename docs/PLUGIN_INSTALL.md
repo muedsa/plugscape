@@ -41,7 +41,7 @@ plugin.zip
 └── LICENSE
 ~~~
 
-`plugin.json` 的 `entry` 是相对于清单所在目录的位置，省略时默认为 `main.js`。入口为 ESM，默认导出插件对象。依赖和相对导入应编译进同一入口文件，保留 `@plugscape/sdk` 导入由应用提供。
+`plugin.json` 必须填写 `entry`，其值为相对于清单所在目录的脚本路径，例如 `main.js`。入口为 ESM，默认导出插件对象。依赖和相对导入应编译进同一入口文件，保留 `@plugscape/sdk` 导入由应用提供。
 
 从 URL 安装时应填写可直接下载 ZIP 的 HTTPS 地址，例如发布附件的下载地址。使用同一个插件 ID 安装新版 ZIP，可以延续源内收藏、观看记录和按插件保存的数据。对于 ZIP 来源，通过该入口重新安装即可更新。 [编写及打包插件](PLUGIN_DEVELOPMENT.md)
 

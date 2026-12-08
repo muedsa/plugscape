@@ -29,7 +29,7 @@ import kotlin.test.assertTrue
 class PluginPageSessionTest {
     @Test
     fun detailActionsShareThePageEventBridge() = runBlocking {
-        val plugin = InstalledPlugin(PluginManifest("com.test.detail", "详情操作测试", "1.0.0", "1.0"))
+        val plugin = InstalledPlugin(PluginManifest("com.test.detail", "详情操作测试", "1.0.0", "1.0", entry = "main.js"))
         val source = """
             import { defineSource } from "@plugscape/sdk";
 
@@ -88,6 +88,7 @@ class PluginPageSessionTest {
                 """
                 {
                   "id": "com.test.form", "name": "表单测试", "version": "1.0.0", "apiVersion": "1.0",
+                  "entry": "main.js",
                   "settings": [
                     {"key": "note", "type": "textarea", "label": "备注", "required": true, "placeholder": "填写备注"},
                     {"key": "flag", "type": "checkbox", "label": "启用"},
@@ -134,10 +135,10 @@ class PluginPageSessionTest {
     fun loginPageSharesCookiesAcrossCallsForThatSourceOnly() = runBlocking {
         val permissions = setOf(PluginPermission.NETWORK)
         val first = InstalledPlugin(
-            PluginManifest("com.test.first", "第一个源", "1.0.0", "1.0", permissions = permissions),
+            PluginManifest("com.test.first", "第一个源", "1.0.0", "1.0", entry = "main.js", permissions = permissions),
         )
         val other = InstalledPlugin(
-            PluginManifest("com.test.other", "第二个源", "1.0.0", "1.0", permissions = permissions),
+            PluginManifest("com.test.other", "第二个源", "1.0.0", "1.0", entry = "main.js", permissions = permissions),
         )
         val source = """
             import { defineSource, http, SourceError } from "@plugscape/sdk";

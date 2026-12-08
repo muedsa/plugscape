@@ -13,6 +13,17 @@ it("Simple 清单符合 SDK 的 JSON Schema", () => {
   expect(validate(manifest), ajv.errorsText(validate.errors)).toBe(true);
 });
 
+it("清单缺少 entry 时无法通过校验", () => {
+  const incomplete: Partial<typeof manifest> = { ...manifest };
+  delete incomplete.entry;
+
+  expect(validate(incomplete)).toBe(false);
+  expect(validate.errors).toContainEqual(expect.objectContaining({
+    keyword: "required",
+    params: { missingProperty: "entry" },
+  }));
+});
+
 it.each([
   { title: "非法插件 ID", changes: { id: "Bad/Plugin" }, path: "/id", keyword: "pattern" },
   { title: "不支持的 API 主版本", changes: { apiVersion: "2.0" }, path: "/apiVersion", keyword: "pattern" },

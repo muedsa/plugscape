@@ -6,7 +6,7 @@ import kotlinx.serialization.Serializable
 /**
  * 插件包根目录下的 `plugin.json` 对应的模型，安装器据此识别插件、入口和包版本。
  *
- * @property entry 相对于插件包根目录的入口脚本路径。
+ * @property entry 清单必须显式声明的入口脚本路径，相对于插件包根目录。
  * @property apiVersion 插件声明的宿主契约版本，例如 `1.0`。插件自身的发行版本由 [version] 表示。
  * @property capabilities 浏览和搜索等能力声明，用于宿主决定展示哪些入口。
  * @property channels 用户可以订阅到 App 首页的渠道，提供时须实现 `getChannel`。
@@ -17,7 +17,7 @@ data class PluginManifest(
     val name: String,
     val version: String,
     val apiVersion: String,
-    val entry: String = "main.js",
+    val entry: String,
     val description: String? = null,
     val author: String? = null,
     val homepage: String? = null,

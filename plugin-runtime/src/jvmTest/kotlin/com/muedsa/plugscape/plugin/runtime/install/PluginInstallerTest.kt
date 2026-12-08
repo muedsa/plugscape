@@ -99,6 +99,39 @@ class PluginInstallerTest {
     }
 
     @Test
+    fun rejectsMissingEntryEvenWhenMainScriptExists() = runBlocking {
+        val root = Files.createTempDirectory("plugscape-missing-entry").toFile()
+        try {
+            val manifestWithoutEntry = """
+                {
+                  "id": "com.example.installer",
+                  "name": "安装器测试",
+                  "version": "1.0.0",
+                  "apiVersion": "1.0"
+                }
+            """.trimIndent()
+            val zip = createZip(
+                root,
+                mapOf(
+                    "plugin.json" to manifestWithoutEntry.toByteArray(),
+                    "main.js" to "export default {};".toByteArray(),
+                ),
+            )
+            val data = root.resolve("data")
+            val store = FilePluginVersionStore(data.resolve("plugin-versions.json").absolutePath.toPath())
+            val installer = PluginInstaller(data.absolutePath, store, verify = { error("缺少入口声明时不得执行脚本") })
+
+            val failure = assertIs<InstallOutcome.Failure>(installer.installZip(zip.absolutePath))
+            assertEquals(InstallErrorCode.INVALID_PACKAGE, failure.code)
+            assertTrue(failure.message.contains("entry"))
+            assertTrue(store.all().isEmpty())
+            assertFalse(data.resolve("plugins").exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun rejectsPluginFromUnsupportedApiMajor() = runBlocking {
         val root = Files.createTempDirectory("plugscape-installer").toFile()
         try {

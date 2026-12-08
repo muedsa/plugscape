@@ -14,12 +14,14 @@ class HomeChannelsTest {
         val first = InstalledPlugin(
             PluginManifest(
                 "com.test.first", "第一个插件", "1.0.0", "1.0",
+                entry = "main.js",
                 channels = listOf(PluginChannel("popular", "热门"), PluginChannel("latest", "最新")),
             ),
         )
         val second = InstalledPlugin(
             PluginManifest(
                 "com.test.second", "第二个插件", "1.0.0", "1.0",
+                entry = "main.js",
                 channels = listOf(PluginChannel("popular", "热门")),
             ),
             enabled = false,

@@ -3,7 +3,7 @@
   "title": "Plugscape 插件清单",
   "description": "插件包根目录的 plugin.json 用于声明入口、能力、权限和设置。",
   "type": "object",
-  "required": ["id", "name", "version", "apiVersion"],
+  "required": ["id", "name", "version", "apiVersion", "entry"],
   "additionalProperties": false,
   "properties": {
     "$schema": {
@@ -35,8 +35,8 @@
     "entry": {
       "type": "string",
       "pattern": "\\S",
-      "default": "main.js",
-      "description": "相对于插件包根目录的入口脚本。该模块需要默认导出插件对象。"
+      "description": "必填。相对于插件包根目录的入口脚本路径。该模块需要默认导出插件对象。",
+      "examples": ["main.js", "dist/index.js"]
     },
     "description": {
       "type": ["string", "null"],

@@ -34,7 +34,7 @@ class PluginManagerTest {
             source.resolve("fixtures").mkdirs()
             source.resolve("fixtures/list.txt").writeText("插件资源")
             source.resolve("plugin.json").writeText(Json.encodeToString(
-                PluginManifest(id = "com.example.assets", name = "资源测试", version = "1.0.0", apiVersion = "1.0"),
+                PluginManifest("com.example.assets", "资源测试", "1.0.0", "1.0", entry = "main.js"),
             ))
             source.resolve("main.js").writeText(
                 """
@@ -90,6 +90,7 @@ class PluginManagerTest {
                     name = "入口步数测试",
                     version = "1.0.0",
                     apiVersion = "1.0",
+                    entry = "main.js",
                 ),
             ))
             source.resolve("main.js").writeText(
@@ -143,7 +144,7 @@ class PluginManagerTest {
             source.resolve("main.js").writeText("export default { search() { return { items: [] }; } };")
             fun writeManifest(version: String) {
                 source.resolve("plugin.json").writeText(Json.encodeToString(
-                    PluginManifest(id = id, name = "启用状态测试", version = version, apiVersion = "1.0"),
+                    PluginManifest(id, "启用状态测试", version, "1.0", entry = "main.js"),
                 ))
             }
 
@@ -175,6 +176,7 @@ class PluginManagerTest {
                 name = "渠道测试",
                 version = "1.0.0",
                 apiVersion = "1.0",
+                entry = "main.js",
                 capabilities = PluginCapabilities(search = false, globalSearch = false),
             )
             val channel = PluginChannel("latest", "最新发布")
@@ -241,6 +243,7 @@ class PluginManagerTest {
                     """
                     {
                       "id": "com.test.browse", "name": "浏览测试", "version": "1.0.0", "apiVersion": "1.0",
+                      "entry": "main.js",
                       "capabilities": { "home": true, "search": $search, "globalSearch": $globalSearch }
                     }
                     """.trimIndent(),
@@ -273,7 +276,7 @@ class PluginManagerTest {
                 """
                 {
                   "id": "com.test.verifypermissions", "name": "安装权限测试", "version": "1.0.0",
-                  "apiVersion": "1.0", "permissions": ["storage"]
+                  "apiVersion": "1.0", "entry": "main.js", "permissions": ["storage"]
                 }
                 """.trimIndent(),
             )
@@ -307,6 +310,7 @@ class PluginManagerTest {
         val root = Files.createTempDirectory("plugscape-plugin-manager").toFile()
         try {
             val source = File(root, "source").apply { mkdirs() }
+            val entry = "dist/plugin.js"
             File(source, "plugin.json").writeText(
                 """
                 {
@@ -314,12 +318,12 @@ class PluginManagerTest {
                   "name": "本地示例",
                   "version": "1.0.0",
                   "apiVersion": "1.0",
-                  "entry": "main.js",
+                  "entry": "$entry",
                   "permissions": ["storage"]
                 }
                 """.trimIndent(),
             )
-            File(source, "main.js").writeText(
+            File(source, entry).apply { parentFile.mkdirs() }.writeText(
                 """
                 import { defineSource } from "@plugscape/sdk";
 
@@ -335,12 +339,14 @@ class PluginManagerTest {
             val installed = manager.installFromDirectory(source.absolutePath)
 
             assertEquals("com.example.local", installed.manifest.id)
+            assertEquals(entry, installed.manifest.entry)
             assertEquals(1, manager.installed().size)
-            assertTrue(File(installed.installPath, "main.js").isFile)
+            assertTrue(File(installed.installPath, entry).isFile)
 
             val session = PluginSession(
                 pluginId = installed.manifest.id,
                 entrySource = manager.entrySource(installed.manifest.id),
+                entryName = installed.manifest.entry,
             )
             try {
                 session.initialize()

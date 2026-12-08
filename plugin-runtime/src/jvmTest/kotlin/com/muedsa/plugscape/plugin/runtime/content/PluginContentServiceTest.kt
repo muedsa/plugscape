@@ -48,7 +48,7 @@ class PluginContentServiceTest {
                 """
                 {
                   "id": "com.test.danmaku", "name": "弹幕测试", "version": "1.0.0",
-                  "apiVersion": "1.0", "permissions": ["storage"]
+                  "apiVersion": "1.0", "entry": "main.js", "permissions": ["storage"]
                 }
                 """.trimIndent(),
             )
@@ -228,7 +228,7 @@ class PluginContentServiceTest {
                 """
                 {
                   "id": "com.test.permissions", "name": "运行权限测试", "version": "1.0.0",
-                  "apiVersion": "1.0"
+                  "apiVersion": "1.0", "entry": "main.js"
                 }
                 """.trimIndent(),
             )
@@ -274,7 +274,7 @@ class PluginContentServiceTest {
                   "id": "com.example.episode",
                   "name": "剧集参数测试",
                   "version": "1.0.0",
-                  "apiVersion": "1.0"
+                  "apiVersion": "1.0", "entry": "main.js"
                 }
                 """.trimIndent(),
             )

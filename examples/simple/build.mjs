@@ -79,8 +79,8 @@ async function readThirdPartyNotices() {
 
 const manifestBytes = await readFile(join(sourceDir, "plugin.json"));
 const manifest = JSON.parse(manifestBytes.toString("utf8"));
-if ((manifest.entry ?? "main.js") !== entryName) {
-  throw new Error(`plugin.json 的入口应与构建产物 ${entryName} 一致`);
+if (manifest.entry !== entryName) {
+  throw new Error(`plugin.json 的 entry 必须填写为 ${entryName}，以匹配构建产物`);
 }
 
 await mkdir(outputDir, { recursive: true });

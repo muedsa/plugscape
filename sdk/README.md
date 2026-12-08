@@ -23,7 +23,7 @@ pnpm add -D esbuild
 
 ### plugin.json
 
-在项目根目录创建插件清单。示例使用 SDK 3.3.0 和宿主 API `1.0`，提供一个插件首页。清单中的 `id` 用于在安装、更新和存储中识别插件，给自己的插件分配固定且唯一的 ID。 [清单 Schema](schema/plugin.schema.json)
+在项目根目录创建插件清单。示例使用 SDK 3.3.0 和宿主 API `1.0`，提供一个插件首页。清单中的 `id` 用于在安装、更新和存储中识别插件，给自己的插件分配固定且唯一的 ID。`entry` 为必填项，填写相对于插件包根目录的入口脚本路径。 [清单 Schema](schema/plugin.schema.json)
 
 ~~~json
 {

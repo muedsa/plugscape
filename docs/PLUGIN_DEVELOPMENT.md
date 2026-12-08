@@ -239,7 +239,7 @@ https://raw.githubusercontent.com/muedsa/plugscape/refs/heads/main/sdk/schema/pl
 | `name`、`description`、`author`、`homepage`、`license` | 用于展示插件信息。至少填写 `name` |
 | `version` | 插件发行版本。使用 SemVer，发布新包时提高版本号 |
 | `apiVersion` | 宿主契约版本，当前填写 `"1.0"` |
-| `entry` | 相对包根的入口路径。默认 `main.js`，对应模块须默认导出插件对象 |
+| `entry` | 必填。相对于插件包根目录的入口脚本路径，例如 `main.js`。对应模块须默认导出插件对象 |
 | `capabilities` | 声明 `home`、`search`、`globalSearch`、`catalog` 等能力。两个搜索开关默认开启，只做浏览的插件把两项都设为 `false` |
 | `channels` | 声明 App 首页可订阅的渠道，每项包含唯一的 `id` 和 `title`，需要实现 `getChannel` |
 | `pages`、`settings` | 声明自定义页面入口和宿主可生成的配置表单 |
