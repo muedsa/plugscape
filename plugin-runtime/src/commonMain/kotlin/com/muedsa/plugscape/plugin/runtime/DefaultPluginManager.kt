@@ -75,7 +75,7 @@ class DefaultPluginManager(
 
     suspend fun installFromDirectory(sourceDir: String): InstalledPlugin {
         val outcome = installer.installDirectory(sourceDir)
-        return outcome.unwrap()
+        return installedFromOutcome(outcome)
     }
 
     suspend fun installFromZip(
@@ -88,7 +88,7 @@ class DefaultPluginManager(
             expectedSha256 = expectedSha256,
             sourceUrl = sourceUrl,
         )
-        return outcome.unwrap()
+        return installedFromOutcome(outcome)
     }
 
     override fun entrySource(pluginId: String): String {
@@ -228,9 +228,10 @@ class DefaultPluginManager(
         }
     }
 
-    private fun InstallOutcome.unwrap(): InstalledPlugin = when (this) {
-        is InstallOutcome.Success -> toInstalled(record)
-        is InstallOutcome.Failure -> throw InstallException(code, message)
+    /** 从本次安装返回的版本读取清单，避免把另一轮安装激活的版本显示为本次结果。 */
+    internal fun installedFromOutcome(outcome: InstallOutcome): InstalledPlugin = when (outcome) {
+        is InstallOutcome.Success -> toInstalled(outcome.record)
+        is InstallOutcome.Failure -> throw InstallException(outcome.code, outcome.message)
     }
 
     private companion object {

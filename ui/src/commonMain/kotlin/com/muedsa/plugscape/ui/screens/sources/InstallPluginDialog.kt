@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.PrimaryTabRow
@@ -21,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -28,11 +28,11 @@ import com.muedsa.plugscape.core.PluginReleaseCatalog
 import com.muedsa.plugscape.core.ReleaseAssetRef
 import com.muedsa.plugscape.core.ReleaseRef
 import com.muedsa.plugscape.core.ReleaseRepositoryRef
+import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.ui.components.PlugscapeTextField
 import com.muedsa.plugscape.ui.components.rememberTvFocus
-import com.muedsa.plugscape.ui.theme.PlugscapeTheme
 
-/** 收集插件安装参数。入口取决于宿主提供的能力，实际的来源解析、下载和包校验由安装服务完成。 */
+/** 保留当前安装表单，失败返回编辑时继续使用原来填入的参数与选中的附件。 */
 @Composable
 internal fun InstallPluginDialog(
     canPickFile: Boolean,
@@ -45,33 +45,44 @@ internal fun InstallPluginDialog(
     onInstallNpm: ((String, String?) -> Unit)?,
     initialRepository: ReleaseRepositoryRef? = null,
     lockedRelease: ReleaseRef? = null,
+    attempt: PluginInstallAttempt?,
+    onRetry: () -> Unit,
+    onEdit: () -> Unit,
+    onOpenPlugin: ((String) -> Unit)?,
     onDismiss: () -> Unit,
 ) {
     var url by remember { mutableStateOf("") }
-    var releaseAsset by remember { mutableStateOf<ReleaseAssetRef?>(null) }
     var packageName by remember { mutableStateOf("") }
     var version by remember { mutableStateOf("") }
+    var filePickerError by remember { mutableStateOf<String?>(null) }
+    val releasePicker = remember(releaseCatalog, initialRepository, lockedRelease) {
+        releaseCatalog?.providers?.firstOrNull()?.id?.let { providerId ->
+            ReleaseAttachmentPickerState(providerId, initialRepository, lockedRelease)
+        }
+    }
 
     val modes = buildList {
         if (canPickFile || onInstallUrl != null) add(InstallMode.URL)
-        if (releaseCatalog != null && onInstallRelease != null) add(InstallMode.RELEASE)
+        if (releasePicker != null && onInstallRelease != null) add(InstallMode.RELEASE)
         if (onInstallNpm != null) add(InstallMode.NPM)
     }
     var selectedMode by remember { mutableStateOf<InstallMode?>(null) }
     val current = selectedMode?.takeIf { it in modes } ?: modes.firstOrNull() ?: return
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                when {
-                    lockedRelease != null -> "为更新选择附件"
-                    initialRepository != null -> "绑定发布来源"
-                    else -> "安装插件"
-                },
-            )
+    PluginInstallAlertDialog(
+        attempt = attempt,
+        isTv = isTv,
+        updating = lockedRelease != null,
+        onOpenPlugin = onOpenPlugin,
+        onRetry = onRetry,
+        onEdit = onEdit,
+        onDismiss = onDismiss,
+        formTitle = when {
+            lockedRelease != null -> "为更新选择附件"
+            initialRepository != null -> "绑定发布来源"
+            else -> "安装插件"
         },
-        text = {
+        formContent = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -81,12 +92,7 @@ internal fun InstallPluginDialog(
                         modes.forEach { option ->
                             Tab(
                                 selected = current == option,
-                                onClick = {
-                                    if (current != option) {
-                                        selectedMode = option
-                                        releaseAsset = null
-                                    }
-                                },
+                                onClick = { selectedMode = option },
                                 text = { Text(option.label) },
                             )
                         }
@@ -94,17 +100,11 @@ internal fun InstallPluginDialog(
                 }
 
                 when (current) {
-                    InstallMode.RELEASE -> if (releaseCatalog != null) {
+                    InstallMode.RELEASE -> if (releaseCatalog != null && releasePicker != null) {
                         ReleaseAttachmentPicker(
                             catalog = releaseCatalog,
-                            initialRepository = initialRepository,
-                            lockedRelease = lockedRelease,
-                            selectedAsset = releaseAsset,
+                            state = releasePicker,
                             isTv = isTv,
-                            onAssetChange = {
-                                val active = selectedMode?.takeIf(modes::contains) ?: current
-                                if (active == InstallMode.RELEASE) releaseAsset = it
-                            },
                         )
                     } else Unit
 
@@ -133,11 +133,20 @@ internal fun InstallPluginDialog(
                     InstallMode.URL -> {
                         if (canPickFile) {
                             OutlinedButton(
-                                onClick = onPickFile,
-                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    filePickerError = null
+                                    try {
+                                        onPickFile()
+                                    } catch (failure: IllegalStateException) {
+                                        logFailure("PluginInstall", failure) { "打开插件文件选择器失败" }
+                                        filePickerError = failure.message ?: "无法打开文件选择器，请重试。"
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().rememberTvFocus(isTv),
                             ) {
                                 Text("选择 zip 文件")
                             }
+                            filePickerError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                         }
                         if (onInstallUrl != null) PlugscapeTextField(
                             value = url,
@@ -157,17 +166,19 @@ internal fun InstallPluginDialog(
                 PluginSourceNotice()
             }
         },
-        confirmButton = {
+        formConfirmButton = {
+            val keyboard = LocalSoftwareKeyboardController.current
             val enabled = when (current) {
-                InstallMode.RELEASE -> releaseAsset != null
+                InstallMode.RELEASE -> releasePicker?.selectedAsset != null
                 InstallMode.NPM -> packageName.isNotBlank()
                 InstallMode.URL -> onInstallUrl != null && url.isNotBlank()
             }
             TextButton(
                 enabled = enabled,
                 onClick = {
+                    keyboard?.hide()
                     when (current) {
-                        InstallMode.RELEASE -> releaseAsset?.let { onInstallRelease?.invoke(it) }
+                        InstallMode.RELEASE -> releasePicker?.selectedAsset?.let { onInstallRelease?.invoke(it) }
 
                         InstallMode.NPM -> onInstallNpm?.invoke(
                             packageName.trim(),
@@ -189,7 +200,7 @@ internal fun InstallPluginDialog(
                 )
             }
         },
-        dismissButton = {
+        formDismissButton = {
             TextButton(onClick = onDismiss) {
                 Text("取消")
             }
@@ -199,24 +210,31 @@ internal fun InstallPluginDialog(
 
 /** 外部应用可以提供 ZIP。确认之后才交给安装器，避免外部 Intent 直接触发插件代码执行。 */
 @Composable
-fun OpenedPluginZipDialog(
+internal fun OpenedPluginZipDialog(
     isTv: Boolean,
+    attempt: PluginInstallAttempt?,
+    onRetry: () -> Unit,
+    onOpenPlugin: ((String) -> Unit)?,
     onDismiss: () -> Unit,
     onInstall: () -> Unit,
 ) {
-    PlugscapeTheme(isTv = isTv) {
-        AlertDialog(
-            onDismissRequest = onDismiss,
-            title = { Text("安装 ZIP 插件") },
-            text = { PluginSourceNotice() },
-            confirmButton = {
-                TextButton(onClick = onInstall, modifier = Modifier.rememberTvFocus(isTv)) {
-                    Text("安装")
-                }
-            },
-            dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-        )
-    }
+    PluginInstallAlertDialog(
+        attempt = attempt,
+        isTv = isTv,
+        updating = false,
+        onOpenPlugin = onOpenPlugin,
+        onRetry = onRetry,
+        onEdit = null,
+        onDismiss = onDismiss,
+        formTitle = "安装 ZIP 插件",
+        formContent = { PluginSourceNotice() },
+        formConfirmButton = {
+            TextButton(onClick = onInstall, modifier = Modifier.rememberTvFocus(isTv)) {
+                Text("安装")
+            }
+        },
+        formDismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
 }
 
 @Composable

@@ -20,7 +20,11 @@ internal suspend fun HttpResponse.readBoundedBody(limit: Long): ByteArray {
  * Content-Length 可用于提前拒绝，但仍对实际读取的正文计数。到达上限后最多再读
  * 一个字节确认是否结束，异常由流式请求块负责关闭连接。
  */
-internal suspend fun HttpResponse.copyBoundedBodyTo(sink: BufferedSink, limit: Long) {
+internal suspend fun HttpResponse.copyBoundedBodyTo(
+    sink: BufferedSink,
+    limit: Long,
+    onBytesCopied: ((Long) -> Unit)? = null,
+) {
     if (contentLength()?.let { it > limit } == true) throw ResponseBodyTooLarge(limit)
     val channel = bodyAsChannel()
     val buffer = ByteArray(8 * 1024)
@@ -34,5 +38,6 @@ internal suspend fun HttpResponse.copyBoundedBodyTo(sink: BufferedSink, limit: L
         if (count > remaining) throw ResponseBodyTooLarge(limit)
         sink.write(buffer, 0, count)
         remaining -= count
+        onBytesCopied?.invoke(limit - remaining)
     }
 }

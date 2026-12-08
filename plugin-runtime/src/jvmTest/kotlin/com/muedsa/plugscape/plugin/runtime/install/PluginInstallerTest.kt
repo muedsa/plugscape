@@ -1,5 +1,6 @@
 package com.muedsa.plugscape.plugin.runtime.install
 
+import com.muedsa.plugscape.core.PluginInstallProgress
 import java.io.File
 import java.nio.file.Files
 import java.util.zip.ZipEntry
@@ -78,13 +79,17 @@ class PluginInstallerTest {
                 ),
             )
             val store = FilePluginVersionStore(root.resolve("data/plugin-versions.json").absolutePath.toPath())
+            val progress = mutableListOf<PluginInstallProgress>()
             val installer = PluginInstaller(
                 dataDir = root.resolve("data").absolutePath,
                 store = store,
-                verify = { true },
+                verify = {
+                    assertEquals(PluginInstallProgress.ActivatingPlugin, progress.last())
+                    true
+                },
             )
 
-            val outcome = installer.installZip(zip.absolutePath)
+            val outcome = installer.installZip(zip.absolutePath) { progress += it }
             val success = assertIs<InstallOutcome.Success>(
                 outcome,
                 (outcome as? InstallOutcome.Failure)?.message,
@@ -93,6 +98,7 @@ class PluginInstallerTest {
             assertEquals(VersionStatus.ACTIVE, success.record.status)
             assertTrue(File(success.record.installPath, "main.js").isFile)
             assertEquals(1, store.all().size)
+            assertEquals(listOf(PluginInstallProgress.PreparingPackage, PluginInstallProgress.ActivatingPlugin), progress)
         } finally {
             root.deleteRecursively()
         }

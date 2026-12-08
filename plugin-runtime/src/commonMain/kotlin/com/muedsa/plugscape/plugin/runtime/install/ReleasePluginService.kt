@@ -1,5 +1,7 @@
 package com.muedsa.plugscape.plugin.runtime.install
 
+import com.muedsa.plugscape.core.PluginInstallProgress
+import com.muedsa.plugscape.core.PluginInstallProgressListener
 import com.muedsa.plugscape.core.PluginReleaseCatalog
 import com.muedsa.plugscape.core.ReleaseAsset
 import com.muedsa.plugscape.core.ReleaseAssetRef
@@ -62,10 +64,17 @@ class ReleasePluginService(
         provider(release.repository).listAssets(release).map { it.asset }
 
     /** 重新绑定已有插件时同样走完整安装校验，并要求所选附件属于该插件。 */
-    suspend fun install(asset: ReleaseAssetRef, expectedPluginId: String? = null): InstallOutcome =
-        installAsset(asset, expectedPluginId, expectedUpdate = null)
+    suspend fun install(
+        asset: ReleaseAssetRef,
+        expectedPluginId: String? = null,
+        onProgress: PluginInstallProgressListener = {},
+    ): InstallOutcome = installAsset(asset, expectedPluginId, expectedUpdate = null, onProgress = onProgress)
 
-    suspend fun installUpdate(state: PluginUpdateState, pickedAsset: ReleaseAssetRef? = null): InstallOutcome {
+    suspend fun installUpdate(
+        state: PluginUpdateState,
+        pickedAsset: ReleaseAssetRef? = null,
+        onProgress: PluginInstallProgressListener = {},
+    ): InstallOutcome {
         val candidate = state.releaseUpdate
         val asset = pickedAsset ?: candidate?.asset
         if (candidate == null || candidate.version != state.latestVersion || asset == null || asset.release != candidate.release ||
@@ -77,6 +86,7 @@ class ReleasePluginService(
             asset,
             expectedPluginId = null,
             expectedUpdate = PluginUpdateTarget(state.pluginId, candidate.version, candidate.origin),
+            onProgress = onProgress,
         )
     }
 
@@ -88,20 +98,24 @@ class ReleasePluginService(
         asset: ReleaseAssetRef,
         expectedPluginId: String?,
         expectedUpdate: PluginUpdateTarget?,
+        onProgress: PluginInstallProgressListener,
     ): InstallOutcome = withContext(Dispatchers.IO) {
         val zip = temporaryInstallPath(cacheDir, "release", ".zip")
         try {
+            onProgress(PluginInstallProgress.ResolvingPackage)
             val download = provider(asset.release.repository).listAssets(asset.release)
                 .singleOrNull { it.asset.ref == asset }
                 ?: throw InstallException(InstallErrorCode.INVALID_PACKAGE, "发布附件已变更，请重新查询后选择")
             val downloader = PluginPackageDownloader(client, DownloadUrlResolver(settings()), fileSystem)
-            when (val result = downloader.downloadZip(download.url, zip.toString(), download.kind, download.sha256)) {
+            val result = downloader.downloadZip(download.url, zip.toString(), download.kind, download.sha256, onProgress)
+            when (result) {
                 is PackageDownloadResult.Failure -> InstallOutcome.Failure(result.code, result.message)
                 is PackageDownloadResult.Success -> installer.installZip(
                     zipPath = result.path,
                     expectedUpdate = expectedUpdate,
                     releaseAsset = asset,
                     expectedPluginId = expectedPluginId,
+                    onProgress = onProgress,
                 )
             }
         } catch (cancelled: CancellationException) {

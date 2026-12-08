@@ -1,11 +1,14 @@
 package com.muedsa.plugscape.plugin.runtime.install
 
+import com.muedsa.plugscape.core.PluginInstallProgress
 import java.io.File
 import java.nio.file.Files
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -28,15 +31,44 @@ class PluginPackageDownloaderTest {
                     },
                 )
                 val target = File(dir, "cache/plugin.zip")
-                val result = PluginPackageDownloader(client).download(
-                    "https://example.com/plugin.zip",
-                    target.absolutePath,
-                )
+                val progress = mutableListOf<PluginInstallProgress>()
+                val result = client.use {
+                    PluginPackageDownloader(it).download("https://example.com/plugin.zip", target.absolutePath) { stage ->
+                        progress += stage
+                    }
+                }
                 assertIs<PackageDownloadResult.Success>(result)
                 assertContentEquals(payload, target.readBytes())
+                assertEquals(listOf<PluginInstallProgress>(PluginInstallProgress.Downloading()), progress)
             } finally {
                 dir.deleteRecursively()
             }
+        }
+    }
+
+    @Test
+    fun reportsPercentAsBytesAreCopiedWhenContentLengthIsKnown() = runBlocking {
+        val dir = Files.createTempDirectory("plugscape-download-progress").toFile()
+        try {
+            // 正文跨越多个读取块，至少要报告一次 0% 和 100% 之间的真进度。
+            val payload = ByteArray(16 * 1024)
+            val progress = mutableListOf<PluginInstallProgress>()
+            HttpClient(MockEngine {
+                respond(payload, headers = headersOf(HttpHeaders.ContentLength, payload.size.toString()))
+            }).use { client ->
+                val result = PluginPackageDownloader(client).download(
+                    "https://example.com/plugin.zip",
+                    File(dir, "plugin.zip").absolutePath,
+                ) { progress += it }
+                assertIs<PackageDownloadResult.Success>(result)
+            }
+            val percentages = progress.filterIsInstance<PluginInstallProgress.Downloading>().mapNotNull { it.percent }
+            assertEquals(0, percentages.first())
+            assertTrue(percentages.any { it in 1..99 })
+            assertEquals(100, percentages.last())
+            assertEquals(percentages.distinct().sorted(), percentages)
+        } finally {
+            dir.deleteRecursively()
         }
     }
 

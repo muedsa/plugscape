@@ -9,6 +9,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -34,112 +35,117 @@ import com.muedsa.plugscape.core.ReleaseRepositoryRef
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.ui.components.PlugscapeTextField
 import com.muedsa.plugscape.ui.components.rememberTvFocus
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
+
+/** 安装进度替换表单时保留仓库、已查询的发行版与附件，失败后可以原样返回编辑。 */
+internal class ReleaseAttachmentPickerState(
+    defaultProviderId: String,
+    initialRepository: ReleaseRepositoryRef?,
+    val lockedRelease: ReleaseRef?,
+) {
+    var providerId by mutableStateOf(initialRepository?.providerId ?: defaultProviderId)
+    var input by mutableStateOf(initialRepository?.webUrl.orEmpty())
+    var invalidRepository by mutableStateOf(false)
+    var selectedAsset by mutableStateOf<ReleaseAssetRef?>(null)
+    var query by mutableStateOf(
+        (lockedRelease?.repository ?: initialRepository)?.let { ReleaseAttachmentQuery(it, lockedRelease) },
+    )
+
+    fun setRepository(repository: ReleaseRepositoryRef?, invalid: Boolean = false) {
+        selectedAsset = null
+        invalidRepository = invalid
+        query = repository?.let { ReleaseAttachmentQuery(it) }
+    }
+}
+
+/** 重新查询同一个仓库时创建新实例，离开的查询无法覆盖当前附件选择。 */
+internal class ReleaseAttachmentQuery(val repository: ReleaseRepositoryRef, val lockedRelease: ReleaseRef? = null) {
+    var initialized by mutableStateOf(false)
+    var releases by mutableStateOf<List<PluginRelease>>(emptyList())
+    var nextCursor by mutableStateOf<String?>(null)
+    var chosenRelease by mutableStateOf(lockedRelease)
+    var assets by mutableStateOf<List<ReleaseAsset>?>(null)
+    var loading by mutableStateOf(false)
+    var error by mutableStateOf<String?>(null)
+    var retry by mutableStateOf<(suspend () -> Unit)?>(null)
+}
 
 /** 旧来源可预填仓库，更新缺少匹配附件时则固定发行版，只允许选择它上传的 ZIP。 */
 @Composable
 internal fun ReleaseAttachmentPicker(
     catalog: PluginReleaseCatalog,
-    initialRepository: ReleaseRepositoryRef?,
-    lockedRelease: ReleaseRef?,
-    selectedAsset: ReleaseAssetRef?,
+    state: ReleaseAttachmentPickerState,
     isTv: Boolean,
-    onAssetChange: (ReleaseAssetRef?) -> Unit,
 ) {
+    val lockedRelease = state.lockedRelease
     if (lockedRelease != null) {
         Text(lockedRelease.repository.webUrl, style = MaterialTheme.typography.bodySmall)
         Text("发行版 ${lockedRelease.tag}")
-        ReleaseOptions(catalog, lockedRelease.repository, lockedRelease, selectedAsset, isTv, onAssetChange)
-        return
-    }
-
-    var providerId by remember { mutableStateOf(initialRepository?.providerId ?: catalog.providers.first().id) }
-    var input by remember { mutableStateOf(initialRepository?.webUrl.orEmpty()) }
-    var query by remember { mutableStateOf(initialRepository?.let(::RepositoryQuery)) }
-    var invalidRepository by remember { mutableStateOf(false) }
-
-    fun clearQuery() {
-        // 变更平台或仓库时立即清除附件。旧查询随对应的组合一起取消。
-        onAssetChange(null)
-        query = null
-        invalidRepository = false
-    }
-
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        catalog.providers.forEach { provider ->
-            FilterChip(
-                selected = provider.id == providerId,
-                onClick = {
-                    if (providerId != provider.id) {
-                        providerId = provider.id
-                        clearQuery()
-                    }
-                },
-                label = { Text(provider.name) },
-                modifier = Modifier.rememberTvFocus(isTv),
-            )
+    } else {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            catalog.providers.forEach { provider ->
+                FilterChip(
+                    selected = provider.id == state.providerId,
+                    onClick = {
+                        if (state.providerId != provider.id) {
+                            state.providerId = provider.id
+                            state.setRepository(null)
+                        }
+                    },
+                    label = { Text(provider.name) },
+                    modifier = Modifier.rememberTvFocus(isTv),
+                )
+            }
+        }
+        PlugscapeTextField(
+            value = state.input,
+            onValueChange = {
+                state.input = it
+                state.setRepository(null)
+            },
+            label = "公开仓库地址或 owner/repo",
+            isError = state.invalidRepository,
+            supportingText = if (state.invalidRepository) {
+                { Text("请输入所选平台的仓库根地址或仓库名") }
+            } else null,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            fieldModifier = Modifier.rememberTvFocus(isTv),
+        )
+        OutlinedButton(
+            onClick = {
+                val repository = catalog.parseRepository(state.providerId, state.input)
+                state.setRepository(repository, invalid = repository == null)
+            },
+            enabled = state.input.isNotBlank(),
+            modifier = Modifier.fillMaxWidth().rememberTvFocus(isTv),
+        ) {
+            Text("查询发行版")
         }
     }
-    PlugscapeTextField(
-        value = input,
-        onValueChange = {
-            input = it
-            clearQuery()
-        },
-        label = "公开仓库地址或 owner/repo",
-        isError = invalidRepository,
-        supportingText = if (invalidRepository) {
-            { Text("请输入所选平台的仓库根地址或仓库名") }
-        } else null,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-        fieldModifier = Modifier.rememberTvFocus(isTv),
-    )
-    OutlinedButton(
-        onClick = {
-            val repository = catalog.parseRepository(providerId, input)
-            onAssetChange(null)
-            invalidRepository = repository == null
-            query = repository?.let(::RepositoryQuery)
-        },
-        enabled = input.isNotBlank(),
-        modifier = Modifier.fillMaxWidth().rememberTvFocus(isTv),
-    ) {
-        Text("查询发行版")
-    }
 
-    val activeQuery = query
-    if (activeQuery != null) key(activeQuery) {
-        ReleaseOptions(catalog, activeQuery.repository, null, selectedAsset, isTv) { asset ->
-            if (query === activeQuery) onAssetChange(asset)
+    val query = state.query
+    if (query != null) key(query) {
+        ReleaseOptions(catalog, query, state.selectedAsset, isTv) { asset ->
+            if (state.query === query) state.selectedAsset = asset
         }
     }
 }
 
-/** 同一个仓库再次查询也要建立独立的选择状态，避免沿用旧附件。 */
-private class RepositoryQuery(val repository: ReleaseRepositoryRef)
-
 @Composable
 private fun ReleaseOptions(
     catalog: PluginReleaseCatalog,
-    repository: ReleaseRepositoryRef,
-    lockedRelease: ReleaseRef?,
+    query: ReleaseAttachmentQuery,
     selectedAsset: ReleaseAssetRef?,
     isTv: Boolean,
     onAssetChange: (ReleaseAssetRef?) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var releases by remember { mutableStateOf<List<PluginRelease>>(emptyList()) }
-    var nextCursor by remember { mutableStateOf<String?>(null) }
-    var chosenRelease by remember { mutableStateOf(lockedRelease) }
-    var assets by remember { mutableStateOf<List<ReleaseAsset>?>(null) }
-    var loading by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var retry by remember { mutableStateOf<(suspend () -> Unit)?>(null) }
 
     fun setAssets(items: List<ReleaseAsset>) {
-        assets = items
+        query.assets = items
         onAssetChange(items.singleOrNull()?.ref)
     }
 
@@ -147,60 +153,65 @@ private fun ReleaseOptions(
         val seen = mutableSetOf<String>()
         var cursor = firstPage
         do {
-            val page = catalog.listReleases(repository, cursor)
+            val page = catalog.listReleases(query.repository, cursor)
             val newReleases = page.releases.filter { seen.add(it.ref.key) }
-            releases = (releases + newReleases).distinctBy { it.ref.key }
-            nextCursor = page.nextCursor.takeUnless { page.releases.isNotEmpty() && newReleases.isEmpty() }
+            query.releases = (query.releases + newReleases).distinctBy { it.ref.key }
+            query.nextCursor = page.nextCursor.takeUnless { page.releases.isNotEmpty() && newReleases.isEmpty() }
 
-            if (chosenRelease == null) {
+            if (query.chosenRelease == null) {
                 // 按平台顺序向后找最近的正式版，并通过附件接口确认有 ZIP。
                 for (candidate in newReleases) {
                     if (candidate.preRelease || candidate.hasZipAssets == false) continue
                     val items = catalog.listAssets(candidate.ref)
                     if (items.isEmpty()) continue
-                    chosenRelease = candidate.ref
+                    query.chosenRelease = candidate.ref
                     setAssets(items)
                     break
                 }
             }
-            cursor = nextCursor
-        } while (chosenRelease == null && firstPage == null && cursor != null)
+            cursor = query.nextCursor
+        } while (query.chosenRelease == null && firstPage == null && cursor != null)
     }
 
     fun load(block: suspend () -> Unit) {
-        if (loading) return
-        loading = true
-        error = null
-        retry = null
-        scope.launch {
+        if (query.loading) return
+        query.loading = true
+        query.error = null
+        query.retry = null
+        // 先进入 try，保证刚切换到进度弹窗就取消查询时也能复位 loading。
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 runCatchingCancellable { block() }.onFailure {
-                    error = it.message ?: "无法读取发行版或附件列表"
-                    retry = block
+                    query.error = it.message ?: "无法读取发行版或附件列表"
+                    query.retry = block
                 }
             } finally {
-                loading = false
+                query.loading = false
             }
         }
     }
 
     fun chooseRelease(release: ReleaseRef) {
-        if (loading) return
-        chosenRelease = release
-        assets = null
+        if (query.loading) return
+        query.chosenRelease = release
+        query.assets = null
         onAssetChange(null)
         load { setAssets(catalog.listAssets(release)) }
     }
 
     LaunchedEffect(Unit) {
-        if (lockedRelease == null) load { readReleases(null) } else chooseRelease(lockedRelease)
+        if (!query.initialized && query.error == null) load {
+            val lockedRelease = query.lockedRelease
+            if (lockedRelease == null) readReleases(null) else setAssets(catalog.listAssets(lockedRelease))
+            query.initialized = true
+        }
     }
 
-    val release = chosenRelease
-    if (lockedRelease == null && releases.isNotEmpty()) {
+    val release = query.chosenRelease
+    if (query.lockedRelease == null && query.releases.isNotEmpty()) {
         SelectionMenu(
             label = release?.let { "发行版 ${it.tag}" } ?: "选择发行版",
-            items = releases,
+            items = query.releases,
             itemLabel = { item ->
                 val title = item.title?.takeIf { it.isNotBlank() && it != item.ref.tag }
                 val suffix = when {
@@ -210,40 +221,43 @@ private fun ReleaseOptions(
                 }
                 item.ref.tag + title?.let { " · $it" }.orEmpty() + suffix
             },
-            enabled = !loading,
+            enabled = !query.loading,
             isTv = isTv,
             onSelect = { chooseRelease(it.ref) },
         )
     }
 
-    val loadedAssets = assets
+    val loadedAssets = query.assets
     if (!loadedAssets.isNullOrEmpty()) {
         SelectionMenu(
             label = selectedAsset?.name ?: "选择 ZIP 附件",
             items = loadedAssets,
             itemLabel = { item -> item.ref.name + item.size?.let { " · $it B" }.orEmpty() },
-            enabled = !loading,
+            enabled = !query.loading,
             isTv = isTv,
             onSelect = { onAssetChange(it.ref) },
         )
     }
 
     when {
-        loading -> Text("正在查询发行版或附件…", style = MaterialTheme.typography.bodySmall)
-        error != null -> {
-            Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
+        query.loading -> {
+            Text("正在查询发行版或附件…")
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+        query.error != null -> {
+            Text(query.error.orEmpty(), color = MaterialTheme.colorScheme.error)
             TextButton(
-                onClick = { retry?.let(::load) },
+                onClick = { query.retry?.let(::load) },
                 modifier = Modifier.rememberTvFocus(isTv),
             ) { Text("重试") }
         }
         release != null && loadedAssets?.isEmpty() == true -> Text("该发行版没有上传 ZIP 附件")
-        lockedRelease == null && releases.isEmpty() -> Text("该仓库没有公开发行版")
+        query.initialized && query.lockedRelease == null && query.releases.isEmpty() -> Text("该仓库没有公开发行版")
     }
 
-    nextCursor?.let { cursor ->
+    query.nextCursor?.let { cursor ->
         TextButton(
-            enabled = !loading,
+            enabled = !query.loading,
             onClick = { load { readReleases(cursor) } },
             modifier = Modifier.rememberTvFocus(isTv),
         ) { Text("加载更早的发行版") }

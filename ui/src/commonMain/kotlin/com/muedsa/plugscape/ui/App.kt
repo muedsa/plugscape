@@ -13,6 +13,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -28,6 +29,8 @@ import com.muedsa.plugscape.core.DandanplayGateway
 import com.muedsa.plugscape.core.EpisodeProgress
 import com.muedsa.plugscape.core.FavoriteStore
 import com.muedsa.plugscape.core.InstalledPlugin
+import com.muedsa.plugscape.core.PluginInstallProgress
+import com.muedsa.plugscape.core.PluginInstallProgressListener
 import com.muedsa.plugscape.core.PluginReleaseCatalog
 import com.muedsa.plugscape.core.ReleaseAssetRef
 import com.muedsa.plugscape.core.ReleaseRef
@@ -61,7 +64,12 @@ import com.muedsa.plugscape.ui.screens.pages.PluginSettingWrites
 import com.muedsa.plugscape.ui.screens.search.SearchScreen
 import com.muedsa.plugscape.ui.screens.settings.SettingsScreen
 import com.muedsa.plugscape.ui.screens.sources.InstallPluginDialog
+import com.muedsa.plugscape.ui.screens.sources.OpenedPluginZipDialog
 import com.muedsa.plugscape.ui.screens.sources.PluginBrowseScreen
+import com.muedsa.plugscape.ui.screens.sources.PluginInstallAlertDialog
+import com.muedsa.plugscape.ui.screens.sources.PluginInstallAttempt
+import com.muedsa.plugscape.ui.screens.sources.PluginInstallOperation
+import com.muedsa.plugscape.ui.screens.sources.PluginZipImport
 import com.muedsa.plugscape.ui.screens.sources.SourcesScreen
 import com.muedsa.plugscape.ui.theme.PlugscapeTheme
 import kotlinx.coroutines.launch
@@ -82,12 +90,13 @@ fun App(
     settings: AppSettings = AppSettings(),
     onToggleSource: (String, Boolean) -> Unit = { _, _ -> },
     onCheckUpdates: () -> Unit = {},
-    onInstallFromFile: (() -> Unit)? = null,
-    onInstallFromUrl: ((String) -> Unit)? = null,
+    onPickPluginZip: (() -> Unit)? = null,
+    pendingPluginZip: PluginZipImport? = null,
+    onInstallFromUrl: (suspend (String, PluginInstallProgressListener) -> InstalledPlugin)? = null,
     releaseCatalog: PluginReleaseCatalog? = null,
-    onInstallRelease: ((ReleaseAssetRef, String?) -> Unit)? = null,
-    onInstallNpm: ((String, String?) -> Unit)? = null,
-    onUpdateSource: ((String, ReleaseAssetRef?) -> Unit)? = null,
+    onInstallRelease: (suspend (ReleaseAssetRef, String?, PluginInstallProgressListener) -> InstalledPlugin)? = null,
+    onInstallNpm: (suspend (String, String?, PluginInstallProgressListener) -> InstalledPlugin)? = null,
+    onUpdateSource: (suspend (String, ReleaseAssetRef?, PluginInstallProgressListener) -> InstalledPlugin)? = null,
     onUpdateSettings: (AppSettings.() -> AppSettings) -> Unit = {},
     sourceGateway: SourceGateway? = null,
     pageGateway: PluginPageGateway? = null,
@@ -118,15 +127,16 @@ fun App(
         }
     }
     var installRequest by remember { mutableStateOf<InstallRequest?>(null) }
+    var installAttempt by remember { mutableStateOf<PluginInstallAttempt?>(null) }
     var stack by remember { mutableStateOf<List<BackStackEntry>>(emptyList()) }
     var tab by remember { mutableStateOf(AppTab.HOME) }
     val top = stack.lastOrNull()
     val baseActive = top == null
     val openInstall: (() -> Unit)? = if (
-        onInstallFromFile != null || onInstallFromUrl != null || onInstallNpm != null ||
+        onPickPluginZip != null || onInstallFromUrl != null || onInstallNpm != null ||
         (releaseCatalog != null && onInstallRelease != null)
     ) {
-        { installRequest = InstallRequest.New }
+        { if (installRequest == null) installRequest = InstallRequest.New }
     } else {
         null
     }
@@ -141,6 +151,44 @@ fun App(
                 releaseCatalog.providers.firstNotNullOfOrNull { releaseCatalog.parseRepository(it.id, url) }
                     ?.let { plugin.manifest.id to it }
             }.toMap()
+        }
+    }
+
+    fun startInstall(initialProgress: PluginInstallProgress, install: PluginInstallOperation) {
+        if (installAttempt?.isRunning == true) return
+        val attempt = PluginInstallAttempt(initialProgress, install)
+        installAttempt = attempt
+        scope.launch {
+            try {
+                attempt.run()
+            } finally {
+                if (installAttempt === attempt && attempt.isRunning) {
+                    // 取消仍向上传播，避免为已经结束的任务保留进度弹窗。
+                    installAttempt = null
+                    installRequest = null
+                }
+            }
+        }
+    }
+
+    fun dismissInstall() {
+        val attempt = installAttempt
+        if (attempt?.isRunning == true) return
+        if (attempt == null) (installRequest as? InstallRequest.OpenedZip)?.zip?.onHandled?.invoke()
+        installAttempt = null
+        installRequest = null
+    }
+
+    LaunchedEffect(pendingPluginZip, installRequest, installAttempt) {
+        val zip = pendingPluginZip ?: return@LaunchedEffect
+        // 外部打开等待当前对话完成，系统文件选择则回到发起选择的安装表单。
+        if (installAttempt != null) return@LaunchedEffect
+        if (zip.requiresConfirmation) {
+            if (installRequest == null) installRequest = InstallRequest.OpenedZip(zip)
+        } else if (installRequest == null || installRequest == InstallRequest.New) {
+            installRequest = InstallRequest.New
+            startInstall(PluginInstallProgress.ReadingZip, zip.install)
+            zip.onHandled()
         }
     }
 
@@ -189,7 +237,8 @@ fun App(
         entry: BackStackEntry?,
         baseTab: AppTab? = null,
     ): ((PluginPageRef, () -> Unit) -> Boolean)? {
-        if (pageGateway == null) return null
+        // 外部 ZIP 也能在插件页打开。安装弹窗关闭后，待处理的验证请求可以重新尝试导航。
+        if (pageGateway == null || installRequest != null) return null
         return { page, onComplete ->
             // 用当前栈顶校验发起方，避免多个并发结果在一次重组前叠加验证页。
             val originActive = stack.lastOrNull() === entry && (entry != null || tab == baseTab) && installRequest == null
@@ -204,7 +253,7 @@ fun App(
         }
     }
 
-    PlatformBackHandler(enabled = installRequest != null) { installRequest = null }
+    PlatformBackHandler(enabled = installRequest != null, onBack = ::dismissInstall)
     PlatformBackHandler(enabled = top != null && top.route !is AppRoute.Media && installRequest == null) {
         top?.let { pop(it) }
     }
@@ -217,7 +266,7 @@ fun App(
             contentColor = colors.onBackground,
         ) {
             ScreenLayers {
-                FocusRestoringScreen(isTv = isTv, active = baseActive) {
+                FocusRestoringScreen(isTv = isTv, active = baseActive && installRequest == null) {
                     val content: @Composable ColumnScope.() -> Unit = {
                         when (tab) {
                             AppTab.HOME -> HomeScreen(
@@ -258,7 +307,10 @@ fun App(
                                         if (release != null && releaseCatalog != null) {
                                             installRequest = InstallRequest.Update(pluginId, release)
                                         } else {
-                                            update(pluginId, null)
+                                            installRequest = InstallRequest.Update(pluginId, null)
+                                            startInstall(PluginInstallProgress.ResolvingPackage) { progress ->
+                                                update(pluginId, null, progress)
+                                            }
                                         }
                                     }
                                 },
@@ -381,53 +433,89 @@ fun App(
             }
 
             val request = installRequest
-            if (request != null && baseActive) key(request) {
-                val newInstall = request == InstallRequest.New
-                InstallPluginDialog(
-                    canPickFile = newInstall && onInstallFromFile != null,
-                    npmRegistry = settings.npmRegistry,
-                    isTv = isTv,
-                    onPickFile = {
-                        installRequest = null
-                        onInstallFromFile?.invoke()
-                    },
-                    onInstallUrl = onInstallFromUrl?.takeIf { newInstall }?.let { callback ->
-                        { url ->
-                            installRequest = null
-                            callback(url)
+            if (request != null) key(request) {
+                val attempt = installAttempt
+                val retry: () -> Unit = {
+                    if (attempt === installAttempt && attempt?.result?.isFailure == true) {
+                        startInstall(attempt.initialProgress, attempt.install)
+                    }
+                }
+                val openInstalled: ((String) -> Unit)? = sourceGateway?.let {
+                    { pluginId ->
+                        if (attempt === installAttempt && attempt?.result?.isSuccess == true) {
+                            dismissInstall()
+                            openSource(pluginId)
                         }
-                    },
-                    releaseCatalog = releaseCatalog,
-                    onInstallRelease = when (request) {
-                        InstallRequest.New -> onInstallRelease?.let { callback ->
-                            { asset ->
-                                installRequest = null
-                                callback(asset, null)
-                            }
-                        }
-                        is InstallRequest.Rebind -> onInstallRelease?.let { callback ->
-                            { asset ->
-                                installRequest = null
-                                callback(asset, request.pluginId)
-                            }
-                        }
-                        is InstallRequest.Update -> onUpdateSource?.let { callback ->
-                            { asset ->
-                                installRequest = null
-                                callback(request.pluginId, asset)
-                            }
-                        }
-                    },
-                    onInstallNpm = onInstallNpm?.takeIf { newInstall }?.let { callback ->
-                        { pkg, version ->
-                            installRequest = null
-                            callback(pkg, version)
-                        }
-                    },
-                    initialRepository = (request as? InstallRequest.Rebind)?.repository,
-                    lockedRelease = (request as? InstallRequest.Update)?.release,
-                    onDismiss = { installRequest = null },
-                )
+                    }
+                }
+                when {
+                    request is InstallRequest.OpenedZip -> OpenedPluginZipDialog(
+                        isTv = isTv,
+                        attempt = attempt,
+                        onRetry = retry,
+                        onOpenPlugin = openInstalled,
+                        onDismiss = ::dismissInstall,
+                        onInstall = {
+                            startInstall(PluginInstallProgress.ReadingZip, request.zip.install)
+                            request.zip.onHandled()
+                        },
+                    )
+
+                    request is InstallRequest.Update && request.release == null -> {
+                        if (attempt != null) PluginInstallAlertDialog(
+                            attempt = attempt,
+                            isTv = isTv,
+                            updating = true,
+                            onOpenPlugin = openInstalled,
+                            onRetry = retry,
+                            onEdit = null,
+                            onDismiss = ::dismissInstall,
+                        )
+                    }
+
+                    else -> {
+                        val newInstall = request == InstallRequest.New
+                        val rebind = request as? InstallRequest.Rebind
+                        val update = request as? InstallRequest.Update
+                        InstallPluginDialog(
+                            canPickFile = newInstall && onPickPluginZip != null,
+                            npmRegistry = settings.npmRegistry,
+                            isTv = isTv,
+                            onPickFile = { onPickPluginZip?.invoke() },
+                            onInstallUrl = onInstallFromUrl?.takeIf { newInstall }?.let { install ->
+                                { url -> startInstall(PluginInstallProgress.Downloading()) { install(url, it) } }
+                            },
+                            releaseCatalog = releaseCatalog,
+                            onInstallRelease = if (update != null) {
+                                onUpdateSource?.let { install ->
+                                    { asset ->
+                                        startInstall(PluginInstallProgress.ResolvingPackage) { install(update.pluginId, asset, it) }
+                                    }
+                                }
+                            } else {
+                                onInstallRelease?.let { install ->
+                                    { asset ->
+                                        startInstall(PluginInstallProgress.ResolvingPackage) { install(asset, rebind?.pluginId, it) }
+                                    }
+                                }
+                            },
+                            onInstallNpm = onInstallNpm?.takeIf { newInstall }?.let { install ->
+                                { pkg, version ->
+                                    startInstall(PluginInstallProgress.ResolvingPackage) { install(pkg, version, it) }
+                                }
+                            },
+                            initialRepository = rebind?.repository,
+                            lockedRelease = update?.release,
+                            attempt = attempt,
+                            onRetry = retry,
+                            onEdit = {
+                                if (attempt === installAttempt && attempt?.result?.isFailure == true) installAttempt = null
+                            },
+                            onOpenPlugin = openInstalled,
+                            onDismiss = ::dismissInstall,
+                        )
+                    }
+                }
             }
         }
     }
@@ -444,7 +532,8 @@ fun App(
 private sealed interface InstallRequest {
     data object New : InstallRequest
     data class Rebind(val pluginId: String, val repository: ReleaseRepositoryRef) : InstallRequest
-    data class Update(val pluginId: String, val release: ReleaseRef) : InstallRequest
+    data class Update(val pluginId: String, val release: ReleaseRef?) : InstallRequest
+    data class OpenedZip(val zip: PluginZipImport) : InstallRequest
 }
 
 private sealed interface AppRoute {

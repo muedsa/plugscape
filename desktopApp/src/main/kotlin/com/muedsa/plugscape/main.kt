@@ -14,6 +14,7 @@ import androidx.compose.ui.window.application
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import co.touchlab.kermit.Logger
 import com.muedsa.plugscape.core.AppSettings
+import com.muedsa.plugscape.core.InstalledPlugin
 import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.desktop.resources.Res
@@ -23,7 +24,6 @@ import com.muedsa.plugscape.player.resolveDesktopShaderFiles
 import com.muedsa.plugscape.plugin.runtime.AcceleratorSettings
 import com.muedsa.plugscape.plugin.runtime.DefaultPluginManager
 import com.muedsa.plugscape.plugin.runtime.PluginUninstaller
-import com.muedsa.plugscape.plugin.runtime.DownloadUrlResolver
 import com.muedsa.plugscape.plugin.runtime.PluginRuntimeSmoke
 import com.muedsa.plugscape.plugin.runtime.content.DandanplayService
 import com.muedsa.plugscape.plugin.runtime.content.PluginContentService
@@ -32,15 +32,9 @@ import com.muedsa.plugscape.plugin.runtime.createAppHttpClient
 import com.muedsa.plugscape.plugin.runtime.db.PluginDatabase
 import com.muedsa.plugscape.plugin.runtime.db.SqlFavoriteStore
 import com.muedsa.plugscape.plugin.runtime.db.SqlWatchStore
-import com.muedsa.plugscape.plugin.runtime.install.InstallErrorCode
-import com.muedsa.plugscape.plugin.runtime.install.InstallException
-import com.muedsa.plugscape.plugin.runtime.install.InstallOutcome
-import com.muedsa.plugscape.plugin.runtime.install.NpmPluginInstallService
 import com.muedsa.plugscape.plugin.runtime.install.NpmRegistryClient
 import com.muedsa.plugscape.plugin.runtime.install.NpmUpdateChecker
-import com.muedsa.plugscape.plugin.runtime.install.PluginPackageDownloader
-import com.muedsa.plugscape.plugin.runtime.install.PackageDownloadResult
-import com.muedsa.plugscape.plugin.runtime.install.PluginUpdateTarget
+import com.muedsa.plugscape.plugin.runtime.install.PluginInstallService
 import com.muedsa.plugscape.plugin.runtime.install.ReleasePluginService
 import com.muedsa.plugscape.plugin.runtime.install.SqlPluginVersionStore
 import com.muedsa.plugscape.plugin.runtime.storage.PluginDataStores
@@ -49,12 +43,12 @@ import com.muedsa.plugscape.plugin.runtime.update.PluginUpdateCoordinator
 import com.muedsa.plugscape.plugin.runtime.update.ReleaseUpdateChecker
 import com.muedsa.plugscape.plugin.runtime.update.SqlPluginUpdateStore
 import com.muedsa.plugscape.ui.App
+import com.muedsa.plugscape.ui.screens.sources.PluginZipImport
 import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -97,6 +91,15 @@ fun main() {
         settings = { settingsState.value.toAccelerator() },
         client = installHttpClient,
     )
+    val installer = PluginInstallService(
+        manager = manager,
+        releases = releases,
+        npmRegistry = npmRegistry,
+        client = installHttpClient,
+        cacheDir = "$dataDir/cache",
+        settings = { settingsState.value.toAccelerator() },
+        accelerateZipUrls = true,
+    )
     val coordinator = PluginUpdateCoordinator(
         manager = manager,
         store = SqlPluginUpdateStore(database),
@@ -106,9 +109,6 @@ fun main() {
     val dandanplay = DandanplayService.persistent(dataDir)
     val data = PluginDataStores.persistent(dataDir, protection)
     val uninstaller = PluginUninstaller(manager, data, coordinator, dandanplay)
-
-    fun downloaderFor(settings: AppSettings): PluginPackageDownloader =
-        PluginPackageDownloader(installHttpClient, DownloadUrlResolver(settings.toAccelerator()))
 
     application {
         DisposableEffect(releases, dandanplay) {
@@ -123,11 +123,15 @@ fun main() {
         var updates by remember { mutableStateOf(coordinator.availableUpdates(sources)) }
         var checksInProgress by remember { mutableIntStateOf(0) }
         var message by remember { mutableStateOf<String?>(null) }
+        var pickedZip by remember { mutableStateOf<PluginZipImport?>(null) }
 
         fun refresh() {
             sources = manager.installed()
             updates = coordinator.availableUpdates(sources)
         }
+
+        suspend fun refreshAfterInstall(install: suspend () -> InstalledPlugin): InstalledPlugin =
+            install().also { refresh() }
 
         fun updateSettings(update: AppSettings.() -> AppSettings) {
             val current = settingsState.value
@@ -138,7 +142,7 @@ fun main() {
             }
         }
 
-        /** 安装和手动检查共用忙碌计数，最后一个任务结束或取消时才恢复空闲。 */
+        /** 手动检查结束或取消时归还忙碌计数。安装任务在共享界面中独立展示。 */
         fun launchChecking(block: suspend () -> Unit) {
             scope.launch {
                 checksInProgress += 1
@@ -246,139 +250,29 @@ fun main() {
                         message = "检查完成：${updates.size} 个可更新"
                     }
                 },
-                onInstallFromFile = {
-                    choosePluginZip()?.let { file ->
-                        scope.launch {
-                            message = null
-                            message = runCatchingCancellable {
-                                val installed = manager.installFromZip(file.absolutePath)
-                                refresh()
-                                "已安装 ${installed.manifest.name} ${installed.version}"
-                            }.getOrElse { error ->
-                                if (error !is InstallException) {
-                                    logFailure("PluginInstall", error) { "从本地文件安装插件失败" }
-                                }
-                                "安装失败：${error.message}"
-                            }
-                        }
+                onPickPluginZip = {
+                    choosePluginZip(window)?.let { file ->
+                        pickedZip = PluginZipImport(
+                            install = { progress ->
+                                refreshAfterInstall { installer.installZip(file.absolutePath, progress) }
+                            },
+                            onHandled = { pickedZip = null },
+                        )
                     }
                 },
-                onInstallFromUrl = { rawUrl ->
-                    val url = rawUrl.trim()
-                    if (!url.startsWith("https://")) {
-                        message = "仅支持 https 的插件 zip URL"
-                    } else {
-                        launchChecking {
-                            message = null
-                            val file = File(dataDir, "cache/url-${System.currentTimeMillis()}.zip")
-                            message = try {
-                                when (
-                                    val download = downloaderFor(settings).download(
-                                        url,
-                                        file.absolutePath,
-                                    )
-                                ) {
-                                    is PackageDownloadResult.Failure ->
-                                        "下载失败：${download.message}"
-
-                                    is PackageDownloadResult.Success -> {
-                                        val installed = manager.installFromZip(download.path)
-                                        refresh()
-                                        "已安装 ${installed.manifest.name} ${installed.version}"
-                                    }
-                                }
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (error: Throwable) {
-                                if (error !is InstallException) {
-                                    logFailure("PluginInstall", error) { "从 URL 安装插件失败" }
-                                }
-                                "安装失败：${error.message}"
-                            } finally {
-                                file.delete()
-                            }
-                        }
-                    }
+                pendingPluginZip = pickedZip,
+                onInstallFromUrl = { url, progress ->
+                    refreshAfterInstall { installer.installUrl(url, progress) }
                 },
                 releaseCatalog = releases,
-                onInstallRelease = { asset, pluginId ->
-                    launchChecking {
-                        message = null
-                        val outcome = releases.install(asset, expectedPluginId = pluginId)
-                        message = when (outcome) {
-                            is InstallOutcome.Success -> {
-                                refresh()
-                                "已安装 ${outcome.record.version}"
-                            }
-
-                            is InstallOutcome.Failure -> "安装失败：${outcome.message}"
-                        }
-                    }
+                onInstallRelease = { asset, pluginId, progress ->
+                    refreshAfterInstall { installer.installRelease(asset, pluginId, progress) }
                 },
-                onInstallNpm = { packageName, version ->
-                    launchChecking {
-                        message = null
-                        val outcome = NpmPluginInstallService(
-                            registry = npmRegistry,
-                            downloader = downloaderFor(settings),
-                            installer = manager.installer(),
-                            cacheDir = "$dataDir/cache",
-                        ).install(packageName, settings.npmRegistry, version)
-                        message = when (outcome) {
-                            is InstallOutcome.Success -> {
-                                refresh()
-                                "已安装 ${outcome.record.version}"
-                            }
-
-                            is InstallOutcome.Failure -> "安装失败：${outcome.message}"
-                        }
-                    }
+                onInstallNpm = { packageName, version, progress ->
+                    refreshAfterInstall { installer.installNpm(packageName, version, progress) }
                 },
-                onUpdateSource = { pluginId, asset ->
-                    val state = updates[pluginId]
-                    val latestVersion = state?.latestVersion
-                    if (latestVersion == null || (asset != null && state.releaseUpdate == null)) {
-                        message = "没有可用的更新信息，请重新检查更新"
-                    } else {
-                        val update = PluginUpdateTarget(pluginId, latestVersion)
-                        launchChecking {
-                            val outcome = when (state.sourceKind) {
-                                "RELEASE" -> releases.installUpdate(state, asset)
-
-                                "NPM" -> {
-                                    val tarball = state.latestUrl
-                                    if (tarball == null) {
-                                        InstallOutcome.Failure(
-                                            InstallErrorCode.IO,
-                                            "缺少 NPM tarball 信息",
-                                        )
-                                    } else {
-                                        NpmPluginInstallService(
-                                            registry = npmRegistry,
-                                            downloader = downloaderFor(settings),
-                                            installer = manager.installer(),
-                                            cacheDir = "$dataDir/cache",
-                                        ).installResolved(
-                                            tarballUrl = tarball,
-                                            integrity = state.latestIntegrity,
-                                            version = latestVersion,
-                                            expectedUpdate = update,
-                                        )
-                                    }
-                                }
-
-                                else -> InstallOutcome.Failure(InstallErrorCode.IO, "缺少发布附件或 npm 更新来源")
-                            }
-                            message = when (outcome) {
-                                is InstallOutcome.Success -> {
-                                    refresh()
-                                    "已更新 ${outcome.record.version}"
-                                }
-
-                                is InstallOutcome.Failure -> "更新失败：${outcome.message}"
-                            }
-                        }
-                    }
+                onUpdateSource = { pluginId, asset, progress ->
+                    refreshAfterInstall { installer.installUpdate(updates[pluginId], asset, progress) }
                 },
                 onUpdateSettings = ::updateSettings,
                 sourceGateway = contentService,
@@ -436,12 +330,15 @@ private fun runBlockingSmoke(): String = kotlinx.coroutines.runBlocking {
         )
 }
 
-private fun choosePluginZip(): File? {
-    val dialog = FileDialog(null as Frame?, "选择插件 zip", FileDialog.LOAD)
-    dialog.setFilenameFilter { _, name -> name.endsWith(".zip", ignoreCase = true) }
-    dialog.isVisible = true
-    val name = dialog.file ?: return null
-    return File(dialog.directory, name)
+private fun choosePluginZip(owner: Frame): File? {
+    val dialog = FileDialog(owner, "选择插件 zip", FileDialog.LOAD)
+    return try {
+        dialog.setFilenameFilter { _, name -> name.endsWith(".zip", ignoreCase = true) }
+        dialog.isVisible = true
+        dialog.file?.let { File(dialog.directory, it) }
+    } finally {
+        dialog.dispose()
+    }
 }
 
 private fun defaultDataDir(): String {

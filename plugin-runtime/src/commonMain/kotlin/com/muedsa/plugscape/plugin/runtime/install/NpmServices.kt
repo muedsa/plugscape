@@ -2,6 +2,8 @@
 
 package com.muedsa.plugscape.plugin.runtime.install
 
+import com.muedsa.plugscape.core.PluginInstallProgress
+import com.muedsa.plugscape.core.PluginInstallProgressListener
 import com.muedsa.plugscape.core.httpOriginForLog
 import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
@@ -164,7 +166,9 @@ class NpmPluginInstallService(
         packageName: String,
         registryUrl: String = "https://registry.npmjs.org",
         version: String? = null,
+        onProgress: PluginInstallProgressListener = {},
     ): InstallOutcome {
+        onProgress(PluginInstallProgress.ResolvingPackage)
         val resolved = runCatchingCancellable { registry.resolve(packageName, registryUrl, version = version) }
             .getOrElse { failure ->
                 logFailure("PluginInstall", failure) { "解析 npm 插件包失败，registry ${httpOriginForLog(registryUrl)}" }
@@ -177,6 +181,7 @@ class NpmPluginInstallService(
             tarballUrl = resolved.tarballUrl,
             integrity = resolved.integrity,
             version = resolved.version,
+            onProgress = onProgress,
         )
     }
 
@@ -186,15 +191,17 @@ class NpmPluginInstallService(
         integrity: String?,
         version: String?,
         expectedUpdate: PluginUpdateTarget? = null,
+        onProgress: PluginInstallProgressListener = {},
     ): InstallOutcome {
         val tgz = temporaryInstallPath(cacheDir, "npm", ".tgz")
         val extracted = temporaryInstallPath(cacheDir, "npm", "-extract")
         return try {
-            when (val downloaded = downloader.download(tarballUrl, tgz.toString())) {
+            when (val downloaded = downloader.download(tarballUrl, tgz.toString(), onProgress)) {
                 is PackageDownloadResult.Failure ->
                     InstallOutcome.Failure(InstallErrorCode.IO, downloaded.message)
 
                 is PackageDownloadResult.Success -> {
+                    onProgress(PluginInstallProgress.PreparingPackage)
                     verifyIntegrity(integrity, downloaded.path)
                     extractTarGz(downloaded.path, extracted.toString())
                     val packageRoot = extracted / "package"
@@ -210,6 +217,7 @@ class NpmPluginInstallService(
                             sourceUrl = tarballUrl,
                             sourceRef = version,
                             expectedUpdate = expectedUpdate,
+                            onProgress = onProgress,
                         )
                     }
                 }

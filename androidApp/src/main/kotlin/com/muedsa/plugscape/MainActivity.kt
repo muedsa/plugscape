@@ -8,7 +8,6 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -28,27 +27,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.muedsa.plugscape.core.AppSettings
+import com.muedsa.plugscape.core.InstalledPlugin
+import com.muedsa.plugscape.core.PluginInstallProgressListener
 import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.plugin.runtime.AcceleratorSettings
 import com.muedsa.plugscape.plugin.runtime.DefaultPluginManager
 import com.muedsa.plugscape.plugin.runtime.PluginUninstaller
-import com.muedsa.plugscape.plugin.runtime.DownloadUrlResolver
 import com.muedsa.plugscape.plugin.runtime.content.DandanplayService
 import com.muedsa.plugscape.plugin.runtime.content.PluginContentService
 import com.muedsa.plugscape.plugin.runtime.content.SearchCoordinator
 import com.muedsa.plugscape.plugin.runtime.createAppHttpClient
 import com.muedsa.plugscape.plugin.runtime.db.SqlFavoriteStore
 import com.muedsa.plugscape.plugin.runtime.db.SqlWatchStore
-import com.muedsa.plugscape.plugin.runtime.install.InstallErrorCode
 import com.muedsa.plugscape.plugin.runtime.install.InstallException
-import com.muedsa.plugscape.plugin.runtime.install.InstallOutcome
-import com.muedsa.plugscape.plugin.runtime.install.NpmPluginInstallService
 import com.muedsa.plugscape.plugin.runtime.install.NpmRegistryClient
 import com.muedsa.plugscape.plugin.runtime.install.NpmUpdateChecker
-import com.muedsa.plugscape.plugin.runtime.install.PackageDownloadResult
-import com.muedsa.plugscape.plugin.runtime.install.PluginPackageDownloader
-import com.muedsa.plugscape.plugin.runtime.install.PluginUpdateTarget
+import com.muedsa.plugscape.plugin.runtime.install.PluginInstallService
 import com.muedsa.plugscape.plugin.runtime.install.ReleasePluginService
 import com.muedsa.plugscape.plugin.runtime.install.SqlPluginVersionStore
 import com.muedsa.plugscape.plugin.runtime.update.CoroutineUpdateScheduler
@@ -57,11 +52,10 @@ import com.muedsa.plugscape.plugin.runtime.update.ReleaseUpdateChecker
 import com.muedsa.plugscape.plugin.runtime.update.SqlPluginUpdateStore
 import com.muedsa.plugscape.input.rememberPhoneTextInput
 import com.muedsa.plugscape.ui.App
-import com.muedsa.plugscape.ui.screens.sources.OpenedPluginZipDialog
+import com.muedsa.plugscape.ui.screens.sources.PluginZipImport
 import java.io.File
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -125,6 +119,14 @@ class MainActivity : ComponentActivity() {
             settings = { settingsState.value.toAccelerator() },
             client = installHttpClient,
         )
+        val installer = PluginInstallService(
+            manager = manager,
+            releases = releases,
+            npmRegistry = npmRegistry,
+            client = installHttpClient,
+            cacheDir = cacheDir.absolutePath,
+            settings = { settingsState.value.toAccelerator() },
+        )
         val coordinator = PluginUpdateCoordinator(
             manager = manager,
             store = SqlPluginUpdateStore(database),
@@ -154,6 +156,9 @@ class MainActivity : ComponentActivity() {
                 updates = coordinator.availableUpdates(sources)
             }
 
+            suspend fun refreshAfterInstall(install: suspend () -> InstalledPlugin): InstalledPlugin =
+                install().also { refresh() }
+
             fun updateSettings(update: AppSettings.() -> AppSettings) {
                 val current = settingsState.value
                 val saved = current.update()
@@ -163,7 +168,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            /** 安装和手动检查共用忙碌状态。使用计数保留并发任务的状态，任务取消时也会归还计数。 */
+            /** 手动检查结束或取消时归还忙碌计数。安装任务在共享界面中独立展示。 */
             fun launchChecking(block: suspend () -> Unit) {
                 scope.launch {
                     checksInProgress += 1
@@ -227,39 +232,44 @@ class MainActivity : ComponentActivity() {
                     .resolveActivity(packageManager) != null
             }
 
-            /** 两个本地入口共用安装器。用独立缓存文件承接内容 URI，结束或取消后清理。 */
-            fun installPluginZip(uri: Uri, onResult: (String) -> Unit = {}) {
-                launchChecking {
-                    message = null
-                    val result = runCatchingCancellable {
-                        val installed = withContext(Dispatchers.IO) {
+            /** 文件选择与外部打开共用同一个 URI 读取过程。每次重试使用新的临时文件。 */
+            suspend fun installPluginZip(uri: Uri, onProgress: PluginInstallProgressListener): InstalledPlugin =
+                runCatchingCancellable {
+                    refreshAfterInstall {
+                        withContext(Dispatchers.IO) {
                             val file = File.createTempFile("plugin-", ".zip", cacheDir)
                             try {
                                 contentResolver.openInputStream(uri)?.use { input ->
                                     file.outputStream().use { output -> input.copyTo(output) }
                                 } ?: error("无法读取所选文件")
-                                manager.installFromZip(file.absolutePath)
+                                installer.installZip(file.absolutePath, onProgress)
                             } finally {
                                 file.delete()
                             }
                         }
-                        refresh()
-                        "已安装 ${installed.manifest.name} ${installed.version}"
-                    }.getOrElse { error ->
-                        if (error !is InstallException) {
-                            logFailure("PluginInstall", error) { "导入本地插件文件失败" }
-                        }
-                        "安装失败：${error.message}"
                     }
-                    message = result
-                    onResult(result)
-                }
-            }
+                }.onFailure { error ->
+                    if (error !is InstallException) logFailure("PluginInstall", error) { "导入本地插件文件失败" }
+                }.getOrThrow()
 
+            var pickedZip by remember { mutableStateOf<PluginZipImport?>(null) }
             val installLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.OpenDocument(),
             ) { uri ->
-                if (uri != null) installPluginZip(uri)
+                if (uri != null) pickedZip = PluginZipImport(
+                    install = { progress -> installPluginZip(uri, progress) },
+                    onHandled = { pickedZip = null },
+                )
+            }
+            val openedUri = pendingPluginZip
+            val openedZip = remember(openedUri) {
+                openedUri?.let { uri ->
+                    PluginZipImport(
+                        install = { progress -> installPluginZip(uri, progress) },
+                        onHandled = { if (pendingPluginZip == uri) pendingPluginZip = null },
+                        requiresConfirmation = true,
+                    )
+                }
             }
 
             App(
@@ -299,95 +309,29 @@ class MainActivity : ComponentActivity() {
                     manager.setGlobalSearch(pluginId, enabled)
                     refresh()
                 },
-                onInstallFromFile = if (canPickFile) {
+                onPickPluginZip = if (canPickFile) {
                     {
                         try {
                             installLauncher.launch(
                                 arrayOf("application/zip", "application/octet-stream"),
                             )
-                        } catch (_: ActivityNotFoundException) {
-                            message = "系统没有文件选择器，请改用 URL 安装"
+                        } catch (failure: ActivityNotFoundException) {
+                            throw IllegalStateException("系统没有文件选择器，请改用 URL 安装", failure)
                         }
                     }
                 } else {
                     null
                 },
-                onInstallFromUrl = { rawUrl ->
-                    val url = rawUrl.trim()
-                    if (!url.startsWith("https://")) {
-                        message = "仅支持 https 的插件 zip URL"
-                    } else {
-                        launchChecking {
-                            message = null
-                            val file = File(cacheDir, "plugin-url-${System.currentTimeMillis()}.zip")
-                            message = try {
-                                when (
-                                    val download = withContext(Dispatchers.IO) {
-                                        PluginPackageDownloader(installHttpClient).download(url, file.absolutePath)
-                                    }
-                                ) {
-                                    is PackageDownloadResult.Failure ->
-                                        "下载失败：${download.message}"
-
-                                    is PackageDownloadResult.Success -> {
-                                        val installed = withContext(Dispatchers.IO) {
-                                            manager.installFromZip(download.path)
-                                        }
-                                        refresh()
-                                        "已安装 ${installed.manifest.name} ${installed.version}"
-                                    }
-                                }
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (error: Throwable) {
-                                if (error !is InstallException) {
-                                    logFailure("PluginInstall", error) { "从 URL 安装插件失败" }
-                                }
-                                "安装失败：${error.message}"
-                            } finally {
-                                file.delete()
-                            }
-                        }
-                    }
+                pendingPluginZip = pickedZip ?: openedZip,
+                onInstallFromUrl = { url, progress ->
+                    refreshAfterInstall { installer.installUrl(url, progress) }
                 },
                 releaseCatalog = releases,
-                onInstallRelease = { asset, pluginId ->
-                    launchChecking {
-                        message = null
-                        val outcome = releases.install(asset, expectedPluginId = pluginId)
-                        message = when (outcome) {
-                            is InstallOutcome.Success -> {
-                                refresh()
-                                "已安装 ${outcome.record.version}"
-                            }
-
-                            is InstallOutcome.Failure -> "安装失败：${outcome.message}"
-                        }
-                    }
+                onInstallRelease = { asset, pluginId, progress ->
+                    refreshAfterInstall { installer.installRelease(asset, pluginId, progress) }
                 },
-                onInstallNpm = { packageName, version ->
-                    launchChecking {
-                        message = null
-                        val outcome = withContext(Dispatchers.IO) {
-                            NpmPluginInstallService(
-                                registry = npmRegistry,
-                                downloader = PluginPackageDownloader(
-                                    client = installHttpClient,
-                                    resolver = DownloadUrlResolver(settings.toAccelerator()),
-                                ),
-                                installer = manager.installer(),
-                                cacheDir = cacheDir.absolutePath,
-                            ).install(packageName, settings.npmRegistry, version)
-                        }
-                        message = when (outcome) {
-                            is InstallOutcome.Success -> {
-                                refresh()
-                                "已安装 ${outcome.record.version}"
-                            }
-
-                            is InstallOutcome.Failure -> "安装失败：${outcome.message}"
-                        }
-                    }
+                onInstallNpm = { packageName, version, progress ->
+                    refreshAfterInstall { installer.installNpm(packageName, version, progress) }
                 },
                 onCheckUpdates = {
                     launchChecking {
@@ -397,53 +341,8 @@ class MainActivity : ComponentActivity() {
                         message = "检查完成：${updates.size} 个可更新"
                     }
                 },
-                onUpdateSource = { pluginId, asset ->
-                    val state = updates[pluginId]
-                    val latestVersion = state?.latestVersion
-                    if (latestVersion == null || (asset != null && state.releaseUpdate == null)) {
-                        message = "没有可用的更新信息，请重新检查更新"
-                    } else {
-                        val update = PluginUpdateTarget(pluginId, latestVersion)
-                        launchChecking {
-                            val outcome = when (state.sourceKind) {
-                                "RELEASE" -> releases.installUpdate(state, asset)
-
-                                "NPM" -> {
-                                    val tarball = state.latestUrl
-                                    if (tarball == null) {
-                                        InstallOutcome.Failure(InstallErrorCode.IO, "缺少 NPM tarball 信息")
-                                    } else {
-                                        withContext(Dispatchers.IO) {
-                                            NpmPluginInstallService(
-                                                registry = npmRegistry,
-                                                downloader = PluginPackageDownloader(
-                                                    client = installHttpClient,
-                                                    resolver = DownloadUrlResolver(settings.toAccelerator()),
-                                                ),
-                                                installer = manager.installer(),
-                                                cacheDir = cacheDir.absolutePath,
-                                            ).installResolved(
-                                                tarballUrl = tarball,
-                                                integrity = state.latestIntegrity,
-                                                version = latestVersion,
-                                                expectedUpdate = update,
-                                            )
-                                        }
-                                    }
-                                }
-
-                                else -> InstallOutcome.Failure(InstallErrorCode.IO, "缺少发布附件或 npm 更新来源")
-                            }
-                            message = when (outcome) {
-                                is InstallOutcome.Success -> {
-                                    refresh()
-                                    "已更新 ${outcome.record.version}"
-                                }
-
-                                is InstallOutcome.Failure -> "更新失败：${outcome.message}"
-                            }
-                        }
-                    }
+                onUpdateSource = { pluginId, asset, progress ->
+                    refreshAfterInstall { installer.installUpdate(updates[pluginId], asset, progress) }
                 },
                 onUpdateSettings = ::updateSettings,
                 sourceGateway = contentService,
@@ -452,20 +351,6 @@ class MainActivity : ComponentActivity() {
                 searchGateway = searchCoordinator,
             )
 
-            pendingPluginZip?.let { uri ->
-                OpenedPluginZipDialog(
-                    isTv = isTv,
-                    onDismiss = { pendingPluginZip = null },
-                    onInstall = {
-                        pendingPluginZip = null
-                        Toast.makeText(this@MainActivity, "正在安装插件…", Toast.LENGTH_SHORT).show()
-                        // 外部入口可以出现在任意页面，安装结果也要在当前页面可见。
-                        installPluginZip(uri) { result ->
-                            Toast.makeText(this@MainActivity, result, Toast.LENGTH_LONG).show()
-                        }
-                    },
-                )
-            }
         }
     }
 }

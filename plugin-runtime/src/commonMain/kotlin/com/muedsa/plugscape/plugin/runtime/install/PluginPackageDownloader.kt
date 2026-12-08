@@ -1,5 +1,7 @@
 package com.muedsa.plugscape.plugin.runtime.install
 
+import com.muedsa.plugscape.core.PluginInstallProgress
+import com.muedsa.plugscape.core.PluginInstallProgressListener
 import com.muedsa.plugscape.core.httpOriginForLog
 import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.plugin.runtime.AcceleratorSettings
@@ -10,6 +12,8 @@ import com.muedsa.plugscape.plugin.runtime.createPlatformHttpClient
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.prepareGet
+import io.ktor.http.HttpHeaders
+import io.ktor.http.contentLength
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -38,8 +42,11 @@ class PluginPackageDownloader(
     private val fileSystem: FileSystem = FileSystem.SYSTEM,
 ) {
 
-    suspend fun download(url: String, targetPath: String): PackageDownloadResult =
-        download(url, targetPath, DownloadKind.GITHUB_DOWNLOAD, verify = null)
+    suspend fun download(
+        url: String,
+        targetPath: String,
+        onProgress: PluginInstallProgressListener = {},
+    ): PackageDownloadResult = download(url, targetPath, DownloadKind.GITHUB_DOWNLOAD, onProgress, verify = null)
 
     /** 在移动临时文件前校验 ZIP 和平台给出的原始文件摘要，校验失败仍可按代理设置直连重试。 */
     internal suspend fun downloadZip(
@@ -47,7 +54,9 @@ class PluginPackageDownloader(
         targetPath: String,
         kind: DownloadKind,
         expectedSha256: String?,
-    ): PackageDownloadResult = download(url, targetPath, kind) { file ->
+        onProgress: PluginInstallProgressListener = {},
+    ): PackageDownloadResult = download(url, targetPath, kind, onProgress) { file ->
+        onProgress(PluginInstallProgress.PreparingPackage)
         val isZip = fileSystem.read(file) { request(4) && readInt() in ZIP_SIGNATURES }
         if (!isZip) throw InstallException(InstallErrorCode.INVALID_PACKAGE, "下载内容不是 ZIP 附件")
         if (expectedSha256 != null) {
@@ -63,19 +72,27 @@ class PluginPackageDownloader(
         url: String,
         targetPath: String,
         kind: DownloadKind,
+        onProgress: PluginInstallProgressListener,
         verify: ((Path) -> Unit)?,
     ): PackageDownloadResult {
         val resolved = resolver.resolve(url, kind)
-        val first = attempt(resolved.primary, targetPath, verify)
+        val first = attempt(resolved.primary, targetPath, onProgress, verify)
         if (first is PackageDownloadResult.Success) return first
         if (resolved.fallback != null) {
-            val second = attempt(resolved.fallback, targetPath, verify)
+            val second = attempt(resolved.fallback, targetPath, onProgress, verify)
             if (second is PackageDownloadResult.Success) return second
         }
         return first
     }
 
-    private suspend fun attempt(url: String, targetPath: String, verify: ((Path) -> Unit)?): PackageDownloadResult = try {
+    private suspend fun attempt(
+        url: String,
+        targetPath: String,
+        onProgress: PluginInstallProgressListener,
+        verify: ((Path) -> Unit)?,
+    ): PackageDownloadResult = try {
+        // 代理回退后的响应可能比上一轮短，也可能没有总大小。每次请求重新开始计数。
+        onProgress(PluginInstallProgress.Downloading())
         client.prepareGet(url) {
             timeout {
                 requestTimeoutMillis = REQUEST_TIMEOUT_MS
@@ -93,7 +110,24 @@ class PluginPackageDownloader(
                 target.parent?.let { fileSystem.createDirectories(it) }
                 val sink = fileSystem.sink(partial, mustCreate = true).buffer()
                 try {
-                    sink.use { response.copyBoundedBodyTo(it, MAX_PACKAGE_BYTES) }
+                    // 仅使用与实际读取字节一致的长度。压缩传输与无长度响应使用不定进度。
+                    val encoding = response.headers[HttpHeaders.ContentEncoding]
+                    val total = response.contentLength()?.takeIf {
+                        it in 1..MAX_PACKAGE_BYTES && (encoding == null || encoding.equals("identity", ignoreCase = true))
+                    }
+                    var previousPercent = -1
+                    fun reportProgress(copied: Long) {
+                        if (total == null) return
+                        val percent = ((copied * 100) / total).toInt().coerceAtMost(100)
+                        if (percent != previousPercent) {
+                            previousPercent = percent
+                            onProgress(PluginInstallProgress.Downloading(percent))
+                        }
+                    }
+                    sink.use {
+                        reportProgress(0)
+                        response.copyBoundedBodyTo(it, MAX_PACKAGE_BYTES, ::reportProgress)
+                    }
                     verify?.invoke(partial)
                     ensureActive()
                     fileSystem.atomicMove(partial, target)

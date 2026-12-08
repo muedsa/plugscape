@@ -1,6 +1,8 @@
 package com.muedsa.plugscape.plugin.runtime.install
 
 import co.touchlab.kermit.Logger
+import com.muedsa.plugscape.core.PluginInstallProgress
+import com.muedsa.plugscape.core.PluginInstallProgressListener
 import com.muedsa.plugscape.core.ReleaseAssetRef
 import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.plugin.api.PluginManifest
@@ -62,10 +64,15 @@ class PluginInstaller(
         expectedUpdate: PluginUpdateTarget? = null,
         releaseAsset: ReleaseAssetRef? = null,
         expectedPluginId: String? = null,
+        onProgress: PluginInstallProgressListener = {},
     ): InstallOutcome = withStaging("ZIP", expectedUpdate) { staging ->
+        onProgress(PluginInstallProgress.PreparingPackage)
         val raw = staging / "raw"
         extractZip(zipPath, raw.toString())
-        installFromRoot(findPackageRoot(raw), expectedSha256, sourceUrl, sourceRef, expectedUpdate, releaseAsset, expectedPluginId)
+        installFromRoot(
+            findPackageRoot(raw), expectedSha256, sourceUrl, sourceRef, expectedUpdate,
+            releaseAsset, expectedPluginId, onProgress,
+        )
     }
 
     suspend fun installDirectory(
@@ -74,7 +81,9 @@ class PluginInstaller(
         sourceUrl: String? = null,
         sourceRef: String? = null,
         expectedUpdate: PluginUpdateTarget? = null,
+        onProgress: PluginInstallProgressListener = {},
     ): InstallOutcome = withStaging("目录", expectedUpdate) { staging ->
+        onProgress(PluginInstallProgress.PreparingPackage)
         val raw = staging / "raw"
         val source = fileSystem.canonicalize(sourceDir.toPath())
         if (generateSequence(raw.parent) { it.parent }.any { it == source }) {
@@ -82,7 +91,7 @@ class PluginInstaller(
         }
         copyDirectory(source, raw)
         val root = findPackageRoot(raw)
-        installFromRoot(root, expectedSha256, sourceUrl, sourceRef, expectedUpdate)
+        installFromRoot(root, expectedSha256, sourceUrl, sourceRef, expectedUpdate, onProgress = onProgress)
     }
 
     /** 安装结果会交给 UI。失败时保留来源类型、更新目标和安装错误码，取消则正常传播。 */
@@ -125,6 +134,7 @@ class PluginInstaller(
         expectedUpdate: PluginUpdateTarget?,
         releaseAsset: ReleaseAssetRef? = null,
         expectedPluginId: String? = null,
+        onProgress: PluginInstallProgressListener,
     ): InstallOutcome {
         val manifest = readManifest(packageRoot / MANIFEST_NAME)
         PluginManifestValidator.validate(manifest, packageRoot, fileSystem)
@@ -214,6 +224,8 @@ class PluginInstaller(
 
         // 移入正式目录前先检查取消，避免已取消的任务开始切换版本。
         currentCoroutineContext().ensureActive()
+        // 入口脚本可能耗时较长，解包与清单校验结束后单独报告这一步。
+        onProgress(PluginInstallProgress.ActivatingPlugin)
         val moved = targetMetadata == null
         if (moved) fileSystem.atomicMove(packageRoot, target)
 
