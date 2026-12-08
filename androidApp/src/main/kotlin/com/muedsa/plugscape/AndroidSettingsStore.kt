@@ -18,10 +18,10 @@ class AndroidSettingsStore(context: Context) {
         danmaku = DanmakuSettings(
             scalePercent = preferences.getInt("danmaku.scalePercent", defaultDanmaku.scalePercent)
                 .coerceIn(DanmakuSettings.ScaleRange),
-            screenPercent = preferences.getInt("danmaku.screenPercent", defaultDanmaku.screenPercent)
-                .coerceIn(DanmakuSettings.PercentRange),
-            opacityPercent = preferences.getInt("danmaku.opacityPercent", defaultDanmaku.opacityPercent)
-                .coerceIn(DanmakuSettings.PercentRange),
+            screenPercent = readDanmakuPercent("screenPercent", defaultDanmaku.screenPercent),
+            opacityPercent = readDanmakuPercent("opacityPercent", defaultDanmaku.opacityPercent),
+            insetTopPercent = readDanmakuPercent("insetTopPercent", defaultDanmaku.insetTopPercent),
+            insetBottomPercent = readDanmakuPercent("insetBottomPercent", defaultDanmaku.insetBottomPercent),
         ),
         skipSegmentsEnabled = preferences.getBoolean("playback.skipSegmentsEnabled", true),
         pluginExecution = PluginExecutionSettings.fromStored(
@@ -51,11 +51,16 @@ class AndroidSettingsStore(context: Context) {
         }.getOrDefault(emptyList()),
     )
 
+    private fun readDanmakuPercent(key: String, default: Int): Int =
+        preferences.getInt("danmaku.$key", default).coerceIn(DanmakuSettings.PercentRange)
+
     fun save(settings: AppSettings) {
         preferences.edit {
             putInt("danmaku.scalePercent", settings.danmaku.scalePercent)
             putInt("danmaku.screenPercent", settings.danmaku.screenPercent)
             putInt("danmaku.opacityPercent", settings.danmaku.opacityPercent)
+            putInt("danmaku.insetTopPercent", settings.danmaku.insetTopPercent)
+            putInt("danmaku.insetBottomPercent", settings.danmaku.insetBottomPercent)
             putBoolean("playback.skipSegmentsEnabled", settings.skipSegmentsEnabled)
             putInt("plugin.executionTimeoutSeconds", settings.pluginExecution.timeoutSeconds)
             putInt("plugin.maxStepsMillions", settings.pluginExecution.maxStepsMillions)

@@ -73,7 +73,7 @@ flowchart LR
 每次载入地址创建独立的播放会话。带自定义请求头的 HTTP 媒体经回环地址转发，保留 Range 请求，并改写 HLS 和 DASH 清单中的子资源地址。Cookie 和 Authorization 仅发往原始媒体的同源地址。 [媒体转发](../player/src/jvmMain/kotlin/com/muedsa/plugscape/player/PlaybackHttpRelay.kt)
 
 Gradle 将固定版本的 x64 DLL 解包到 Windows 应用的 `mpv/` 资源目录。Linux 和 macOS 加载系统安装的 libmpv。 [桌面播放依赖](../README.md#桌面端播放依赖) · [Windows 原生库来源与许可](../desktopApp/packaging/mpv/NOTICE.txt)
-- 开播前可用 `getDanmaku` 批量加载静态弹幕，播放中可用 `getDanmakuStream` 接收实时弹幕。剧集级声明优先于作品级。静态弹幕使用视频时间轴，实时批次对齐接收时的播放位置。渲染由 tdanmaku 完成，设置支持 10%–250% 字号缩放、0%–100% 屏占比和 0%–100% 透明度。
+- 开播前可用 `getDanmaku` 批量加载静态弹幕，播放中可用 `getDanmakuStream` 接收实时弹幕。剧集级声明优先于作品级。静态弹幕使用视频时间轴，实时批次对齐接收时的播放位置。渲染由 tdanmaku 完成，设置支持 10%–500% 字号缩放、0%–100% 屏占比和 0%–100% 透明度。顶部和底部留白以播放器高度的百分比设置，默认均为 0%。滚动和顶部弹幕按留白后画布的屏占比排布，底部固定弹幕贴着留白后画布的底边。
 
 [媒体路由](../ui/src/commonMain/kotlin/com/muedsa/plugscape/ui/screens/media/MediaRoute.kt) · [播放页](../ui/src/commonMain/kotlin/com/muedsa/plugscape/ui/screens/media/PlayerScreen.kt) · [弹幕契约](../sdk/src/playback.ts)
 

@@ -76,16 +76,24 @@ data class PluginExecutionSettings(
     }
 }
 
-/** 弹幕设置使用整数百分比，界面、持久化与播放器共用同一组数值。 */
+/**
+ * 弹幕设置使用整数百分比，界面、持久化与播放器共用同一组数值。
+ *
+ * 上下留白以播放器的完整高度为基准，屏占比在扣除留白后的弹幕画布内计算。
+ */
 data class DanmakuSettings(
     val scalePercent: Int = 100,
     val screenPercent: Int = 75,
     val opacityPercent: Int = 100,
+    val insetTopPercent: Int = 0,
+    val insetBottomPercent: Int = 0,
 ) {
-    val visible: Boolean get() = screenPercent > 0 && opacityPercent > 0
+    /** 屏占比或透明度为 0，或留白占满画面时，跳过弹幕加载与绘制。 */
+    val visible: Boolean
+        get() = screenPercent > 0 && opacityPercent > 0 && insetTopPercent + insetBottomPercent < 100
 
     companion object {
-        val ScaleRange = 10..250
+        val ScaleRange = 10..500
         val PercentRange = 0..100
     }
 }

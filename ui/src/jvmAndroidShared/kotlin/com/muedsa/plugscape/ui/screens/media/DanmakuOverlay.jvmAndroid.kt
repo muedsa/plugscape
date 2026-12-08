@@ -1,10 +1,13 @@
 package com.muedsa.plugscape.ui.screens.media
 
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import com.muedsa.plugscape.core.DanmakuSettings
@@ -139,9 +142,20 @@ internal actual fun DanmakuOverlay(
         }
     }
 
-    // 绘制库最低采用 10% 不透明度，更低的值由 Compose 图层补足。
-    val layerModifier = if (opacity < MIN_RENDERER_OPACITY) modifier.alpha(opacity / MIN_RENDERER_OPACITY) else modifier
-    DanmakuLayer(controller = renderer, modifier = layerModifier)
+    BoxWithConstraints(modifier = modifier) {
+        // 先扣除上下留白再测量弹幕画布，底部固定弹幕也随画布上移。裁剪限制在留白后的画布内。
+        val canvasModifier = Modifier
+            .padding(
+                top = maxHeight * (settings.insetTopPercent / 100f),
+                bottom = maxHeight * (settings.insetBottomPercent / 100f),
+            )
+            .clipToBounds()
+        // 绘制库最低采用 10% 不透明度，更低的值由 Compose 图层补足。
+        val layerModifier = if (opacity < MIN_RENDERER_OPACITY) {
+            canvasModifier.alpha(opacity / MIN_RENDERER_OPACITY)
+        } else canvasModifier
+        DanmakuLayer(controller = renderer, modifier = layerModifier)
+    }
 }
 
 /**

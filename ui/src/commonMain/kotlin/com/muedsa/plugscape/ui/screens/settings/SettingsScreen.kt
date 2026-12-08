@@ -86,6 +86,17 @@ internal fun ColumnScope.SettingsScreen(
         IntegerSetting("弹幕透明度", settings.danmaku.opacityPercent, DanmakuSettings.PercentRange, "%", isTv) {
             update { copy(danmaku = danmaku.copy(opacityPercent = it)) }
         }
+        Text(
+            "上下留白按播放画面的高度计算，合计达到 100% 时隐藏弹幕。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        IntegerSetting("弹幕顶部留白", settings.danmaku.insetTopPercent, DanmakuSettings.PercentRange, "%", isTv) {
+            update { copy(danmaku = danmaku.copy(insetTopPercent = it)) }
+        }
+        IntegerSetting("弹幕底部留白", settings.danmaku.insetBottomPercent, DanmakuSettings.PercentRange, "%", isTv) {
+            update { copy(danmaku = danmaku.copy(insetBottomPercent = it)) }
+        }
 
         Spacer(Modifier.height(4.dp))
         Text("插件执行", style = MaterialTheme.typography.titleMedium)

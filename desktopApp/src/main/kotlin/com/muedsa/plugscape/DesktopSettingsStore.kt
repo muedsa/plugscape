@@ -21,14 +21,17 @@ class DesktopSettingsStore(private val file: File) {
         if (!file.isFile) return AppSettings()
         val properties = Properties()
         file.inputStream().use(properties::load)
+        fun readDanmakuPercent(key: String, default: Int): Int =
+            properties.getProperty("danmaku.$key")?.toIntOrNull()?.coerceIn(DanmakuSettings.PercentRange) ?: default
+
         return AppSettings(
             danmaku = DanmakuSettings(
                 scalePercent = properties.getProperty("danmaku.scalePercent")?.toIntOrNull()
                     ?.coerceIn(DanmakuSettings.ScaleRange) ?: defaultDanmaku.scalePercent,
-                screenPercent = properties.getProperty("danmaku.screenPercent")?.toIntOrNull()
-                    ?.coerceIn(DanmakuSettings.PercentRange) ?: defaultDanmaku.screenPercent,
-                opacityPercent = properties.getProperty("danmaku.opacityPercent")?.toIntOrNull()
-                    ?.coerceIn(DanmakuSettings.PercentRange) ?: defaultDanmaku.opacityPercent,
+                screenPercent = readDanmakuPercent("screenPercent", defaultDanmaku.screenPercent),
+                opacityPercent = readDanmakuPercent("opacityPercent", defaultDanmaku.opacityPercent),
+                insetTopPercent = readDanmakuPercent("insetTopPercent", defaultDanmaku.insetTopPercent),
+                insetBottomPercent = readDanmakuPercent("insetBottomPercent", defaultDanmaku.insetBottomPercent),
             ),
             skipSegmentsEnabled = properties.getProperty("playback.skipSegmentsEnabled", "true").toBoolean(),
             desktopPlayback = DesktopPlaybackSettings(
@@ -64,6 +67,8 @@ class DesktopSettingsStore(private val file: File) {
             setProperty("danmaku.scalePercent", settings.danmaku.scalePercent.toString())
             setProperty("danmaku.screenPercent", settings.danmaku.screenPercent.toString())
             setProperty("danmaku.opacityPercent", settings.danmaku.opacityPercent.toString())
+            setProperty("danmaku.insetTopPercent", settings.danmaku.insetTopPercent.toString())
+            setProperty("danmaku.insetBottomPercent", settings.danmaku.insetBottomPercent.toString())
             setProperty("playback.skipSegmentsEnabled", settings.skipSegmentsEnabled.toString())
             setProperty("playback.hardwareDecoding", settings.desktopPlayback.hardwareDecoding.toString())
             setProperty("playback.glslShaders", settings.desktopPlayback.shaderFiles.joinToString(";"))
