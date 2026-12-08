@@ -21,15 +21,24 @@ class PluginUpdateCoordinator(
 ) {
 
     private val checkLock = Mutex()
+    private val stateLock = Mutex()
 
     suspend fun check(allowBeta: Boolean = false) = checkLock.withLock {
         val now = clock()
         for (plugin in manager.installed()) {
             val origin = plugin.releaseOrigin
             val state = if (origin == null) checkNpm(plugin, now, allowBeta) else checkRelease(plugin, origin, now)
-            if (state != null) store.putPlugin(state)
+            if (state != null) {
+                stateLock.withLock {
+                    // 网络检查可能跨越一次删除或更新，只提交仍对应当前安装实例的结果。
+                    if (manager.installed(plugin.manifest.id) == plugin) store.putPlugin(state)
+                }
+            }
         }
     }
+
+    /** 删除时与候选写入互斥，无需等待其他插件的远程检查。 */
+    internal suspend fun whileUpdateWritesStopped(remove: suspend () -> Unit) = stateLock.withLock { remove() }
 
     private suspend fun checkRelease(plugin: InstalledPlugin, origin: ReleaseOrigin, now: Long): PluginUpdateState? {
         val checker = releaseChecker ?: return null

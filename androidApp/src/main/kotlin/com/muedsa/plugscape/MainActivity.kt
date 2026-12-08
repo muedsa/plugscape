@@ -32,6 +32,7 @@ import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.plugin.runtime.AcceleratorSettings
 import com.muedsa.plugscape.plugin.runtime.DefaultPluginManager
+import com.muedsa.plugscape.plugin.runtime.PluginUninstaller
 import com.muedsa.plugscape.plugin.runtime.DownloadUrlResolver
 import com.muedsa.plugscape.plugin.runtime.content.DandanplayService
 import com.muedsa.plugscape.plugin.runtime.content.PluginContentService
@@ -104,8 +105,8 @@ class MainActivity : ComponentActivity() {
         if (!isTv) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
 
         val database = (application as PlugscapeApplication).database
-        val watchStore = SqlWatchStore(database, imageProtection = androidPluginDataProtection)
-        val favoriteStore = SqlFavoriteStore(database, imageProtection = androidPluginDataProtection)
+        val watchStore = SqlWatchStore(database, imageProtection = androidPluginDataProtection, requireInstalledSource = true)
+        val favoriteStore = SqlFavoriteStore(database, imageProtection = androidPluginDataProtection, requireInstalledSource = true)
         val settingsStore = AndroidSettingsStore(this)
         val settingsState = MutableStateFlow(settingsStore.load())
         val httpClientFactory = { createAppHttpClient { settingsState.value.httpDebugLogging } }
@@ -131,6 +132,8 @@ class MainActivity : ComponentActivity() {
             npmChecker = NpmUpdateChecker(npmRegistry),
         )
         val dandanplay = DandanplayService.persistent(filesDir.absolutePath)
+        val data = androidPluginData(this)
+        val uninstaller = PluginUninstaller(manager, data, coordinator, dandanplay)
 
         setContent {
             DisposableEffect(releases, dandanplay) {
@@ -149,6 +152,15 @@ class MainActivity : ComponentActivity() {
             fun refresh() {
                 sources = manager.installed()
                 updates = coordinator.availableUpdates(sources)
+            }
+
+            fun updateSettings(update: AppSettings.() -> AppSettings) {
+                val current = settingsState.value
+                val saved = current.update()
+                if (saved != current) {
+                    settingsStore.save(saved)
+                    settingsState.value = saved
+                }
             }
 
             /** 安装和手动检查共用忙碌状态。使用计数保留并发任务的状态，任务取消时也会归还计数。 */
@@ -187,7 +199,6 @@ class MainActivity : ComponentActivity() {
                 onDispose { scheduler.stop() }
             }
 
-            val data = remember { androidPluginData(this@MainActivity) }
             val execution = settings.pluginExecution
             // 将新限制应用到新会话，同时复用插件数据仓库以维持 Cookie 和设置的串行读写。
             val contentService = remember(execution) {
@@ -264,6 +275,14 @@ class MainActivity : ComponentActivity() {
                 checkingUpdates = checksInProgress > 0,
                 updateMessage = message,
                 settings = settings,
+                onRemoveSource = { source ->
+                    val pluginId = source.manifest.id
+                    uninstaller.uninstall(pluginId, contentService) {
+                        withContext(Dispatchers.Main.immediate) { updateSettings { withoutHomePlugin(pluginId) } }
+                    }
+                    refresh()
+                    message = "已删除 ${source.manifest.name}"
+                },
                 onToggleSource = { pluginId, enabled ->
                     scope.launch {
                         runCatchingCancellable {
@@ -422,14 +441,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 },
-                onUpdateSettings = { update ->
-                    val current = settingsState.value
-                    val saved = current.update()
-                    if (saved != current) {
-                        settingsStore.save(saved)
-                        settingsState.value = saved
-                    }
-                },
+                onUpdateSettings = ::updateSettings,
                 sourceGateway = contentService,
                 pageGateway = contentService,
                 dandanplayGateway = dandanplay,

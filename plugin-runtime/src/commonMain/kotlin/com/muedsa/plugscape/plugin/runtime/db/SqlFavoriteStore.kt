@@ -16,6 +16,7 @@ import kotlin.time.Clock
 class SqlFavoriteStore(
     private val database: PluginDatabase,
     private val imageProtection: PluginDataProtection? = null,
+    private val requireInstalledSource: Boolean = false,
     private val nowMillis: () -> Long = { Clock.System.now().toEpochMilliseconds() },
 ) : FavoriteStore {
     private val queries = database.favoriteQueries
@@ -36,6 +37,9 @@ class SqlFavoriteStore(
     override suspend fun toggle(media: FavoriteMedia) {
         withContext(Dispatchers.IO) {
             database.transaction {
+                if (requireInstalledSource && database.pluginVersionQueries.countActive(media.sourceId).executeAsOne() == 0L) {
+                    return@transaction
+                }
                 if (queries.selectOne(media.sourceId, media.mediaId).executeAsOneOrNull() == null) {
                     queries.insert(
                         source_id = media.sourceId,

@@ -55,4 +55,13 @@ class SqlPluginVersionStore(
     override fun remove(pluginId: String, installId: String) {
         database.pluginVersionQueries.deleteVersion(pluginId, installId)
     }
+
+    override fun removePlugin(pluginId: String) {
+        database.transaction {
+            database.pluginVersionQueries.deletePlugin(pluginId)
+            database.pluginUpdateQueries.deletePlugin(pluginId)
+            database.favoriteQueries.deleteForSource(pluginId)
+            database.watchProgressQueries.deleteForSource(pluginId)
+        }
+    }
 }

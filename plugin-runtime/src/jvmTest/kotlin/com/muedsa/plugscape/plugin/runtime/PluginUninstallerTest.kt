@@ -1,0 +1,164 @@
+package com.muedsa.plugscape.plugin.runtime
+
+import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.muedsa.plugscape.core.AppSettings
+import com.muedsa.plugscape.core.DandanplayBindingKey
+import com.muedsa.plugscape.core.EpisodeProgress
+import com.muedsa.plugscape.core.FavoriteMedia
+import com.muedsa.plugscape.core.RecentMedia
+import com.muedsa.plugscape.plugin.api.ChannelRef
+import com.muedsa.plugscape.plugin.api.DanmakuDescriptor
+import com.muedsa.plugscape.plugin.api.Episode
+import com.muedsa.plugscape.plugin.runtime.content.DandanplayService
+import com.muedsa.plugscape.plugin.runtime.content.PluginContentService
+import com.muedsa.plugscape.plugin.runtime.db.PluginDatabase
+import com.muedsa.plugscape.plugin.runtime.db.SqlFavoriteStore
+import com.muedsa.plugscape.plugin.runtime.db.SqlWatchStore
+import com.muedsa.plugscape.plugin.runtime.install.InstallOutcome
+import com.muedsa.plugscape.plugin.runtime.install.PluginUpdateTarget
+import com.muedsa.plugscape.plugin.runtime.install.SqlPluginVersionStore
+import com.muedsa.plugscape.plugin.runtime.storage.AesGcmPluginDataProtection
+import com.muedsa.plugscape.plugin.runtime.storage.PluginDataStores
+import com.muedsa.plugscape.plugin.runtime.update.PluginUpdateCoordinator
+import com.muedsa.plugscape.plugin.runtime.update.PluginUpdateState
+import com.muedsa.plugscape.plugin.runtime.update.SqlPluginUpdateStore
+import java.io.File
+import java.nio.file.Files
+import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class PluginUninstallerTest {
+    @Test
+    fun deletesOwnedFilesAndRecordsAfterClosingTheActiveStream() = runBlocking {
+        val root = Files.createTempDirectory("plugscape-plugin-removal").toFile()
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        val dataDir = root.resolve("data")
+        val dandanplay = requireNotNull(DandanplayService.persistent(dataDir.absolutePath))
+        try {
+            PluginDatabase.Schema.create(driver).value
+            val database = PluginDatabase(driver)
+            val versions = SqlPluginVersionStore(database)
+            val updateStore = SqlPluginUpdateStore(database)
+            val manager = DefaultPluginManager(dataDir.absolutePath, store = versions)
+            val protection = AesGcmPluginDataProtection { SecretKeySpec(ByteArray(32), "AES") }
+            val data = PluginDataStores.persistent(dataDir.absolutePath, protection)
+            val content = PluginContentService(manager, data = data)
+            try {
+                val removeId = "com.example.removed"
+                val keepId = "com.example.kept"
+                val update = sourcePackage(root, removeId, "1.1.0")
+                manager.installFromDirectory(sourcePackage(root, removeId, "1.0.0").absolutePath)
+                manager.installFromDirectory(update.absolutePath)
+                manager.installFromDirectory(sourcePackage(root, keepId, "1.0.0").absolutePath)
+                assertEquals(2, versions.all().count { it.pluginId == removeId })
+
+                val stores = listOf(data.storage, data.settings, data.secrets, data.cookies)
+                val favorites = SqlFavoriteStore(database, requireInstalledSource = true)
+                val watch = SqlWatchStore(database, requireInstalledSource = true)
+                val progress = EpisodeProgress("episode", positionMs = 10_000)
+                fun binding(id: String) = DandanplayBindingKey(id, "media", progress.progressKey)
+                for (id in listOf(removeId, keepId)) {
+                    stores.forEach { it.update(id) { mapOf("key" to id) } }
+                    updateStore.putPlugin(PluginUpdateState(id, latestVersion = "2.0.0"))
+                    favorites.toggle(FavoriteMedia(id, id, "media", "作品"))
+                    watch.saveProgress(RecentMedia(id, id, "media", "作品"), progress)
+                    dandanplay.saveBinding(binding(id), 42L)
+                }
+
+                val started = CompletableDeferred<Unit>()
+                val episode = Episode("episode", "剧集", danmaku = DanmakuDescriptor("custom", stream = true))
+                val subscription = launch {
+                    content.getDanmakuStream(removeId, episode).collect { started.complete(Unit) }
+                }
+                withTimeout(5_000) { started.await() }
+                manager.setEnabled(removeId, false)
+                var settings = AppSettings(
+                    homePluginOrder = listOf(removeId, keepId),
+                    homeChannelSubscriptions = listOf(ChannelRef(removeId, "home"), ChannelRef(keepId, "home")),
+                )
+                val uninstaller = PluginUninstaller(manager, data, PluginUpdateCoordinator(manager, updateStore), dandanplay)
+
+                withTimeout(5_000) {
+                    uninstaller.uninstall(removeId, content) {
+                        assertFailsWith<IllegalStateException> { content.home(removeId) }
+                        settings = settings.withoutHomePlugin(removeId)
+                    }
+                }
+
+                assertTrue(subscription.isCancelled)
+                assertFalse(dataDir.resolve("plugins/$removeId").exists())
+                assertTrue(dataDir.resolve("plugins/$keepId").isDirectory)
+                assertEquals(listOf(keepId), versions.all().map { it.pluginId })
+                assertNull(updateStore.plugin(removeId))
+                assertEquals("2.0.0", updateStore.plugin(keepId)?.latestVersion)
+                assertNull(dandanplay.readBinding(binding(removeId)))
+                assertEquals(42L, dandanplay.readBinding(binding(keepId)))
+                assertEquals(listOf(keepId), settings.homePluginOrder)
+                assertEquals(listOf(ChannelRef(keepId, "home")), settings.homeChannelSubscriptions)
+                for (store in stores) {
+                    assertTrue(store.read(removeId).isEmpty())
+                    assertEquals(mapOf("key" to keepId), store.read(keepId))
+                }
+                for (namespace in listOf("storage", "settings", "secrets", "cookies")) {
+                    assertEquals(1, dataDir.resolve("plugin-data/$namespace").listFiles()?.size)
+                }
+                assertTrue(dataDir.resolve("plugin-state").listFiles().orEmpty().isEmpty())
+
+                // 删除后到达的进度检查点和旧的更新任务都不能重新创建记录。
+                favorites.toggle(FavoriteMedia(removeId, removeId, "media", "作品"))
+                watch.saveProgress(RecentMedia(removeId, removeId, "media", "作品"), progress)
+                assertEquals(listOf(keepId), favorites.favorites().first().map { it.sourceId })
+                assertEquals(listOf(keepId), watch.history().first().map { it.sourceId })
+                assertIs<InstallOutcome.Failure>(manager.installer().installDirectory(
+                    update.absolutePath,
+                    expectedUpdate = PluginUpdateTarget(removeId, "1.1.0"),
+                ))
+                assertNull(manager.installed(removeId))
+                assertTrue(manager.installFromDirectory(update.absolutePath).enabled)
+            } finally {
+                content.close()
+            }
+        } finally {
+            dandanplay.close()
+            driver.close()
+            root.deleteRecursively()
+        }
+    }
+
+    private fun sourcePackage(root: File, id: String, version: String): File = root.resolve("$id-$version").apply {
+        mkdirs()
+        resolve("plugin.json").writeText(
+            """
+            {
+              "id": "$id", "name": "删除测试", "version": "$version",
+              "apiVersion": "1.0", "permissions": ["storage"]
+            }
+            """.trimIndent(),
+        )
+        resolve("main.js").writeText(
+            """
+            import { defineSource, storage } from "@plugscape/sdk";
+
+            export default defineSource({
+              home() { return { rows: [] }; },
+              search() { return { items: [] }; },
+              getDanmakuStream(episode, emit) {
+                emit([{ text: "订阅已就绪" }]);
+                return async () => { await storage.set("streamClosed", true); };
+              },
+            });
+            """.trimIndent(),
+        )
+    }
+}

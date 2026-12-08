@@ -27,7 +27,13 @@ data class AppSettings(
     val homeChannelSubscriptions: List<ChannelRef> = emptyList(),
     val pluginExecution: PluginExecutionSettings = PluginExecutionSettings.Default,
     val desktopPlayback: DesktopPlaybackSettings = DesktopPlaybackSettings(),
-)
+) {
+    /** 删除插件时，同时移除首页入口的排序和该插件的渠道订阅。 */
+    fun withoutHomePlugin(pluginId: String): AppSettings = copy(
+        homePluginOrder = homePluginOrder.filterNot { it == pluginId },
+        homeChannelSubscriptions = homeChannelSubscriptions.filterNot { it.sourceId == pluginId },
+    )
+}
 
 /** 着色器按用户输入的顺序保存相对文件名，播放器载入时解析为本机路径。 */
 data class DesktopPlaybackSettings(

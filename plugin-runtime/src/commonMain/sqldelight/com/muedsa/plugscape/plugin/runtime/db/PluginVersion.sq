@@ -1,6 +1,9 @@
 selectAll:
 SELECT * FROM plugin_version;
 
+countActive:
+SELECT count(*) FROM plugin_version WHERE plugin_id = ? AND status = 'ACTIVE';
+
 upsert:
 INSERT OR REPLACE INTO plugin_version(
   plugin_id, install_id, version, install_path, bundle_sha256,
@@ -12,3 +15,6 @@ UPDATE plugin_version SET status = 'PREVIOUS' WHERE plugin_id = ? AND status = '
 
 deleteVersion:
 DELETE FROM plugin_version WHERE plugin_id = ? AND install_id = ?;
+
+deletePlugin:
+DELETE FROM plugin_version WHERE plugin_id = ?;

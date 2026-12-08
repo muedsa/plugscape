@@ -6,10 +6,12 @@ import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.plugin.api.PluginManifest
 import com.muedsa.plugscape.plugin.runtime.update.SemVer
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import okio.FileSystem
 import okio.Path
@@ -33,6 +35,24 @@ class PluginInstaller(
     private val dataRoot: Path = dataDir.toPath()
     private val hasher = BundleHasher(fileSystem)
     private val installMutex = Mutex()
+
+    /** 与安装共用版本锁，按插件 ID 清理整个包目录。失败时保留仓库记录以便重试。 */
+    internal suspend fun uninstall(pluginId: String, clearData: suspend () -> Unit) = withContext(Dispatchers.IO) {
+        PluginManifestValidator.validateId(pluginId)
+        installMutex.withLock {
+            val directory = if (fileSystem.exists(dataRoot)) {
+                (fileSystem.canonicalize(dataRoot) / "plugins" / pluginId).takeIf(fileSystem::exists)
+            } else null
+            if (directory != null) {
+                // 安装记录中的路径可能已经失效。只删除宿主管理的目录，拒绝转向其他位置的链接。
+                fileSystem.checkPackagePath(directory)
+                fileSystem.listRecursively(directory).forEach { fileSystem.checkPackagePath(it) }
+            }
+            clearData()
+            directory?.let { fileSystem.deleteRecursively(it, mustExist = false) }
+            store.removePlugin(pluginId)
+        }
+    }
 
     suspend fun installZip(
         zipPath: String,
@@ -134,9 +154,12 @@ class PluginInstaller(
         if (existing != null && existing.bundleSha256 != bundleHash) {
             throw InstallException(InstallErrorCode.VERSION_CONFLICT, "different bundle with the same install id")
         }
+        val active = versions.firstOrNull { it.status == VersionStatus.ACTIVE }
+        if ((expectedUpdate != null || expectedPluginId != null) && active == null) {
+            throw InstallException(InstallErrorCode.VERSION_CONFLICT, "插件已删除，请通过安装入口重新添加")
+        }
         if (expectedUpdate != null) {
             // 用户可以手动重装旧版。更新候选过期时则不能借由重新激活把当前插件降级。
-            val active = versions.firstOrNull { it.status == VersionStatus.ACTIVE }
             if (expectedUpdate.releaseOrigin != null && active?.releaseOrigin != expectedUpdate.releaseOrigin) {
                 throw InstallException(InstallErrorCode.VERSION_CONFLICT, "插件的发布来源已变更，请重新检查更新")
             }

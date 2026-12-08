@@ -22,6 +22,7 @@ import com.muedsa.plugscape.player.DesktopPlaybackConfig
 import com.muedsa.plugscape.player.resolveDesktopShaderFiles
 import com.muedsa.plugscape.plugin.runtime.AcceleratorSettings
 import com.muedsa.plugscape.plugin.runtime.DefaultPluginManager
+import com.muedsa.plugscape.plugin.runtime.PluginUninstaller
 import com.muedsa.plugscape.plugin.runtime.DownloadUrlResolver
 import com.muedsa.plugscape.plugin.runtime.PluginRuntimeSmoke
 import com.muedsa.plugscape.plugin.runtime.content.DandanplayService
@@ -54,9 +55,11 @@ import java.io.File
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.painterResource
 
 /** 桌面宿主入口。初始化本机数据目录和插件服务，在 Compose 窗口中把平台能力交给共享 UI。 */
@@ -72,8 +75,8 @@ fun main() {
     val database = PluginDatabase(driver)
     initializeSchema(driver, database)
     val protection = desktopPluginDataProtection(dataDir)
-    val watchStore = SqlWatchStore(database, imageProtection = protection)
-    val favoriteStore = SqlFavoriteStore(database, imageProtection = protection)
+    val watchStore = SqlWatchStore(database, imageProtection = protection, requireInstalledSource = true)
+    val favoriteStore = SqlFavoriteStore(database, imageProtection = protection, requireInstalledSource = true)
 
     val settingsStore = DesktopSettingsStore(File(dataDir, "settings.properties"))
     val settingsState = MutableStateFlow(settingsStore.load())
@@ -101,6 +104,8 @@ fun main() {
         npmChecker = NpmUpdateChecker(npmRegistry),
     )
     val dandanplay = DandanplayService.persistent(dataDir)
+    val data = PluginDataStores.persistent(dataDir, protection)
+    val uninstaller = PluginUninstaller(manager, data, coordinator, dandanplay)
 
     fun downloaderFor(settings: AppSettings): PluginPackageDownloader =
         PluginPackageDownloader(installHttpClient, DownloadUrlResolver(settings.toAccelerator()))
@@ -122,6 +127,15 @@ fun main() {
         fun refresh() {
             sources = manager.installed()
             updates = coordinator.availableUpdates(sources)
+        }
+
+        fun updateSettings(update: AppSettings.() -> AppSettings) {
+            val current = settingsState.value
+            val saved = current.update()
+            if (saved != current) {
+                settingsStore.save(saved)
+                settingsState.value = saved
+            }
         }
 
         /** 安装和手动检查共用忙碌计数，最后一个任务结束或取消时才恢复空闲。 */
@@ -160,7 +174,6 @@ fun main() {
             onDispose { scheduler.stop() }
         }
 
-        val data = remember { PluginDataStores.persistent(dataDir, protection) }
         val execution = settings.pluginExecution
         // 引擎的步数预算在会话创建时确定。修改设置后回收旧会话，复用同一份插件数据仓库。
         val contentService = remember(execution) {
@@ -201,6 +214,14 @@ fun main() {
                 checkingUpdates = checksInProgress > 0,
                 updateMessage = message,
                 settings = settings,
+                onRemoveSource = { source ->
+                    val pluginId = source.manifest.id
+                    uninstaller.uninstall(pluginId, contentService) {
+                        withContext(Dispatchers.Main.immediate) { updateSettings { withoutHomePlugin(pluginId) } }
+                    }
+                    refresh()
+                    message = "已删除 ${source.manifest.name}"
+                },
                 onToggleSource = { pluginId, enabled ->
                     scope.launch {
                         runCatchingCancellable {
@@ -355,14 +376,7 @@ fun main() {
                         }
                     }
                 },
-                onUpdateSettings = { update ->
-                    val current = settingsState.value
-                    val saved = current.update()
-                    if (saved != current) {
-                        settingsStore.save(saved)
-                        settingsState.value = saved
-                    }
-                },
+                onUpdateSettings = ::updateSettings,
                 sourceGateway = contentService,
                 pageGateway = contentService,
                 dandanplayGateway = dandanplay,

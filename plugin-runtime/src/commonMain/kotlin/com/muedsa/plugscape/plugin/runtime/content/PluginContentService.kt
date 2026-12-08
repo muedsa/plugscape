@@ -35,12 +35,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -95,6 +97,7 @@ class PluginContentService(
 
     private val slotsLock = Mutex()
     private val slots = mutableMapOf<String, SessionSlot>()
+    private val removing = mutableSetOf<String>()
     private var closed = false
 
     override suspend fun home(sourceId: String): HomeResult = home(installed(sourceId))
@@ -176,8 +179,7 @@ class PluginContentService(
         )
     }
 
-    override suspend fun updateSetting(page: PluginPageRef, key: String, value: String) {
-        val slot = sessionSlot(page.pluginId)
+    override suspend fun updateSetting(page: PluginPageRef, key: String, value: String) = withActiveSlot(page.pluginId) { slot ->
         slot.mutex.withLock {
             check(!slot.closed) { "插件运行时已关闭" }
             // 等待期间插件可能升级。按当前清单校验，存储只合并这一项。
@@ -311,37 +313,38 @@ class PluginContentService(
 
     override fun getDanmakuStream(sourceId: String, episode: Episode): Flow<List<LiveDanmakuComment>> = flow {
         if (episode.danmaku?.requestsStream != true) return@flow
-        val slot = sessionSlot(sourceId)
-        val job = currentCoroutineContext().job
-        try {
-            val plugin = slot.mutex.withLock {
-                check(!slot.closed) { "插件运行时已关闭" }
-                val active = installed(sourceId)
-                check(active.enabled) { "插件已禁用：$sourceId" }
-                slot.releaseIfInactive(active)
-                slot.streams[job] = active
-                active
-            }
-            // 实时订阅有独立引擎，长期收集期间可以继续调用插件的普通内容方法。
-            val session = openSession(plugin)
+        withActiveSlot(sourceId) { slot ->
+            val job = currentCoroutineContext().job
             try {
-                var invalidBatchReported = false
-                session.runDanmakuStream(json.encodeToString(episode)) { raw ->
-                    val batch = runCatchingCancellable { json.decodeFromString<List<LiveDanmakuComment>>(raw) }
-                        .onFailure { failure ->
-                            // 同一次订阅中的错误批次可能持续到达，首条日志已能定位结构问题。
-                            if (!invalidBatchReported) {
-                                logFailure("Plugin/$sourceId", failure) { "getDanmakuStream 返回的弹幕批次无法解析" }
-                                invalidBatchReported = true
-                            }
-                        }.getOrNull()
-                    if (!batch.isNullOrEmpty()) emit(batch)
+                val plugin = slot.mutex.withLock {
+                    check(!slot.closed) { "插件运行时已关闭" }
+                    val active = installed(sourceId)
+                    check(active.enabled) { "插件已禁用：$sourceId" }
+                    slot.releaseIfInactive(active)
+                    slot.streams[job] = active
+                    active
+                }
+                // 实时订阅有独立引擎，长期收集期间可以继续调用插件的普通内容方法。
+                val session = openSession(plugin)
+                try {
+                    var invalidBatchReported = false
+                    session.runDanmakuStream(json.encodeToString(episode)) { raw ->
+                        val batch = runCatchingCancellable { json.decodeFromString<List<LiveDanmakuComment>>(raw) }
+                            .onFailure { failure ->
+                                // 同一次订阅中的错误批次可能持续到达，首条日志已能定位结构问题。
+                                if (!invalidBatchReported) {
+                                    logFailure("Plugin/$sourceId", failure) { "getDanmakuStream 返回的弹幕批次无法解析" }
+                                    invalidBatchReported = true
+                                }
+                            }.getOrNull()
+                        if (!batch.isNullOrEmpty()) emit(batch)
+                    }
+                } finally {
+                    session.close()
                 }
             } finally {
-                session.close()
+                withContext(NonCancellable) { slot.mutex.withLock { slot.streams.remove(job) } }
             }
-        } finally {
-            withContext(NonCancellable) { slot.mutex.withLock { slot.streams.remove(job) } }
         }
     }.flowOn(Dispatchers.IO).buffer(Channel.RENDEZVOUS)
 
@@ -382,41 +385,69 @@ class PluginContentService(
         timing: PluginCallTiming,
     ): String = withContext(Dispatchers.IO) {
         val pluginId = plugin.manifest.id
-        val slot = sessionSlot(pluginId)
-        val transient = slot.mutex.withLock {
-            timing.acquiredSessionLock()
-            check(!slot.closed) { "插件运行时已关闭" }
-            // 排队期间可能完成升级或禁用，使用当前激活实例的清单与入口。
-            val active = manager.installed(pluginId)
-            slot.releaseIfInactive(active)
-            checkNotNull(active) { "插件未安装：$pluginId" }
-            check(active.enabled) { "插件已禁用：$pluginId" }
-            validate?.invoke(active)
+        withActiveSlot(pluginId) { slot ->
+            val transient = slot.mutex.withLock {
+                timing.acquiredSessionLock()
+                check(!slot.closed) { "插件运行时已关闭" }
+                // 排队期间可能完成升级或禁用，使用当前激活实例的清单与入口。
+                val active = manager.installed(pluginId)
+                slot.releaseIfInactive(active)
+                checkNotNull(active) { "插件未安装：$pluginId" }
+                check(active.enabled) { "插件已禁用：$pluginId" }
+                validate?.invoke(active)
 
-            val reusable = slot.reusable?.session
-            timing.sessionReused = reusable != null
-            val session = reusable ?: openSession(active)
-            if (!session.hasInitializer) return@withLock session
+                val reusable = slot.reusable?.session
+                timing.sessionReused = reusable != null
+                val session = reusable ?: openSession(active)
+                if (!session.hasInitializer) return@withLock session
 
-            slot.reusable = ReusableSession(active, session)
-            try {
-                return@withContext session.call(method, args)
-            } catch (error: Throwable) {
-                // 超时或取消后仍可能有挂起的 JS 任务，重建会话时才能安全开始新调用。
-                if (error is CancellationException || error is PluginError.Timeout) slot.releaseReusable()
-                throw error
+                slot.reusable = ReusableSession(active, session)
+                try {
+                    return@withActiveSlot session.call(method, args)
+                } catch (error: Throwable) {
+                    // 超时或取消后仍可能有挂起的 JS 任务，重建会话时才能安全开始新调用。
+                    if (error is CancellationException || error is PluginError.Timeout) slot.releaseReusable()
+                    throw error
+                }
             }
-        }
-        try {
-            transient.call(method, args)
-        } finally {
-            transient.close()
+            try {
+                transient.call(method, args)
+            } finally {
+                transient.close()
+            }
         }
     }
 
-    private suspend fun sessionSlot(pluginId: String): SessionSlot = slotsLock.withLock {
-        check(!closed) { "插件运行时已关闭" }
-        slots.getOrPut(pluginId, ::SessionSlot)
+    private suspend fun <T> withActiveSlot(pluginId: String, block: suspend (SessionSlot) -> T): T = coroutineScope {
+        // 只取消当前插件调用的子协程，避免连带取消聚合搜索等调用方的其他任务。
+        val job = currentCoroutineContext().job
+        val slot = slotsLock.withLock {
+            check(!closed) { "插件运行时已关闭" }
+            check(pluginId !in removing) { "正在删除插件：$pluginId" }
+            slots.getOrPut(pluginId, ::SessionSlot).also { it.calls += job }
+        }
+        try {
+            block(slot)
+        } finally {
+            withContext(NonCancellable) { slotsLock.withLock { slot.calls.remove(job) } }
+        }
+    }
+
+    /** 暂停目标插件的新调用，等已排队和运行中的调用结束清理后，再删除它的持久数据。 */
+    internal suspend fun whilePluginStopped(pluginId: String, remove: suspend () -> Unit) {
+        val stopped = slotsLock.withLock {
+            check(!closed) { "插件运行时已关闭" }
+            check(removing.add(pluginId)) { "正在删除插件：$pluginId" }
+            slots.remove(pluginId)?.let { it to it.calls.toList() }
+        }
+        withContext(NonCancellable + Dispatchers.IO) {
+            try {
+                stopped?.let { (slot, calls) -> stopSlot(slot, calls) }
+                remove()
+            } finally {
+                slotsLock.withLock { removing.remove(pluginId) }
+            }
+        }
     }
 
     private suspend fun openSession(plugin: InstalledPlugin): PluginSession {
@@ -465,13 +496,18 @@ class PluginContentService(
     suspend fun close() = withContext(NonCancellable + Dispatchers.IO) {
         val snapshot = slotsLock.withLock {
             closed = true
-            slots.values.toList().also { slots.clear() }
+            slots.values.map { it to it.calls.toList() }.also { slots.clear() }
         }
-        for (slot in snapshot) {
-            slot.mutex.withLock {
-                slot.closed = true
-                slot.release()
-            }
+        for ((slot, calls) in snapshot) stopSlot(slot, calls)
+    }
+
+    private suspend fun stopSlot(slot: SessionSlot, calls: List<Job>) {
+        calls.forEach { it.cancel() }
+        // 调用退出时也要获取会话锁，等待期间保持锁空闲。
+        calls.joinAll()
+        slot.mutex.withLock {
+            slot.closed = true
+            slot.release()
         }
     }
 
@@ -479,6 +515,7 @@ class PluginContentService(
 
     private class SessionSlot {
         val mutex = Mutex()
+        val calls = mutableSetOf<Job>() // 由 slotsLock 保护，包含独立会话和复用会话的请求。
         val streams = mutableMapOf<Job, InstalledPlugin>()
         var reusable: ReusableSession? = null
         var closed = false

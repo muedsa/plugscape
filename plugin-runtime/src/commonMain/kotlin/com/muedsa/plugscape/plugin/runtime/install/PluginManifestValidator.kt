@@ -41,10 +41,14 @@ internal object PluginManifestValidator {
 
     private val ID_PATTERN = Regex("^[a-z0-9._-]{3,64}$")
 
-    fun validate(manifest: PluginManifest, packageRoot: Path, fileSystem: FileSystem) {
-        if (!ID_PATTERN.matches(manifest.id) || !isPortablePathComponent(manifest.id)) {
-            throw InstallException(InstallErrorCode.INVALID_PACKAGE, "invalid plugin id: ${manifest.id}")
+    fun validateId(pluginId: String) {
+        if (!ID_PATTERN.matches(pluginId) || !isPortablePathComponent(pluginId)) {
+            throw InstallException(InstallErrorCode.INVALID_PACKAGE, "invalid plugin id: $pluginId")
         }
+    }
+
+    fun validate(manifest: PluginManifest, packageRoot: Path, fileSystem: FileSystem) {
+        validateId(manifest.id)
         if (!isPortablePathComponent(manifest.version)) {
             throw InstallException(InstallErrorCode.INVALID_PACKAGE, "invalid plugin version")
         }

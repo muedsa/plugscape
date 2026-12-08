@@ -13,3 +13,6 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 delete:
 DELETE FROM favorite WHERE source_id = :source_id AND media_id = :media_id;
+
+deleteForSource:
+DELETE FROM favorite WHERE source_id = :source_id;

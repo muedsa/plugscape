@@ -18,6 +18,9 @@ interface PluginVersionStore {
     fun activate(record: PluginVersionRecord)
 
     fun remove(pluginId: String, installId: String)
+
+    /** 删除全部版本及同一仓库保存的插件关联记录。 */
+    fun removePlugin(pluginId: String)
 }
 
 @Serializable
@@ -64,6 +67,10 @@ class FilePluginVersionStore(
     override fun remove(pluginId: String, installId: String) {
         val updated = load().versions.filterNot { it.pluginId == pluginId && it.installId == installId }
         save(updated)
+    }
+
+    override fun removePlugin(pluginId: String) {
+        save(load().versions.filterNot { it.pluginId == pluginId })
     }
 
     private fun load(): PluginVersionSnapshot {

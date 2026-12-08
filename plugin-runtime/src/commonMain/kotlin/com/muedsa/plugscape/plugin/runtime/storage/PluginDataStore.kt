@@ -16,6 +16,8 @@ interface PluginDataStore {
     suspend fun read(pluginId: String): Map<String, String>
 
     suspend fun update(pluginId: String, transform: (Map<String, String>) -> Map<String, String>)
+
+    suspend fun clear(pluginId: String) = update(pluginId) { emptyMap() }
 }
 
 /** 普通键值、表单设置、凭据和 HTTP Cookie 各用独立命名空间。 */
@@ -25,6 +27,13 @@ class PluginDataStores(
     val secrets: PluginDataStore = MemoryPluginDataStore(),
     internal val cookies: PluginDataStore = MemoryPluginDataStore(),
 ) {
+    internal suspend fun clear(pluginId: String) {
+        storage.clear(pluginId)
+        settings.clear(pluginId)
+        secrets.clear(pluginId)
+        cookies.clear(pluginId)
+    }
+
     companion object {
         fun persistent(dataDir: String, secretProtection: PluginDataProtection): PluginDataStores {
             val directory = dataDir.toPath() / "plugin-data"
@@ -48,6 +57,10 @@ class MemoryPluginDataStore : PluginDataStore {
 
     override suspend fun update(pluginId: String, transform: (Map<String, String>) -> Map<String, String>) {
         lock.withLock { values[pluginId] = transform(values[pluginId].orEmpty()).toMap() }
+    }
+
+    override suspend fun clear(pluginId: String) {
+        lock.withLock { values.remove(pluginId) }
     }
 }
 
@@ -87,6 +100,20 @@ internal class FilePluginDataStore(
                     fileSystem.write(temporary) { write(encoded) }
                     fileSystem.atomicMove(temporary, path)
                 } finally {
+                    fileSystem.delete(temporary, mustExist = false)
+                }
+            }
+        }
+    }
+
+    override suspend fun clear(pluginId: String) = withContext(Dispatchers.IO) {
+        lock.withLock {
+            // 删除快照无需解密，凭据损坏或密钥遗失时依然可以卸载插件。
+            val path = pathFor(pluginId)
+            fileSystem.delete(path, mustExist = false)
+            // 进程可能在原子替换前退出，仅清理该插件残留的临时快照。
+            fileSystem.listOrNull(directory).orEmpty().forEach { temporary ->
+                if (temporary.name.startsWith("${path.name}.") && temporary.name.endsWith(".tmp")) {
                     fileSystem.delete(temporary, mustExist = false)
                 }
             }

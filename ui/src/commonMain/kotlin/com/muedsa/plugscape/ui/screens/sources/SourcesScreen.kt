@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,7 +14,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
@@ -24,16 +27,26 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.muedsa.plugscape.core.InstalledPlugin
 import com.muedsa.plugscape.core.SourceHealth
+import com.muedsa.plugscape.core.logFailure
+import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.ui.components.CompactPagePadding
 import com.muedsa.plugscape.ui.components.isCompactWindow
 import com.muedsa.plugscape.ui.components.rememberTvFocus
+import com.muedsa.plugscape.ui.components.requestFocusOnPlacement
+import kotlinx.coroutines.launch
 
 /** 展示已安装插件及其更新和健康状态。启停、浏览和安装操作通过回调交给宿主。 */
 @Composable
@@ -45,6 +58,7 @@ internal fun ColumnScope.SourcesScreen(
     isTv: Boolean,
     onToggleSource: (String, Boolean) -> Unit,
     onOpenSource: (String) -> Unit,
+    onRemoveSource: (suspend (InstalledPlugin) -> Unit)?,
     onCheckUpdates: () -> Unit,
     onInstall: (() -> Unit)?,
     onUpdateSource: ((String) -> Unit)?,
@@ -52,6 +66,12 @@ internal fun ColumnScope.SourcesScreen(
     onRebindSource: (String) -> Unit,
 ) {
     val compact = !isTv && isCompactWindow()
+    val scope = rememberCoroutineScope()
+    val checkUpdatesRequester = remember { FocusRequester() }
+    var restoreFocus by remember { mutableStateOf(false) }
+    var removal by remember { mutableStateOf<InstalledPlugin?>(null) }
+    var removing by remember { mutableStateOf(false) }
+    var removalFailed by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
             text = "已安装",
@@ -70,7 +90,11 @@ internal fun ColumnScope.SourcesScreen(
         Button(
             onClick = onCheckUpdates,
             enabled = !checkingUpdates,
-            modifier = Modifier.rememberTvFocus(isTv),
+            modifier = Modifier.rememberTvFocus(isTv).then(
+                if (restoreFocus && !checkingUpdates) {
+                    Modifier.requestFocusOnPlacement(checkUpdatesRequester) { restoreFocus = false }
+                } else Modifier,
+            ),
         ) {
             Text(if (checkingUpdates) "检查中…" else "检查更新")
         }
@@ -118,6 +142,13 @@ internal fun ColumnScope.SourcesScreen(
                     onRebind = if (source.manifest.id in rebindableSources) {
                         { onRebindSource(source.manifest.id) }
                     } else null,
+                    onRemove = if (onRemoveSource == null) null else {
+                        {
+                            removalFailed = false
+                            removal = source
+                        }
+                    },
+                    removeEnabled = !checkingUpdates,
                 )
             }
         }
@@ -129,6 +160,58 @@ internal fun ColumnScope.SourcesScreen(
             text = message,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.primary,
+        )
+    }
+
+    val selected = removal
+    if (selected != null && onRemoveSource != null) {
+        val cancelRequester = remember { FocusRequester() }
+        var focusCancel by remember { mutableStateOf(isTv) }
+        AlertDialog(
+            onDismissRequest = { if (!removing) removal = null },
+            title = { Text("删除插件？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("将删除「${selected.manifest.name}」的所有版本，并清理插件设置、登录数据、收藏、观看记录和首页订阅。")
+                    if (removalFailed) Text("清理未完成，请重试。", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !removing,
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    onClick = confirm@{
+                        if (removing) return@confirm
+                        removing = true
+                        removalFailed = false
+                        scope.launch {
+                            try {
+                                runCatchingCancellable { onRemoveSource(selected) }
+                                    .onSuccess {
+                                        removal = null
+                                        // 目标卡片已经移除，TV 将焦点交给页面顶部的可用操作。
+                                        restoreFocus = isTv
+                                    }.onFailure { error ->
+                                        logFailure("Plugin/${selected.manifest.id}", error) { "删除插件失败" }
+                                        removalFailed = true
+                                        focusCancel = isTv
+                                    }
+                            } finally {
+                                removing = false
+                            }
+                        }
+                    },
+                ) { Text(if (removing) "删除中…" else "删除") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !removing,
+                    onClick = { removal = null },
+                    modifier = if (focusCancel && !removing) {
+                        Modifier.requestFocusOnPlacement(cancelRequester) { focusCancel = false }
+                    } else Modifier,
+                ) { Text("取消") }
+            },
         )
     }
 }
@@ -143,15 +226,20 @@ private fun SourceRow(
     onOpen: () -> Unit,
     onUpdate: (() -> Unit)?,
     onRebind: (() -> Unit)?,
+    onRemove: (() -> Unit)?,
+    removeEnabled: Boolean,
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
-        Row(
+        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = if (compact) 12.dp else 18.dp, vertical = if (compact) 12.dp else 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.End,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            // 窄屏把操作放到下一行，留出完整宽度显示插件信息。
+            Column(modifier = if (compact) Modifier.fillMaxWidth() else Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = source.manifest.name,
@@ -203,19 +291,29 @@ private fun SourceRow(
                     }
                 }
             }
-            OutlinedButton(
-                onClick = onOpen,
-                enabled = source.enabled,
-                modifier = Modifier.rememberTvFocus(isTv),
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("进入")
+                OutlinedButton(
+                    onClick = onOpen,
+                    enabled = source.enabled,
+                    modifier = Modifier.rememberTvFocus(isTv),
+                ) { Text("进入") }
+                Switch(
+                    checked = source.enabled,
+                    onCheckedChange = onToggle,
+                    modifier = Modifier.rememberTvFocus(isTv),
+                )
+                if (onRemove != null) {
+                    TextButton(
+                        onClick = onRemove,
+                        enabled = removeEnabled,
+                        modifier = Modifier.rememberTvFocus(isTv),
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    ) { Text("删除") }
+                }
             }
-            Spacer(Modifier.width(8.dp))
-            Switch(
-                checked = source.enabled,
-                onCheckedChange = onToggle,
-                modifier = Modifier.rememberTvFocus(isTv),
-            )
         }
     }
 }

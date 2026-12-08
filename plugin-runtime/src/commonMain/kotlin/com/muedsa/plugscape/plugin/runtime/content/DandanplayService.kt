@@ -53,6 +53,9 @@ class DandanplayService internal constructor(
         bindings.update(key.sourceId) { it + (key.storedKey() to episodeId.toString()) }
     }
 
+    /** 手动匹配按插件保存。删除插件时移除对应绑定，弹幕缓存由作品和剧集共用。 */
+    internal suspend fun clearBindings(pluginId: String) = bindings.clear(pluginId)
+
     // 序列化组合键，避免插件自定义作品 ID 中的分隔符造成碰撞。
     private fun DandanplayBindingKey.storedKey(): String = json.encodeToString(listOf(mediaId, episode.value))
 

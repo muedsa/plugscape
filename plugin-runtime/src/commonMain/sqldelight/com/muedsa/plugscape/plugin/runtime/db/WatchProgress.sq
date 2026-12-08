@@ -26,6 +26,9 @@ deleteEpisode:
 DELETE FROM watch_progress
 WHERE source_id = :source_id AND media_id = :media_id AND progress_key = :progress_key;
 
+deleteForSource:
+DELETE FROM watch_progress WHERE source_id = :source_id;
+
 upsert:
 INSERT OR REPLACE INTO watch_progress (
   source_id, media_id, progress_key, episode_id, line_id, canonical_episode_id, source_name, media_title, cover_url, subtitle,

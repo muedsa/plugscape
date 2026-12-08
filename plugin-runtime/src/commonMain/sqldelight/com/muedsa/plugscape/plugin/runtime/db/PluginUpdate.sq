@@ -6,3 +6,6 @@ upsertPlugin:
 INSERT OR REPLACE INTO plugin_update_state(
   plugin_id, latest_version, latest_url, latest_integrity, source_kind, source_url, source_ref, last_checked_at
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+
+deletePlugin:
+DELETE FROM plugin_update_state WHERE plugin_id = ?;

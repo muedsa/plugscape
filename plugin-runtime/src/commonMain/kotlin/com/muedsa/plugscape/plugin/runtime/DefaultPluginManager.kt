@@ -22,6 +22,8 @@ import com.muedsa.plugscape.plugin.runtime.install.packageRelativePath
 import com.muedsa.plugscape.plugin.runtime.storage.FilePluginDataStore
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import okio.FileSystem
@@ -49,6 +51,7 @@ class DefaultPluginManager(
 ) : PluginManager {
 
     private val pluginState = FilePluginDataStore(dataDir.toPath() / "plugin-state", fileSystem = fileSystem)
+    private val stateLock = Mutex()
     private val installer = PluginInstaller(
         dataDir = dataDir,
         store = store,
@@ -109,9 +112,21 @@ class DefaultPluginManager(
 
     fun installer(): PluginInstaller = installer
 
+    internal suspend fun uninstall(pluginId: String, clearData: suspend () -> Unit) {
+        stateLock.withLock {
+            installer.uninstall(pluginId) {
+                clearData()
+                pluginState.clear(pluginId)
+            }
+        }
+    }
+
     override suspend fun setEnabled(pluginId: String, enabled: Boolean) {
-        pluginState.update(pluginId) { state ->
-            if (enabled) state - "disabled" else state + ("disabled" to "true")
+        stateLock.withLock {
+            if (activeRecord(pluginId) == null) return@withLock
+            pluginState.update(pluginId) { state ->
+                if (enabled) state - "disabled" else state + ("disabled" to "true")
+            }
         }
     }
 

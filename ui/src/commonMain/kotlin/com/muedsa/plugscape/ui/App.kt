@@ -96,6 +96,7 @@ fun App(
     phoneTextInput: PhoneTextInput? = null,
     dandanplayGateway: DandanplayGateway? = null,
     desktopPlaybackConfig: DesktopPlaybackConfig? = null,
+    onRemoveSource: (suspend (InstalledPlugin) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val currentPageGateway by rememberUpdatedState(pageGateway)
@@ -232,6 +233,7 @@ fun App(
                                 isTv = isTv,
                                 onToggleSource = onToggleSource,
                                 onOpenSource = ::openSource,
+                                onRemoveSource = onRemoveSource,
                                 onCheckUpdates = onCheckUpdates,
                                 onInstall = openInstall,
                                 onUpdateSource = onUpdateSource?.let { update ->

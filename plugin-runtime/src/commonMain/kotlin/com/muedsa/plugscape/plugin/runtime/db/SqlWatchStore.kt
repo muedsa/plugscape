@@ -18,6 +18,7 @@ import kotlin.time.Clock
 class SqlWatchStore(
     private val database: PluginDatabase,
     private val imageProtection: PluginDataProtection? = null,
+    private val requireInstalledSource: Boolean = false,
     private val nowMillis: () -> Long = { Clock.System.now().toEpochMilliseconds() },
 ) : WatchStore {
     override fun recent(limit: Long): Flow<List<RecentMedia>> = database.watchProgressQueries
@@ -47,6 +48,10 @@ class SqlWatchStore(
             val queries = database.watchProgressQueries
             val canonicalEpisodeId = episode.canonicalEpisodeId?.takeIf(String::isNotBlank)
             queries.transaction {
+                // 播放页退出时仍可能提交最后一次进度。与安装记录的删除共用数据库事务边界。
+                if (requireInstalledSource && database.pluginVersionQueries.countActive(media.sourceId).executeAsOne() == 0L) {
+                    return@transaction
+                }
                 queries.upsert(
                     source_id = media.sourceId,
                     media_id = media.mediaId,
