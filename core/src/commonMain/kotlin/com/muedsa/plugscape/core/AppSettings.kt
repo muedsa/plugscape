@@ -17,6 +17,7 @@ data class AppSettings(
     val globalSearch: Boolean = true,
     val developerMode: Boolean = false,
     val autoCheckUpdates: Boolean = true,
+    val autoCheckAppUpdates: Boolean = true,
     val allowBetaUpdates: Boolean = false,
     val httpDebugLogging: Boolean = false,
     val githubAcceleratorEnabled: Boolean = false,

@@ -3,6 +3,7 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Android 17+ 在电视接收手机关键词时，按需请求局域网访问。 -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 
@@ -35,6 +36,17 @@
             android:supportsRtl="true"
             android:theme="@style/Theme.Plugscape"
             android:usesCleartextTraffic="true">
+        <!-- 更新文件只通过一次性读权限交给系统安装器。 -->
+        <provider
+                android:name="androidx.core.content.FileProvider"
+                android:authorities="${applicationId}.app-updates"
+                android:exported="false"
+                android:grantUriPermissions="true">
+            <meta-data
+                    android:name="android.support.FILE_PROVIDER_PATHS"
+                    android:resource="@xml/app_update_paths" />
+        </provider>
+
         <!-- 横竖屏切换时由当前 Activity 处理尺寸变化，让 Compose 保留导航栈和正在播放的会话。 -->
         <activity
                 android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"

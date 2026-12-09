@@ -43,6 +43,7 @@ class DesktopSettingsStore(private val file: File) {
                 maxStepsMillions = properties.getProperty("plugin.maxStepsMillions")?.toIntOrNull(),
             ),
             autoCheckUpdates = properties.getProperty("update.autoCheck", "true").toBoolean(),
+            autoCheckAppUpdates = properties.getProperty("update.appAutoCheck", "true").toBoolean(),
             allowBetaUpdates = properties.getProperty("update.allowBeta", "false").toBoolean(),
             httpDebugLogging = properties.getProperty("network.httpDebugLogging", "false").toBoolean(),
             githubAcceleratorEnabled = properties.getProperty("accelerator.github", "false").toBoolean(),
@@ -75,6 +76,7 @@ class DesktopSettingsStore(private val file: File) {
             setProperty("plugin.executionTimeoutSeconds", settings.pluginExecution.timeoutSeconds.toString())
             setProperty("plugin.maxStepsMillions", settings.pluginExecution.maxStepsMillions.toString())
             setProperty("update.autoCheck", settings.autoCheckUpdates.toString())
+            setProperty("update.appAutoCheck", settings.autoCheckAppUpdates.toString())
             setProperty("update.allowBeta", settings.allowBetaUpdates.toString())
             setProperty("network.httpDebugLogging", settings.httpDebugLogging.toString())
             setProperty("accelerator.github", settings.githubAcceleratorEnabled.toString())

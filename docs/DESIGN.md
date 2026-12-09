@@ -54,6 +54,12 @@ flowchart LR
 
 应用方法的参数和结果跨 JSON 边界。宿主原生 API 还支持 `Uint8Array` 和文档、描述集、连接句柄。应用可分别限制每阶段执行时限和 JS 步数，慢调用日志按排队、入口加载、初始化、执行、结果解码和 HTTP 记录耗时。 [插件会话](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/PluginSession.kt) · [原生桥](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/PluginNativeBridge.kt)
 
+## 应用更新
+
+宿主查询 `muedsa/plugscape` 的官方 GitHub Release API。正式发行版使用 `app-vX.Y.Z` 标签，按 SemVer 查找比本机版本更新的发行版。Android 和 Windows x64 优先选择包含对应安装包的版本。应用更新使用独立的检查开关和界面状态。 [应用更新服务](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/update/AppUpdateService.kt)
+
+应用安装包复用插件下载器的流式写入和进度回调。附件可使用设置中的 GitHub 加速，代理下载失败时尝试直连。文件按官方 API 给出的大小和 SHA-256 校验后进入更新缓存，交给系统安装器前再次校验。Android 还检查 APK 的应用标识、版本、版本编号及签名兼容性。Windows x64 通过 `msiexec` 打开安装器。缺少可校验的对应附件时，界面提供官方发布页。 [流式下载](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/install/PackageFileTransfer.kt) · [Android 安装交接](../androidApp/src/main/kotlin/com/muedsa/plugscape/AndroidAppUpdate.kt) · [桌面安装交接](../desktopApp/src/main/kotlin/com/muedsa/plugscape/DesktopAppUpdate.kt)
+
 ## 网络、设置与交互页面
 
 SDK 的 HTTP 客户端使用 Ktor，插件 Cookie 按 ID、域和路径隔离并加密持久化。默认跟随重定向，可读取手动重定向首跳。宿主桥负责检查 `network`、`storage` 和 `secrets`。通过桥访问原生 DOM、加解密、压缩和 Protobuf，可减少大包解析和 JS 解释执行开销。图片加载与播放器请求使用各自的客户端和请求配置。 [宿主 API](PLUGIN_HOST_API.md) · [原生数据 API](PLUGIN_NATIVE_API.md)
@@ -90,6 +96,7 @@ flowchart LR
 | --- | --- |
 | 安装记录、更新候选、收藏及观看进度 | SQLDelight 生成的 SQLite 数据库 `plugscape.db` |
 | 应用设置 | Android SharedPreferences，桌面 `settings.properties` |
+| 已下载的应用更新 | Android 应用缓存内的 `app-updates/`，Windows 数据目录下的 `cache/app-updates/`。检查更新时回收已安装版本及更早版本的安装包 |
 | 已安装包 | `plugins/<id>/versions/<version>-<hash>/` |
 | 插件普通数据 | `plugin-data/storage/` 的 JSON 快照 |
 | 插件设置、凭据和 Cookie | `plugin-data/settings/`、`plugin-data/secrets/` 和 `plugin-data/cookies/` 的加密快照 |
@@ -103,6 +110,17 @@ Windows 数据目录为 `%APPDATA%\Plugscape`，凭据使用当前用户的 DPAP
 ## 构建与发布
 
 Gradle 将 `sdk/dist/index.js` 嵌入 App。Android CI 构建 Debug APK，桌面 CI 验证 Kotlin 和 Windows 分发目录。SDK 工作流对相关改动执行构建、类型检查及测试，`sdk-v<版本>` 标签触发 SDK 与同版测试工具发布到 GitHub Packages。 [Android 工作流](../.github/workflows/android.yml) · [桌面工作流](../.github/workflows/desktop.yml) · [SDK 工作流](../.github/workflows/sdk.yml)
+
+### 应用正式发版
+
+1. 更新 `gradle.properties` 中的 `plugscape.appVersion`，使用 `X.Y.Z` 格式。将 `plugscape.androidVersionCode` 增加到高于此前应用发行版的整数。Android 的版本名称、桌面安装包版本和应用内版本都由这些属性生成。 [版本属性](../gradle.properties)
+2. 在 GitHub Actions Secrets 中配置 `ANDROID_RELEASE_KEYSTORE_BASE64`、`ANDROID_RELEASE_KEYSTORE_PASSWORD`、`ANDROID_RELEASE_KEY_ALIAS` 和 `ANDROID_RELEASE_KEY_PASSWORD`。密钥库使用 Base64 编码，签名证书须与已分发的正式 APK 兼容。本地 Release 构建仍可读取 `keystore.properties`。
+3. 为对应提交推送与版本一致的 `app-vX.Y.Z` 标签。工作流校验版本与 Android 版本编号，构建并验证签名 APK，同时构建 Windows x64 MSI。两份文件都生成后，工作流创建 GitHub Release 并上传以下附件。 [应用发版工作流](../.github/workflows/release-app.yml)
+
+| 平台 | 附件名称 |
+| --- | --- |
+| Android 手机及 TV | `plugscape-android-X.Y.Z.apk` |
+| Windows x64 | `plugscape-windows-x64-X.Y.Z.msi` |
 
 ## 弹幕依赖的来源与构建
 

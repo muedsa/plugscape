@@ -17,6 +17,16 @@ Plugscape 是一款使用 Kotlin Multiplatform 和 Compose Multiplatform 构建�
 
 **播放与弹幕** 在设置里可调整自动跳过片段、弹幕字号、屏占比、透明度及上下留白。弹弹play 来源可在播放控制层手动选择剧集，纠正后会记住匹配。
 
+## 应用安装与更新
+
+Android 手机和 TV 共用 APK，Windows x64 使用 MSI。首次安装或从早期版本过渡时，请手动安装支持应用更新的正式版。 [Plugscape GitHub Releases](https://github.com/muedsa/plugscape/releases)
+
+打开「设置 → 应用更新」可查看当前版本、检查更新和阅读发行说明。自动检查默认开启，可在同一处关闭。应用启动约一分钟后检查一次，持续运行时每 12 小时再检查。下载与安装由用户确认。
+
+- Android 手机和 TV 下载并校验 APK 后，由系统安装器完成升级。首次安装时若系统要求授权，允许 Plugscape 安装应用后返回弹窗，点击「继续安装」。
+- Windows x64 下载并校验 MSI 后，打开 Windows Installer 并退出当前的 Plugscape。安装完成后重新启动即可看到新版本。
+- Linux 和 macOS 可检查版本、查看更新说明并打开官方发布页。
+
 ## 桌面端播放依赖
 
 Plugscape 桌面版使用 libmpv 播放视频，要求客户端 ABI 2（mpv 0.35 或更新版本）。
@@ -117,6 +127,8 @@ Windows 可用以下命令生成 x64 桌面分发目录。Gradle 自动从仓库
 ~~~powershell
 .\gradlew.bat :desktopApp:createDistributable --no-configuration-cache
 ~~~
+
+正式发行版的版本号、签名配置和附件命名见系统设计中的发布流程。 [构建与发布](docs/DESIGN.md#构建与发布)
 
 ### 测试
 

@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.muedsa.plugscape.core.AppSettings
+import com.muedsa.plugscape.core.AppUpdateGateway
 import com.muedsa.plugscape.core.DanmakuSettings
 import com.muedsa.plugscape.core.DesktopPlaybackSettings
 import com.muedsa.plugscape.core.PluginExecutionSettings
@@ -47,6 +48,7 @@ import kotlin.math.roundToInt
 internal fun ColumnScope.SettingsScreen(
     settings: AppSettings,
     isTv: Boolean,
+    appUpdater: AppUpdateGateway?,
     onUpdateSettings: (AppSettings.() -> AppSettings) -> Unit,
 ) {
     var saveError by remember { mutableStateOf<String?>(null) }
@@ -67,6 +69,15 @@ internal fun ColumnScope.SettingsScreen(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        appUpdater?.let { updater ->
+            Text("应用更新", style = MaterialTheme.typography.titleMedium)
+            AppUpdateControl(updater, isTv)
+            SettingSwitch("启动后自动检查应用更新", settings.autoCheckAppUpdates, isTv) {
+                update { copy(autoCheckAppUpdates = it) }
+            }
+            Spacer(Modifier.height(4.dp))
+        }
+
         Text("播放", style = MaterialTheme.typography.titleMedium)
         SettingSwitch("自动跳过片段", settings.skipSegmentsEnabled, isTv) {
             update { copy(skipSegmentsEnabled = it) }
@@ -124,8 +135,8 @@ internal fun ColumnScope.SettingsScreen(
         }
 
         Spacer(Modifier.height(4.dp))
-        Text("更新", style = MaterialTheme.typography.titleMedium)
-        SettingSwitch("启动后自动检查更新", settings.autoCheckUpdates, isTv) {
+        Text("插件更新", style = MaterialTheme.typography.titleMedium)
+        SettingSwitch("启动后自动检查插件更新", settings.autoCheckUpdates, isTv) {
             update { copy(autoCheckUpdates = it) }
         }
         SettingSwitch("接收 NPM 测试版（beta）", settings.allowBetaUpdates, isTv) {

@@ -128,17 +128,18 @@ internal class PublicReleaseProvider(
 }
 
 @Serializable
-private data class ReleaseItem(
+internal data class ReleaseItem(
     val id: Long,
     @SerialName("tag_name") val tag: String,
     @SerialName("name") val title: String? = null,
     @SerialName("prerelease") val preRelease: Boolean? = null,
     val draft: Boolean? = null,
     val assets: List<AssetItem>? = null,
+    val body: String? = null,
 )
 
 @Serializable
-private data class AssetItem(
+internal data class AssetItem(
     val id: Long? = null,
     val name: String,
     @SerialName("browser_download_url") val downloadUrl: String,

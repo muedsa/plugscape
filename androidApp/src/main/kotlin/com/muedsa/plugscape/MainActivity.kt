@@ -46,6 +46,8 @@ import com.muedsa.plugscape.plugin.runtime.install.NpmUpdateChecker
 import com.muedsa.plugscape.plugin.runtime.install.PluginInstallService
 import com.muedsa.plugscape.plugin.runtime.install.ReleasePluginService
 import com.muedsa.plugscape.plugin.runtime.install.SqlPluginVersionStore
+import com.muedsa.plugscape.plugin.runtime.update.AppUpdateService
+import com.muedsa.plugscape.plugin.runtime.update.AppUpdateTarget
 import com.muedsa.plugscape.plugin.runtime.update.CoroutineUpdateScheduler
 import com.muedsa.plugscape.plugin.runtime.update.PluginUpdateCoordinator
 import com.muedsa.plugscape.plugin.runtime.update.ReleaseUpdateChecker
@@ -106,6 +108,14 @@ class MainActivity : ComponentActivity() {
         val httpClientFactory = { createAppHttpClient { settingsState.value.httpDebugLogging } }
         // 安装和更新共用同一个客户端，随发行版服务一起释放。插件会话各自拥有客户端与 Cookie。
         val installHttpClient = httpClientFactory()
+        val appUpdater = AppUpdateService(
+            currentVersion = BuildConfig.VERSION_NAME,
+            target = AppUpdateTarget.ANDROID,
+            client = installHttpClient,
+            cacheDir = File(cacheDir, "app-updates").absolutePath,
+            accelerator = { settingsState.value.toAccelerator() },
+            handOff = { path, version -> openAppUpdateInstaller(path, version) },
+        )
         val npmRegistry = NpmRegistryClient(installHttpClient)
         val manager = DefaultPluginManager(
             dataDir = filesDir.absolutePath,
@@ -285,6 +295,7 @@ class MainActivity : ComponentActivity() {
                 checkingUpdates = checksInProgress > 0,
                 updateMessage = message,
                 settings = settings,
+                appUpdater = appUpdater,
                 onRemoveSource = { source ->
                     val pluginId = source.manifest.id
                     uninstaller.uninstall(pluginId, contentService) {

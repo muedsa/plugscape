@@ -24,7 +24,7 @@ internal suspend fun HttpResponse.copyBoundedBodyTo(
     sink: BufferedSink,
     limit: Long,
     onBytesCopied: ((Long) -> Unit)? = null,
-) {
+): Long {
     if (contentLength()?.let { it > limit } == true) throw ResponseBodyTooLarge(limit)
     val channel = bodyAsChannel()
     val buffer = ByteArray(8 * 1024)
@@ -33,7 +33,7 @@ internal suspend fun HttpResponse.copyBoundedBodyTo(
         val count = channel.readAvailable(buffer, 0, minOf(buffer.size.toLong(), remaining + 1).toInt())
         if (count < 0) {
             channel.closedCause?.let { throw it }
-            return
+            return limit - remaining
         }
         if (count > remaining) throw ResponseBodyTooLarge(limit)
         sink.write(buffer, 0, count)

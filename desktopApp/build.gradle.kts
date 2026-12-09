@@ -46,6 +46,14 @@ compose.resources {
 val isWindows = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
 val isX64 = System.getProperty("os.arch").lowercase() in setOf("amd64", "x86_64")
 val desktopResources = layout.buildDirectory.dir("generated/desktopAppResources")
+val appVersion = providers.gradleProperty("plugscape.appVersion").get()
+
+// 开发运行和安装包从同一资源读取版本，避免打包元数据与更新检查使用不同值。
+tasks.processResources {
+    val versionProperties = mapOf("appVersion" to appVersion)
+    inputs.properties(versionProperties)
+    filesMatching("plugscape-version.properties") { expand(versionProperties) }
+}
 
 if (isWindows) {
     val mpvResources = tasks.register<Sync>("prepareWindowsMpvResources") {
@@ -85,7 +93,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Deb)
             packageName = "Plugscape"
-            packageVersion = "1.0.0"
+            packageVersion = appVersion
             vendor = "MUEDSA"
             if (isWindows) appResourcesRootDir.set(desktopResources)
             // 运行镜像保留媒体转发、JDBC、本地日志和 JNA 所需的模块。

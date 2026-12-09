@@ -1,0 +1,195 @@
+name: 发布 Plugscape 应用
+
+on:
+  push:
+    tags: ['app-v*']
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: app-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: 校验 App 发布版本
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 校验标签和 Android 版本编号
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^plugscape\.appVersion=//p' gradle.properties | tr -d '\r')
+          code=$(sed -n 's/^plugscape\.androidVersionCode=//p' gradle.properties | tr -d '\r')
+          version_pattern='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
+          code_pattern='^[1-9][0-9]{0,9}$'
+          if [[ ! "$version" =~ ^${version_pattern}$ || "$GITHUB_REF_NAME" != "app-v$version" ]]; then
+            printf '%s\n' "App 标签必须为 app-vX.Y.Z，且与 gradle.properties 的版本一致。" >&2
+            exit 1
+          fi
+          if [[ ! "$code" =~ $code_pattern ]] || (( code > 2100000000 )); then
+            printf '%s\n' "Android 版本编号必须是 1 到 2100000000 之间的整数。" >&2
+            exit 1
+          fi
+
+          # 对照已有的应用标签，避免 Release 发布了无法覆盖升级的 APK。
+          while IFS= read -r tag; do
+            if [[ "$tag" == "$GITHUB_REF_NAME" || ! "$tag" =~ ^app-v${version_pattern}$ ]]; then
+              continue
+            fi
+            previous=$(git show "$tag:gradle.properties" | sed -n 's/^plugscape\.androidVersionCode=//p' | tr -d '\r')
+            if [[ ! "$previous" =~ $code_pattern ]] || (( code <= previous )); then
+              printf '%s\n' "Android 版本编号应高于 $tag 的编号。" >&2
+              exit 1
+            fi
+          done < <(git tag --list 'app-v*')
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
+  android:
+    name: 构建正式 Android APK
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - uses: pnpm/action-setup@v6
+        with:
+          cache: true
+
+      - name: 构建内嵌 SDK
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm -C sdk build
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: zulu
+          java-version: '21'
+
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platforms;android-37.0 build-tools;36.0.0'
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: 签名构建并验证 APK
+        env:
+          APP_VERSION: ${{ needs.version.outputs.version }}
+          GPR_USER: ${{ github.actor }}
+          GPR_KEY: ${{ secrets.GITHUB_TOKEN }}
+          PLUGSCAPE_ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          PLUGSCAPE_ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+          PLUGSCAPE_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+          PLUGSCAPE_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${PLUGSCAPE_ANDROID_KEYSTORE_BASE64:?请配置 Android Release 签名文件}"
+          store=$(mktemp "$RUNNER_TEMP/plugscape-keystore-XXXXXX")
+          trap 'rm -f "$store"' EXIT
+          printf '%s' "$PLUGSCAPE_ANDROID_KEYSTORE_BASE64" | base64 --decode > "$store"
+          export PLUGSCAPE_ANDROID_STORE_FILE="$store"
+          bash ./gradlew --console=plain --no-configuration-cache :androidApp:assembleRelease
+          apk="androidApp/build/outputs/apk/release/plugscape-$APP_VERSION-release.apk"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$apk"
+          mkdir -p release-dist
+          cp "$apk" "release-dist/plugscape-android-$APP_VERSION.apk"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-android
+          path: release-dist/plugscape-android-*.apk
+          if-no-files-found: error
+
+  windows:
+    name: 构建 Windows x64 MSI
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - uses: pnpm/action-setup@v6
+        with:
+          cache: true
+
+      - name: 构建内嵌 SDK
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm -C sdk build
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: zulu
+          java-version: '21'
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: 构建 MSI
+        env:
+          APP_VERSION: ${{ needs.version.outputs.version }}
+          GPR_USER: ${{ github.actor }}
+          GPR_KEY: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          .\gradlew.bat --console=plain --no-configuration-cache :desktopApp:packageReleaseMsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path release-dist | Out-Null
+          $msi = "desktopApp/build/compose/binaries/main-release/msi/Plugscape-$env:APP_VERSION.msi"
+          Copy-Item -LiteralPath $msi -Destination "release-dist/plugscape-windows-x64-$env:APP_VERSION.msi"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-windows
+          path: release-dist/plugscape-windows-x64-*.msi
+          if-no-files-found: error
+
+  publish:
+    name: 发布 GitHub Release 附件
+    needs: [version, android, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-android
+          path: release-dist
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-windows
+          path: release-dist
+
+      - name: 创建正式发行版
+        env:
+          APP_VERSION: ${{ needs.version.outputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            "release-dist/plugscape-android-$APP_VERSION.apk" \
+            "release-dist/plugscape-windows-x64-$APP_VERSION.msi" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --latest \
+            --title "Plugscape $APP_VERSION"

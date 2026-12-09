@@ -38,6 +38,8 @@ import com.muedsa.plugscape.plugin.runtime.install.PluginInstallService
 import com.muedsa.plugscape.plugin.runtime.install.ReleasePluginService
 import com.muedsa.plugscape.plugin.runtime.install.SqlPluginVersionStore
 import com.muedsa.plugscape.plugin.runtime.storage.PluginDataStores
+import com.muedsa.plugscape.plugin.runtime.update.AppUpdateService
+import com.muedsa.plugscape.plugin.runtime.update.AppUpdateTarget
 import com.muedsa.plugscape.plugin.runtime.update.CoroutineUpdateScheduler
 import com.muedsa.plugscape.plugin.runtime.update.PluginUpdateCoordinator
 import com.muedsa.plugscape.plugin.runtime.update.ReleaseUpdateChecker
@@ -118,6 +120,23 @@ fun main() {
             }
         }
         val scope = rememberCoroutineScope()
+        val appUpdater = remember {
+            val target = desktopUpdateTarget()
+            AppUpdateService(
+                currentVersion = desktopAppVersion(),
+                target = target,
+                client = installHttpClient,
+                cacheDir = "$dataDir/cache/app-updates",
+                accelerator = { settingsState.value.toAccelerator() },
+                handOff = if (target == AppUpdateTarget.WINDOWS_X64) {
+                    { path, _ ->
+                        val handoff = openWindowsAppInstaller(path)
+                        exitApplication()
+                        handoff
+                    }
+                } else null,
+            )
+        }
         val settings by settingsState.collectAsState()
         var sources by remember { mutableStateOf(manager.installed()) }
         var updates by remember { mutableStateOf(coordinator.availableUpdates(sources)) }
@@ -218,6 +237,7 @@ fun main() {
                 checkingUpdates = checksInProgress > 0,
                 updateMessage = message,
                 settings = settings,
+                appUpdater = appUpdater,
                 onRemoveSource = { source ->
                     val pluginId = source.manifest.id
                     uninstaller.uninstall(pluginId, contentService) {

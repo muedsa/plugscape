@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.muedsa.plugscape.core.AppSettings
+import com.muedsa.plugscape.core.AppUpdateGateway
 import com.muedsa.plugscape.core.DandanplayGateway
 import com.muedsa.plugscape.core.EpisodeProgress
 import com.muedsa.plugscape.core.FavoriteStore
@@ -72,7 +73,11 @@ import com.muedsa.plugscape.ui.screens.sources.PluginInstallOperation
 import com.muedsa.plugscape.ui.screens.sources.PluginZipImport
 import com.muedsa.plugscape.ui.screens.sources.SourcesScreen
 import com.muedsa.plugscape.ui.theme.PlugscapeTheme
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * 共享界面入口，统一应用 [PlugscapeTheme]、一级导航、插件浏览和媒体页面。
@@ -88,6 +93,7 @@ fun App(
     checkingUpdates: Boolean = false,
     updateMessage: String? = null,
     settings: AppSettings = AppSettings(),
+    appUpdater: AppUpdateGateway? = null,
     onToggleSource: (String, Boolean) -> Unit = { _, _ -> },
     onCheckUpdates: () -> Unit = {},
     onPickPluginZip: (() -> Unit)? = null,
@@ -111,6 +117,15 @@ fun App(
     onSetSourceGlobalSearch: (suspend (String, Boolean) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
+    LaunchedEffect(appUpdater, settings.autoCheckAppUpdates) {
+        if (appUpdater == null || !settings.autoCheckAppUpdates) return@LaunchedEffect
+        // 应用更新与插件调度独立，后台只检查可用版本，随当前宿主生命周期停止。
+        delay(60.seconds)
+        while (isActive) {
+            appUpdater.check()
+            delay(12.hours)
+        }
+    }
     val currentPageGateway by rememberUpdatedState(pageGateway)
     val pluginSettingWrites = remember(scope) { PluginSettingWrites(scope) { currentPageGateway } }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -331,7 +346,7 @@ fun App(
                                 active = baseActive && installRequest == null,
                             )
 
-                            AppTab.SETTINGS -> SettingsScreen(settings, isTv, onUpdateSettings)
+                            AppTab.SETTINGS -> SettingsScreen(settings, isTv, appUpdater, onUpdateSettings)
                         }
                     }
                     if (isTv) {

@@ -2,13 +2,11 @@ package com.muedsa.plugscape.ui.screens.sources
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -26,6 +24,7 @@ import com.muedsa.plugscape.core.InstalledPlugin
 import com.muedsa.plugscape.core.PluginInstallProgress
 import com.muedsa.plugscape.core.PluginInstallProgressListener
 import com.muedsa.plugscape.core.runCatchingCancellable
+import com.muedsa.plugscape.ui.components.InstallProgressIndicator
 import com.muedsa.plugscape.ui.components.rememberTvFocus
 import com.muedsa.plugscape.ui.components.requestFocusOnPlacement
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -166,23 +165,14 @@ internal fun PluginInstallAlertDialog(
 
 @Composable
 private fun PluginInstallProgressIndicator(progress: PluginInstallProgress) {
-    val percent = (progress as? PluginInstallProgress.Downloading)?.percent
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = when (progress) {
-                PluginInstallProgress.ReadingZip -> "正在读取 ZIP 文件…"
-                PluginInstallProgress.ResolvingPackage -> "正在查询安装包…"
-                is PluginInstallProgress.Downloading -> "正在下载安装包…"
-                PluginInstallProgress.PreparingPackage -> "正在解包并校验…"
-                PluginInstallProgress.ActivatingPlugin -> "正在校验入口并激活版本…"
-            },
-            modifier = Modifier.weight(1f),
-        )
-        if (percent != null) Text("$percent%")
-    }
-    if (percent != null) {
-        LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.fillMaxWidth())
-    } else {
-        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-    }
+    InstallProgressIndicator(
+        label = when (progress) {
+            PluginInstallProgress.ReadingZip -> "正在读取 ZIP 文件…"
+            PluginInstallProgress.ResolvingPackage -> "正在查询安装包…"
+            is PluginInstallProgress.Downloading -> "正在下载安装包…"
+            PluginInstallProgress.PreparingPackage -> "正在解包并校验…"
+            PluginInstallProgress.ActivatingPlugin -> "正在校验入口并激活版本…"
+        },
+        percent = (progress as? PluginInstallProgress.Downloading)?.percent,
+    )
 }

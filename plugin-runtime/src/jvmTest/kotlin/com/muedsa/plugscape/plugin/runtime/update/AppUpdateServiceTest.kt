@@ -1,0 +1,250 @@
+package com.muedsa.plugscape.plugin.runtime.update
+
+import com.muedsa.plugscape.core.AppUpdatePhase
+import com.muedsa.plugscape.plugin.runtime.AcceleratorSettings
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpHeaders
+import io.ktor.http.headersOf
+import io.ktor.utils.io.ByteChannel
+import io.ktor.utils.io.writeFully
+import java.io.File
+import java.nio.file.Files
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okio.ByteString.Companion.toByteString
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class AppUpdateServiceTest {
+
+    @Test
+    fun selectsNewestCompatibleStableAppReleaseAcrossPages() = runBlocking {
+        val android = attachment("1.10.0")
+        val client = HttpClient(MockEngine { request ->
+            when (request.url.toString()) {
+                releasesPage(1) -> respond(
+                    """
+                    [
+                      {"id":1,"tag_name":"sdk-v99.0.0"},
+                      {"id":2,"tag_name":"app-v10.0.0","draft":true,"assets":[${attachment("10.0.0")}]},
+                      {"id":3,"tag_name":"app-v9.0.0","prerelease":true,"assets":[${attachment("9.0.0")}]},
+                      {"id":4,"tag_name":"app-v8.0.0-beta.1","assets":[${attachment("8.0.0-beta.1")}]},
+                      {"id":5,"tag_name":"app-v7.0.0","assets":[${attachment("7.0.0", WINDOWS)}]},
+                      {"id":6,"tag_name":"app-v1.0.0","assets":[${attachment("1.0.0")}]},
+                      {"id":7,"tag_name":"app-v1.9.0","assets":[${attachment("1.9.0")}]}
+                    ]
+                    """.trimIndent(),
+                    headers = headersOf(HttpHeaders.Link, "<${releasesPage(2)}>; rel=\"next\""),
+                )
+                releasesPage(2) -> respond(
+                    """[{"id":8,"tag_name":"app-v1.10.0","body":"更新说明","assets":[$android]}]""",
+                )
+                else -> error("检查版本时请求了非预期地址 ${request.url}")
+            }
+        })
+        withUpdater(client) { updater, _ ->
+            updater.check()
+
+            assertEquals(AppUpdatePhase.AVAILABLE, updater.state.value.phase)
+            val release = assertNotNull(updater.state.value.release)
+            assertEquals("1.10.0", release.version)
+            assertEquals("更新说明", release.notes)
+            assertEquals("$RELEASES/tag/app-v1.10.0", release.pageUrl)
+            assertEquals(PACKAGE.size.toLong(), release.packageSize)
+        }
+    }
+
+    @Test
+    fun exposesOfficialReleasePageWhenAttachmentCannotBeVerifiedOrInstalled() = runBlocking {
+        for (target in listOf(AppUpdateTarget.ANDROID, AppUpdateTarget.MANUAL)) {
+            val asset = when (target) {
+                AppUpdateTarget.ANDROID -> attachment(VERSION, digest = null)
+                else -> attachment(VERSION)
+            }
+            val client = HttpClient(MockEngine { request ->
+                assertEquals(releasesPage(1), request.url.toString())
+                respond(releaseList(asset))
+            })
+            withUpdater(client, target = target) { updater, cache ->
+                updater.check()
+                updater.download()
+                updater.install()
+
+                assertEquals(AppUpdatePhase.AVAILABLE, updater.state.value.phase)
+                val release = assertNotNull(updater.state.value.release)
+                assertEquals("$RELEASES/tag/app-v$VERSION", release.pageUrl)
+                assertNull(release.packageSize)
+                assertTrue(cache.list().orEmpty().isEmpty())
+            }
+        }
+    }
+
+    @Test
+    fun usesOfficialMetadataAndFallsBackWhenProxyReturnsDifferentBytes() = runBlocking {
+        val downloadUrl = downloadUrl(VERSION, WINDOWS)
+        val requests = mutableListOf<String>()
+        val client = HttpClient(MockEngine { request ->
+            val url = request.url.toString()
+            requests += url
+            when (url) {
+                releasesPage(1) -> respond(releaseList(attachment(VERSION, WINDOWS)))
+                PROXY + downloadUrl -> respond(DAMAGED_PACKAGE)
+                downloadUrl -> respond(PACKAGE)
+                else -> error("收到非预期请求 $url")
+            }
+        })
+        withUpdater(
+            client,
+            target = AppUpdateTarget.WINDOWS_X64,
+            accelerator = AcceleratorSettings(githubEnabled = true, githubPrefix = PROXY),
+            handOff = { path, version ->
+                assertEquals(VERSION, version)
+                assertEquals(WINDOWS.fileName(VERSION), File(path).name)
+                assertContentEquals(PACKAGE, File(path).readBytes())
+                AppInstallerHandoff.OPENED
+            },
+        ) { updater, cache ->
+            updater.check()
+            updater.download()
+            assertEquals(AppUpdatePhase.READY, updater.state.value.phase)
+            assertEquals(listOf(WINDOWS.fileName(VERSION)), cache.list().orEmpty().toList())
+
+            updater.install()
+            assertEquals(AppUpdatePhase.INSTALLER_OPENED, updater.state.value.phase)
+            assertEquals(listOf(releasesPage(1), PROXY + downloadUrl, downloadUrl), requests)
+        }
+    }
+
+    @Test
+    fun rejectsCorruptedDownloadsAndRechecksTheFileAfterInstallerPermission() = runBlocking {
+        var downloads = 0
+        var handoffs = 0
+        val client = HttpClient(MockEngine { request ->
+            when (val url = request.url.toString()) {
+                releasesPage(1) -> respond(releaseList(attachment(VERSION)))
+                downloadUrl(VERSION) -> respond(if (++downloads == 1) DAMAGED_PACKAGE else PACKAGE)
+                else -> error("收到非预期请求 $url")
+            }
+        })
+        withUpdater(client, handOff = { _, _ ->
+            if (++handoffs == 1) AppInstallerHandoff.PERMISSION_REQUIRED else AppInstallerHandoff.OPENED
+        }) { updater, cache ->
+            updater.check()
+            updater.download()
+            updater.install()
+            assertEquals(AppUpdatePhase.AVAILABLE, updater.state.value.phase)
+            assertNotNull(updater.state.value.error)
+            assertEquals(0, handoffs)
+            assertTrue(cache.list().orEmpty().isEmpty())
+
+            updater.download()
+            updater.install()
+            assertEquals(AppUpdatePhase.PERMISSION_REQUIRED, updater.state.value.phase)
+            // 授权页返回后重新校验缓存，阻止被替换的文件发给安装器。
+            val downloaded = cache.resolve(ANDROID.fileName(VERSION))
+            downloaded.writeBytes(DAMAGED_PACKAGE)
+            updater.install()
+            assertEquals(AppUpdatePhase.AVAILABLE, updater.state.value.phase)
+            assertEquals(1, handoffs)
+
+            updater.download()
+            updater.install()
+            assertEquals(AppUpdatePhase.INSTALLER_OPENED, updater.state.value.phase)
+            assertEquals(2, handoffs)
+            assertEquals(3, downloads)
+            assertContentEquals(PACKAGE, downloaded.readBytes())
+        }
+    }
+
+    @Test
+    fun cancellationRemovesThePartialFileAndKeepsTheCandidate() = runBlocking {
+        val client = HttpClient(MockEngine { request ->
+            when (val url = request.url.toString()) {
+                releasesPage(1) -> respond(releaseList(attachment(VERSION)))
+                downloadUrl(VERSION) -> {
+                    // 先送一半正文，保持响应未结束，让取消发生在文件已打开之后。
+                    val body = ByteChannel(autoFlush = true)
+                    body.writeFully(PACKAGE.copyOf(PACKAGE.size / 2))
+                    respond(body, headers = headersOf(HttpHeaders.ContentLength, PACKAGE.size.toString()))
+                }
+                else -> error("收到非预期请求 $url")
+            }
+        })
+        withUpdater(client) { updater, cache ->
+            updater.check()
+            withTimeout(10_000) {
+                val download = launch { updater.download() }
+                updater.state.first { it.percent == 50 }
+                assertTrue(cache.list().orEmpty().single().endsWith(".part"))
+                download.cancelAndJoin()
+            }
+
+            updater.install()
+            assertTrue(cache.list().orEmpty().isEmpty())
+            assertEquals(AppUpdatePhase.AVAILABLE, updater.state.value.phase)
+            assertEquals(VERSION, updater.state.value.release?.version)
+            assertNull(updater.state.value.error)
+        }
+    }
+
+    private suspend fun withUpdater(
+        client: HttpClient,
+        target: AppUpdateTarget = AppUpdateTarget.ANDROID,
+        accelerator: AcceleratorSettings = AcceleratorSettings(),
+        handOff: suspend (String, String) -> AppInstallerHandoff = { _, _ -> throw AssertionError("不应打开安装器") },
+        block: suspend (AppUpdateService, File) -> Unit,
+    ) {
+        val cache = Files.createTempDirectory("plugscape-app-update-test").toFile()
+        try {
+            client.use {
+                block(AppUpdateService("1.0.0", target, it, cache.absolutePath, { accelerator }, handOff), cache)
+            }
+        } finally {
+            cache.deleteRecursively()
+        }
+    }
+
+    private data class TestFile(val prefix: String, val extension: String) {
+        fun fileName(version: String): String = "$prefix-$version.$extension"
+    }
+
+    private companion object {
+        const val RELEASES = "https://github.com/muedsa/plugscape/releases"
+        const val API = "https://api.github.com/repos/muedsa/plugscape/releases"
+        const val PROXY = "https://proxy.example/"
+        const val VERSION = "1.1.0"
+        val ANDROID = TestFile("plugscape-android", "apk")
+        val WINDOWS = TestFile("plugscape-windows-x64", "msi")
+        val PACKAGE = byteArrayOf(1, 2, 3, 4)
+        val DAMAGED_PACKAGE = byteArrayOf(1, 2, 3, 5)
+
+        fun releasesPage(page: Int) = "$API?page=$page&per_page=30"
+
+        fun downloadUrl(version: String, file: TestFile = ANDROID) = "$RELEASES/download/app-v$version/${file.fileName(version)}"
+
+        fun releaseList(asset: String) = """[{"id":1,"tag_name":"app-v$VERSION","assets":[$asset]}]"""
+
+        fun attachment(
+            version: String,
+            file: TestFile = ANDROID,
+            digest: String? = "sha256:${PACKAGE.toByteString().sha256().hex()}",
+        ) = """
+            {
+              "name":"${file.fileName(version)}",
+              "browser_download_url":"${downloadUrl(version, file)}",
+              "size":${PACKAGE.size},
+              "state":"uploaded",
+              "digest":${digest?.let { "\"$it\"" } ?: "null"}
+            }
+        """.trimIndent()
+    }
+}

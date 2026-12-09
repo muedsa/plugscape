@@ -39,9 +39,21 @@ dependencies {
 val keystorePropertiesFile = rootProject.file("keystore.properties")
 val keystoreProperties = Properties()
 val signingPropertyPrefix = "muedsa.signingConfig."
+val ciStoreFile = providers.environmentVariable("PLUGSCAPE_ANDROID_STORE_FILE").orNull
 
 // 配置阶段收集问题，由 Release 变体的任务报告，避免缺少正式密钥时阻断 Debug 或 IDE 同步。
-val keystoreReadProblem = if (keystorePropertiesFile.isFile) {
+val keystoreReadProblem = if (ciStoreFile != null) {
+    // 发包任务使用临时签名文件，凭据由环境传入，开发机继续读取本地属性文件。
+    keystoreProperties.setProperty(signingPropertyPrefix + "storeFile", ciStoreFile)
+    mapOf(
+        "storePassword" to "PLUGSCAPE_ANDROID_STORE_PASSWORD",
+        "keyAlias" to "PLUGSCAPE_ANDROID_KEY_ALIAS",
+        "keyPassword" to "PLUGSCAPE_ANDROID_KEY_PASSWORD",
+    ).forEach { (name, variable) ->
+        keystoreProperties.setProperty(signingPropertyPrefix + name, providers.environmentVariable(variable).orNull.orEmpty())
+    }
+    null
+} else if (keystorePropertiesFile.isFile) {
     try {
         keystorePropertiesFile.inputStream().use { keystoreProperties.load(it) }
         null
@@ -74,8 +86,8 @@ android {
         applicationId = "com.muedsa.plugscape"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = providers.gradleProperty("plugscape.androidVersionCode").get().toInt()
+        versionName = providers.gradleProperty("plugscape.appVersion").get()
     }
     signingConfigs {
         if (releaseSigningProblem == null) {
@@ -109,6 +121,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
