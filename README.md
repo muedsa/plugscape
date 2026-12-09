@@ -4,8 +4,18 @@ Plugscape 是一款使用 Kotlin Multiplatform 和 Compose Multiplatform 构建�
 
 - 在首页订阅插件提供的渠道，调整插件快捷入口的顺序，或继续最近一次播放。
 - 进入单个插件浏览首页、收藏和最近观看。搜索、目录和自定义页面由插件按需提供。
-- 在详情页选择剧集和播放线路，在播放页切换同一剧集的备用地址。插件也可提供静态和实时弹幕。
+- 在详情页选择剧集和播放线路，在播放页切换备用地址、查看视频信息、显示自定义弹幕或匹配弹弹play。
 - 通过本地 ZIP、ZIP 下载地址、GitHub 或 Gitee 发布附件、npm 包安装插件。
+
+## 快速开始
+
+1. 打开「插件源 → 安装插件」，选择可信插件的本地 ZIP、HTTPS 下载地址、发行版附件或 npm 包。安装弹窗会显示进度、结果和重试选项。 [插件安装与更新](docs/PLUGIN_INSTALL.md)
+2. 安装后点击「进入插件」，从该插件的首页、搜索或目录中打开作品。在插件内查看收藏和最近观看。
+3. 在 App 首页可排序插件快捷入口，点「管理渠道」订阅插件公开的栏目。在「插件源」卡片的「更多」里启停、更新或删除插件，并调整该插件的聚合搜索开关。
+
+**Android TV** 可在任一支持的输入框旁点击手机输入图标，用同一局域网的手机扫码，然后将电视焦点移到要编辑的输入框。手机网页会随 TV 焦点切换输入。Android 17 及以上按提示允许局域网访问。点播时用遥控器左右键调整进度，中心键播放或暂停。看直播时用中心键同步直播。
+
+**播放与弹幕** 在设置里可调整自动跳过片段、弹幕字号、屏占比、透明度及上下留白。弹弹play 来源可在播放控制层手动选择剧集，纠正后会记住匹配。
 
 ## 桌面端播放依赖
 
@@ -44,6 +54,10 @@ Anime4K_Clamp_Highlights.glsl;Anime4K_Restore_CNN_M.glsl;Anime4K_Upscale_CNN_x2_
 ## 试用 Simple 插件
 
 从仓库里的 TypeScript 示例构建 ZIP，在应用中打开「插件源 → 安装插件」导入。安装后可以从「插件源」进入示例首页，也可以在应用首页点击「管理渠道」订阅示例栏目。双线路作品可用来验证续播，播放页的「播放地址」可用来验证主备流切换。 [Simple 打包和安装步骤](docs/PLUGIN_INSTALL.md#打包并安装-simple)
+
+## 日志与问题排查
+
+Windows 日志位于 `%APPDATA%\Plugscape\logs`，Linux 和 macOS 位于 `~/.plugscape/logs/`。文件名前缀包含每次启动的本地时间，后缀数字用于本次启动内的轮转。Android 可使用 Logcat 搜索 `Plugscape/Plugin`。遇到内容加载慢或失败，可核对日志中的入口、初始化、业务执行和 HTTP 耗时。 [日志与执行时限](docs/PLUGIN_HOST_API.md#错误日志与执行时限)
 
 ## 从源码运行
 
@@ -129,9 +143,16 @@ pnpm run typecheck
 
 ## 文档
 
-- 从零创建、测试和打包一个 TypeScript 插件。 [插件开发指南](docs/PLUGIN_DEVELOPMENT.md)
-- 安装本地或远程插件，了解更新条件并排查安装错误。 [插件安装指南](docs/PLUGIN_INSTALL.md)
-- 查看宿主模块、插件生命周期、三端布局和播放数据流。 [系统设计](docs/DESIGN.md)
+| 任务 | 对应文档 |
+| --- | --- |
+| 安装、更新、启停或删除插件 | [插件安装与管理](docs/PLUGIN_INSTALL.md) |
+| 从零创建能安装、搜索和播放的插件 | [插件开发指南](docs/PLUGIN_DEVELOPMENT.md) |
+| 编写首页、订阅渠道、目录、取流、分轨和弹幕 | [内容与播放](docs/PLUGIN_CONTENT.md) |
+| 编写设置、表单、详情按钮、扫码或验证码页 | [设置与交互页面](docs/PLUGIN_PAGES.md) |
+| 使用 HTTP、Cookie、WebSocket、存储和日志 | [宿主 API](docs/PLUGIN_HOST_API.md) |
+| 使用原生 DOM、加解密、压缩和 Protobuf | [原生数据 API](docs/PLUGIN_NATIVE_API.md) |
+| 添加插件测试或运行完整示例 | [测试工具](testing/README.md) · [Simple 示例](examples/simple/README.md) |
+| 了解宿主模块、安装会话和播放数据流 | [系统设计](docs/DESIGN.md) |
 
 ## 许可证
 

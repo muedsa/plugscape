@@ -1,0 +1,338 @@
+# 插件内容与播放
+
+本页用一个含三张卡片的片库演示内容入口。将清单和两个 TypeScript 文件放入[入门项目](PLUGIN_DEVELOPMENT.md#从零创建插件)即可构建。播放使用公开演示流，卡片标题用于区分测试场景。
+
+## 清单与片库入口
+
+~~~json
+{
+  "$schema": "https://raw.githubusercontent.com/muedsa/plugscape/main/sdk/schema/plugin.schema.json",
+  "id": "com.example.content",
+  "name": "内容与播放示例",
+  "version": "1.0.0",
+  "apiVersion": "1.0",
+  "entry": "main.js",
+  "capabilities": {
+    "home": true,
+    "search": true,
+    "globalSearch": true,
+    "catalog": true,
+    "danmaku": ["custom"]
+  },
+  "channels": [
+    { "id": "latest", "title": "演示片库" },
+    { "id": "series", "title": "双线路作品" }
+  ]
+}
+~~~
+
+### 首页与订阅渠道
+
+`home()` 返回插件内的栏目列表。App 首页从清单读取订阅选项，仅为用户订阅的渠道调用 `getChannel(channelId)`。两个入口可以复用片库数据。渠道不存在时可抛出 `NOT_FOUND`，有效渠道暂时没有作品时返回 `{ items: [] }`。
+
+### 搜索与目录
+
+- `search(query, { page })` 使用从 1 开始的页码。空结果返回空数组，末页设置 `hasMore: false`。单源搜索和聚合搜索共用方法。聚合搜索还受 App 总开关、插件启用状态和本插件的「参与聚合搜索」开关控制。
+- `catalogConfig()` 声明筛选组，`key` 和选项的 `value` 是传给插件的稳定标识。用 `selected: true` 设置默认选项，`multiple: true` 允许多选。必选组使用 `required: true` 并提供可用默认项。
+- `catalog(selection, cursor)` 收到 `Record<string, string[]>`，单选也通过数组传回。宿主首次查询省略游标，接近列表末尾时把上次的 `next` 传回。游标可以是上游令牌或偏移量字符串，要求后续页能够前进。到末页返回 `next: null`。`CatalogPage` 的版式取自卡片的 `cover.aspect`，每组比例可以在 `MediaRow` 或 `ChannelContent` 中设置。
+
+将共同的数据和四个发现入口保存到 `src/discovery.ts`。
+
+~~~ts
+import {
+  SourceError,
+  type CatalogConfig, type CatalogPage, type ChannelContent,
+  type MediaRow, type MediaSummary, type SearchOptions, type SearchResult,
+} from "@plugscape/sdk";
+
+const artwork = "https://studio.blender.org";
+export const series: MediaSummary = {
+  id: "series",
+  title: "双线路演示",
+  subtitle: "跨线路续播",
+  badge: "2 集",
+  cover: { url: artwork + "/files/public/thumbnail/bd/04/bd0431f8cc0400345741fa9e05036d7e_s.webp", aspect: 2 / 3 },
+};
+export const clip: MediaSummary = { id: "clip", title: "文字卡片短片", badge: "MP4" };
+export const preview: MediaSummary = { id: "preview", title: "文字卡片预告", badge: "HLS" };
+const library = [series, clip, preview];
+const pageSize = 2;
+
+export const discovery = {
+  async home(): Promise<{ rows: MediaRow[] }> {
+    return {
+      rows: [
+        { id: "series", title: "剧集", aspect: 2 / 3, layout: "poster", items: [series] },
+        { id: "shorts", title: "短片与预告", layout: "text", items: [clip, preview] },
+      ],
+    };
+  },
+
+  getChannel(channelId: string): ChannelContent {
+    if (channelId === "latest") return { items: library, layout: "auto", aspect: 2 / 3 };
+    if (channelId === "series") return { items: [series], layout: "poster", aspect: 2 / 3 };
+    throw new SourceError("NOT_FOUND", "渠道不存在");
+  },
+
+  search(query: string, options?: SearchOptions): SearchResult {
+    const match = query.trim().toLowerCase();
+    const items = library.filter((work) => work.title.toLowerCase().includes(match));
+    const offset = (Math.max(1, options?.page ?? 1) - 1) * pageSize;
+    return {
+      title: "演示片库",
+      layout: "auto",
+      items: items.slice(offset, offset + pageSize),
+      hasMore: offset + pageSize < items.length,
+    };
+  },
+
+  catalogConfig(): CatalogConfig {
+    return {
+      groups: [
+        {
+          key: "category", title: "类型", required: true,
+          options: [
+            { label: "全部", value: "all", selected: true },
+            { label: "剧集", value: "series" },
+            { label: "短片", value: "shorts" },
+          ],
+        },
+        {
+          key: "format", title: "标注格式", multiple: true,
+          options: [{ label: "MP4", value: "MP4" }, { label: "HLS", value: "HLS" }],
+        },
+      ],
+    };
+  },
+
+  catalog(selection: Record<string, string[]>, cursor?: string): CatalogPage {
+    const category = selection.category?.[0] ?? "all";
+    const formats = selection.format ?? [];
+    const items = library.filter((work) => {
+      const categoryMatches = category === "all" ||
+        (category === "series" ? work.id === series.id : work.id !== series.id);
+      return categoryMatches && (formats.length === 0 || formats.includes(work.badge ?? ""));
+    });
+    const offset = Number(cursor ?? "0");
+    if (!Number.isSafeInteger(offset) || offset < 0) {
+      throw new SourceError("INVALID_ARGUMENT", "目录游标无效");
+    }
+    const end = offset + pageSize;
+    return { items: items.slice(offset, end), next: end < items.length ? String(end) : null };
+  },
+};
+~~~
+
+### 封面、卡片样式与布局
+
+`MediaSummary` 必须提供 `id`、`title`，可选的 `subtitle` 和 `badge` 适合放年份、状态或清晰度。`cover` 可省略，宿主显示占位。纯文字栏目将 `layout` 设置为 `"text"`。具有同一 `id` 的卡片始终指向这个插件的同一作品。
+
+| 字段 | 使用方法 |
+| --- | --- |
+| `Image.url` | 提供宿主能访问的绝对地址。`cover` 用于卡片，`backdrop` 可用于详情及最近播放大图 |
+| `Image.aspect` | 填写宽度除以高度的有效正数，例如 `600 / 900`、`1920 / 1080` 或 `1.08` |
+| `Image.color` | 加载前的占位色，例如 `"#233044"` |
+| `Image.headers` | SDK 可声明，当前卡片和背景图片按 URL 加载。需要认证的图片可使用短期签名 URL |
+| `MediaRow.aspect`、`ChannelContent.aspect` | 为一组卡片固定统一比例。省略后取该组首张具有有效比例的封面，再回退到 `2 / 3` |
+| `layout` | `poster` 竖图、`wide` 横图、`compact` 紧凑、`text` 纯文字、`auto` 自动。手机列数、TV 焦点和桌面网格由宿主处理 |
+
+## 详情、单集与多线路
+
+`getDetail(mediaId)` 返回相同的作品 ID，可以添加 `description`、`tags`、`status`、`backdrop` 和相关推荐 `rows`。单视频用一条 `episodes` 记录。有 `playSources` 时详情优先显示所选线路的剧集，清空或省略 `playSources` 时使用 `episodes`。
+
+| 标识 | 作用范围 |
+| --- | --- |
+| `MediaSummary.id`、`MediaDetail.id` | 同一个插件内唯一，收藏和观看记录使用这个 ID |
+| `PlaySource.id` | 当前作品内的线路标识，取流时通过 `options.lineId` 回传 |
+| `Episode.id` | 在线路内唯一。两条线路可以重复使用 `"ep-1"` |
+| `Episode.canonicalEpisodeId` | 同插件、同作品下的跨线路进度键。只有确认是同一集且时间轴一致时，给它们相同的值 |
+| `Episode.extras` | 取流和弹幕方法随剧集接收的字符串字典。用它传上游内容 ID、格式、分段编号等 |
+
+省略 `canonicalEpisodeId` 时按线路 ID 和剧集 ID 分开记录。`index` 只是序号，展示顺序取自数组。上游无时长可省略 `durationMs`。播放器读到的实际时长决定进度和拖动范围，有续播记录时优先使用记录中的起点。
+
+### 取流、备用地址与自动跳过
+
+将下面的入口保存为 `src/index.ts`。第一集跨线路共享进度，第二集在各线路独立保存。两个地址使用同一演示视频的不同格式，以便验证点播切换与续播。
+
+~~~ts
+import {
+  defineSource, SourceError,
+  type DanmakuComment, type Episode, type LiveDanmakuComment,
+  type MediaDetail, type MediaRow, type PlaybackDescriptor, type PlaySource,
+} from "@plugscape/sdk";
+import { clip, discovery, preview, series } from "./discovery.js";
+
+const media = "https://sf1-cdn-tos.huoshanstatic.com/obj/media-fe/xgplayer_doc_video";
+const mp4 = media + "/mp4/xgplayer-demo-720p.mp4";
+const hls = media + "/hls/xgplayer-demo.m3u8";
+const related: MediaRow = { id: "related", title: "演示短片", layout: "text", items: [clip, preview] };
+
+function line(id: string, name: string, format: "mp4" | "hls"): PlaySource {
+  return {
+    id, name,
+    episodes: [
+      {
+        id: "ep-1", title: "第 1 集", index: 1, canonicalEpisodeId: "series-1",
+        extras: { format, upstreamId: id + "-1001" },
+      },
+      {
+        id: "ep-2", title: "第 2 集", index: 2,
+        extras: { format, upstreamId: id + "-1002" },
+        danmaku: { type: "none" },
+      },
+    ],
+  };
+}
+
+export default defineSource({
+  ...discovery,
+
+  getDetail(mediaId): MediaDetail {
+    if (mediaId === series.id) {
+      return {
+        ...series,
+        description: "第 1 集共享观看记录，第 2 集按线路保存。",
+        tags: ["示例", "双线路"],
+        status: "可播放",
+        playSources: [line("main", "主线路", "mp4"), line("backup", "备用线路", "hls")],
+        rows: [related],
+        danmaku: { type: "custom", static: true, stream: true },
+      };
+    }
+    const work = [clip, preview].find((item) => item.id === mediaId);
+    if (!work) throw new SourceError("NOT_FOUND", "作品不存在");
+    return {
+      ...work,
+      episodes: [{ id: "full", title: "正片", extras: { format: work.id === preview.id ? "hls" : "mp4" } }],
+    };
+  },
+
+  resolvePlay(episode, options): PlaybackDescriptor {
+    const preferred = episode.extras?.format ?? (options?.lineId === "backup" ? "hls" : "mp4");
+    if (preferred !== "mp4" && preferred !== "hls") {
+      throw new SourceError("NOT_FOUND", "该剧集缺少可用的播放格式");
+    }
+    const useHls = preferred === "hls";
+    return {
+      url: useHls ? hls : mp4,
+      kind: preferred,
+      startPositionMs: 0,
+      skipSegments: [{ startMs: 4000, endMs: 6000, label: "演示跳过区间" }],
+      alternatives: [{ id: "alternate", label: useHls ? "MP4" : "HLS", url: useHls ? mp4 : hls, kind: useHls ? "mp4" : "hls" }],
+    };
+  },
+
+  getDanmaku(episode): DanmakuComment[] {
+    return [
+      { id: episode.id + "-1", timeMs: 1000, text: "开始播放 " + episode.title, size: 20 },
+      { id: episode.id + "-2", timeMs: 3000, mode: "top", color: 0xffcc00, text: "顶部弹幕", size: 24 },
+      { id: episode.id + "-3", timeMs: 8000, mode: "bottom", text: "底部弹幕" },
+    ];
+  },
+
+  getDanmakuStream(episode: Episode, emit: (batch: LiveDanmakuComment[]) => void) {
+    let index = 0;
+    const timer = setInterval(() => {
+      emit([{ id: "live-" + ++index, mode: "scroll", color: 0x66ccff, text: "实时弹幕 · " + episode.title }]);
+    }, 3000);
+    return () => clearInterval(timer);
+  },
+});
+~~~
+
+将入门用例的关键词改为「双线路」即可验证发现和详情。取流测试可用 `detail.playSources?.[0].episodes[0]` 和 `{ lineId: "main" }`。在 App 中选「备用线路」验证第 1 集能读取同一条进度，选第 2 集验证线路各自记录。选择播放页的「播放地址」切换 `alternatives`，点播会尝试在同一时间轴继续。`options.routeId` 是可选协议参数，当前 App 的剧集入口主要传 `lineId`，插件应能在 `routeId` 缺省时工作。
+
+`PlaybackDescriptor.kind` 支持 `hls`、`dash`、`mp4`、`flv` 和 `other`。提供实际媒体地址，网页地址应先在插件内解析。`skipSegments` 的起止使用毫秒，满足 `0 <= startMs < endMs`。开启「自动跳过片段」且当前可跳转时，播放器进入区间就跳转到末尾。`subtitles` 可在类型中表达外部字幕，当前播放页尚未接入外部字幕加载与选择。 [播放类型](../sdk/src/playback.ts) · [播放页](../ui/src/commonMain/kotlin/com/muedsa/plugscape/ui/screens/media/PlayerScreen.kt)
+
+### 带请求头的音视频分轨
+
+主地址和每一个备用地址都可以携带 `audio`。每个视频和音轨有自己完整的 `headers`。切换地址时使用候选项的头和音轨，候选不填 `audio` 时从候选流读内置音轨。使用同一时间轴的资源，分别配置它们需要的 `Referer`、`User-Agent` 或授权头。网页、图片、SDK HTTP 与播放器使用各自的请求。按播放 URL 取得匹配的 Cookie 请参阅[播放器请求头](PLUGIN_HOST_API.md#把-cookie-交给播放器)。
+
+~~~ts
+import type { PlaybackDescriptor } from "@plugscape/sdk";
+
+export function separatedStreams(
+  primary: { videoUrl: string; audioUrl: string },
+  backup: { videoUrl: string; audioUrl: string },
+  referer: string,
+): PlaybackDescriptor {
+  const headers = { Referer: referer };
+  return {
+    url: primary.videoUrl,
+    kind: "mp4",
+    headers,
+    audio: { url: primary.audioUrl, kind: "mp4", headers },
+    alternatives: [{
+      id: "backup-cdn",
+      label: "备用 CDN",
+      url: backup.videoUrl,
+      kind: "mp4",
+      headers,
+      audio: { url: backup.audioUrl, kind: "mp4", headers },
+    }],
+  };
+}
+~~~
+
+对于单轨 fMP4，每个 URL 应包含可独立加载的初始化及索引信息。带有清单的 DASH 流使用 `kind: "dash"`。 [Android 媒体源](../player/src/androidMain/kotlin/com/muedsa/plugscape/player/PlayerSurface.android.kt) · [桌面播放器](../player/src/jvmMain/kotlin/com/muedsa/plugscape/player/MpvPlayerController.kt)
+
+### 直播与进度
+
+取流返回 `live: true`。播放器为直播隐藏进度条，将播放操作换成「同步直播」，并从可用的最新位置重新加载流。直播不写点播进度。如果整个作品需要禁止记录，例如持续更新的节目入口，也在详情中设 `disableProgress: true`。
+
+~~~ts
+import { defineSource, SourceError } from "@plugscape/sdk";
+
+export function liveSource(liveHlsUrl: string) {
+  const channel = { id: "live", title: "直播频道", badge: "直播" };
+  return defineSource({
+    async home() {
+      return { rows: [{ id: "live", title: "正在直播", layout: "text", items: [channel] }] };
+    },
+    getDetail(id) {
+      if (id !== channel.id) throw new SourceError("NOT_FOUND", "频道不存在");
+      return { ...channel, disableProgress: true, episodes: [{ id: "stream", title: "观看直播" }] };
+    },
+    resolvePlay() {
+      return { url: liveHlsUrl, kind: "hls", live: true };
+    },
+  });
+}
+~~~
+
+将已知可访问的直播 HLS 传给 `liveSource`，把得到的对象作为默认导出。该示例的清单启用 `home` 和 `live`，把两个搜索开关设为 `false`。
+
+## 弹幕来源
+
+宿主先看 `Episode.danmaku`，再使用 `MediaDetail.danmaku`。无描述时没有插件弹幕。`type: "none"` 可以让某一集覆盖作品级设置。用户将透明度或屏占比设为 0 时，宿主可跳过加载与绘制。
+
+### 自定义静态与实时弹幕
+
+上面的完整入口同时展示了两个方法。用 `static`、`stream` 指定需要调用哪一个，未填写时各自默认 `false`。静态弹幕是 `DanmakuComment[]`，`timeMs` 从视频开头计时。实时弹幕通过 `emit` 提交 `LiveDanmakuComment[]`，由宿主在收到时确定播放位置。
+
+`mode` 可用 `scroll`、`top`、`bottom`，`color` 是 RGB 整数，`size` 是正整数的基础字号（sp），用户的缩放设置会应用到它。建议使用稳定的字符串 `id`。在真实取流逻辑中可用 `episode.extras` 查找弹幕对应的视频 ID。实时订阅尽快返回清理函数，停止播放时关闭计时器和连接。静态获取失败可继续播放，实时订阅在独立会话中运行。 [弹幕 SDK](../sdk/src/playback.ts) · [接入 WebSocket 实时弹幕](PLUGIN_HOST_API.md#websocket-实时消息)
+
+### 弹弹play
+
+已知弹幕库剧集 ID 时可返回 `{ type: "dandanplay", episodeId: 123456 }`，其中编号来自真实弹弹play 数据。未知 ID 时提供标题和集数，`db` 缺省使用 `anime`。来自 TMDB 的作品可指定 `tmdb`，`episode` 为所选季的集数。宿主请求弹弹play数据，插件可为同一作品的不同剧集提供不同的 `match.episode`。播放控制层可手动搜索并纠正匹配，匹配结果按该插件、作品和剧集保存。
+
+~~~ts
+import type { DanmakuDescriptor, Episode } from "@plugscape/sdk";
+
+export function episodicDanmaku(db: "anime" | "tmdb", title: string, count: number): Episode[] {
+  return Array.from({ length: count }, (_, index) => {
+    const number = index + 1;
+    const danmaku: DanmakuDescriptor = { type: "dandanplay", match: { title, episode: number, db } };
+    return { id: "episode-" + number, title: "第 " + number + " 集", index: number, danmaku };
+  });
+}
+
+export function knownDanmakuId(id: number): DanmakuDescriptor {
+  return { type: "dandanplay", episodeId: id };
+}
+
+export const animeEpisodes = episodicDanmaku("anime", "某作品 第二季", 3);
+export const tmdbEpisodes = episodicDanmaku("tmdb", "某剧 第三季", 3);
+~~~
+
+在详情中把上面的剧集作为 `episodes` 返回，换成能匹配的作品全名。作品级描述适合单视频或将同一份弹幕用于所有入口的情况。每集内容不同的剧集应在 `Episode.danmaku` 填写具体集数或编号。 [匹配与请求实现](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/content/DandanplayService.kt)

@@ -77,7 +77,7 @@ it("把站点的 401 响应转换成登录请求", async () => {
 - `host.call<T>(source, method, args)` 原样传参，保留 `this` 并等待异步结果。它会在该宿主首次执行插件业务方法前等待 `init()`，然后对业务结果做一次 JSON 序列化和反序列化，以模拟插件结果的传输边界。
 - `settings`、`storage` 和 `secrets` 可指定独立初值。`settings` 中的值使用字符串，需要的默认值在用例中显式提供。
 
-## 测试详情页按钮和自定义页面
+## 页面、登录与详情动作
 
 在 `test/detail-actions.test.ts` 中验证详情声明的按钮、事件参数和返回结果。实际宿主使用固定的 `pageId = "detail"`，表单值为空对象，作品 ID 和可选的线路 ID 通过 `state` 回传。
 
@@ -142,6 +142,188 @@ it("按详情按钮提交作品上下文并处理两种结果", async () => {
 HTTP 处理器可以同步或异步返回响应，省略状态码时使用 200。用 `responseType: "json"` 读取 JSON，用 `"bytes"` 读取二进制。默认的 `"text"` 会把 JSON 响应作为文本交给插件。测试手动重定向时返回 30x 和 `Location`，测试跟随重定向时直接提供最终响应和 `finalUrl`。未提供 HTTP 处理器时会收到 `NETWORK`。 [宿主模拟用例](test/mock-host.test.ts)
 
 建议分别覆盖正常数据、空结果、错误响应和插件状态变更。按你的插件功能补充清单校验、分页游标、播放线路、登录重试或实时连接。Node.js 测试用于确认插件契约与业务逻辑，真机测试用于确认宿主权限、页面交互和播放器行为。 [插件开发指南](../docs/PLUGIN_DEVELOPMENT.md)
+
+### 手动跳转、重复响应头和 Cookie
+
+第一次响应模拟一次登录跳转，返回多个 `Set-Cookie`。第二次请求检查路径匹配的会话 Cookie，通过 `setHandler` 模拟同一会话里的响应变化。
+
+~~~ts
+import { cookies, http } from "@plugscape/sdk";
+import { createMockHost } from "@plugscape/testing";
+import { expect, it } from "vitest";
+
+it("保留首跳元数据，并把匹配的 Cookie 用于后续请求", async () => {
+  const host = createMockHost({
+    http: () => ({
+      status: 302,
+      headers: {
+        Location: "/account",
+        "Set-Cookie": ["session=test; Path=/; Secure", "prefs=hd; Path=/player; Secure"],
+      },
+    }),
+  });
+  try {
+    const url = "https://fixture.example/login";
+    const start = await http.fetch(url, {
+      method: "POST",
+      redirect: "manual",
+      body: { kind: "form", fields: [["user", "test-user"]] },
+    });
+    expect(start.status).toBe(302);
+    expect(start.finalUrl).toBe(url);
+    expect(start.headerValues.location).toEqual(["/account"]);
+    expect(start.headerValues["set-cookie"]).toHaveLength(2);
+    expect(host.http.requests[0].body).toBe("user=test-user");
+    expect(await cookies.get("https://fixture.example/account", "session")).toMatchObject({ value: "test" });
+
+    host.http.setHandler((request) => {
+      expect(request.headers.Cookie).toBe("session=test");
+      return { json: { signedIn: true } };
+    });
+    await expect(http.fetch("https://fixture.example/account", { responseType: "json" })).resolves.toMatchObject({
+      status: 200, json: { signedIn: true },
+    });
+  } finally {
+    host.restore();
+  }
+});
+~~~
+
+### 原生字节运算与资源
+
+模拟宿主可从资源 fixture 取得字节，使用 Node 的加密、压缩和文本实现检查结果。
+
+~~~ts
+import { assets, codec, compression, crypto } from "@plugscape/sdk";
+import { createMockHost } from "@plugscape/testing";
+import { expect, it } from "vitest";
+
+it("读取包内资源，并使用 gzip 和 SHA-256", async () => {
+  const original = new TextEncoder().encode("abc");
+  const host = createMockHost({ assets: { "assets/demo.txt": original } });
+  try {
+    const raw = await assets.readBytes("assets/demo.txt");
+    const gz = await compression.compress("gzip", raw);
+    const recovered = await compression.decompress("gzip", gz, { maxOutputBytes: 16 });
+    expect(await codec.decodeText(recovered)).toBe("abc");
+    expect(Buffer.from(await crypto.digest("SHA-256", recovered)).toString("hex")).toBe(
+      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    );
+    await expect(assets.readBytes("missing.txt")).rejects.toMatchObject({ code: "NOT_FOUND" });
+  } finally {
+    host.restore();
+  }
+});
+~~~
+
+### DOM 和 Protobuf fixture
+
+`native` 的键是 SDK 发送给宿主的方法名，值接收参数数组。模拟 DOM 结果可以检查 HTML 与查询。模拟 Protobuf 句柄可以检查描述集、消息名、字节和 `close()` 调用。
+
+~~~ts
+import { assets, dom, protobuf, type DomQueries } from "@plugscape/sdk";
+import { createMockHost } from "@plugscape/testing";
+import { expect, it, vi } from "vitest";
+
+it("用固定结果验证 DOM 查询与 Protobuf 描述集调用", async () => {
+  const descriptor = new Uint8Array([1, 2]);
+  const packet = new Uint8Array([3, 4]);
+  const type = "plugscape.demo.MediaPacket";
+  const close = vi.fn();
+  const queries = { works: { select: ".work", fields: { title: { read: "text" } } } } satisfies DomQueries;
+  const host = createMockHost({
+    assets: { "assets/media.protoset": descriptor },
+    native: {
+      "dom.extract": ([html, query, options]) => {
+        expect(html).toContain("class=\"work\"");
+        expect(query).toEqual(queries);
+        expect(options).toMatchObject({ mode: "html" });
+        return { works: [{ title: "示例" }] };
+      },
+      "protobuf.load": ([bytes]) => {
+        expect(bytes).toEqual(descriptor);
+        return 1;
+      },
+      "protobuf.encode": ([id, messageType, value]) => {
+        expect([id, messageType, value]).toEqual([1, type, { media_id: "9007199254740993" }]);
+        return packet;
+      },
+      "protobuf.decode": ([id, messageType, bytes]) => {
+        expect([id, messageType, bytes]).toEqual([1, type, packet]);
+        return { media_id: "9007199254740993" };
+      },
+      "protobuf.close": ([id]) => close(id),
+    },
+  });
+  try {
+    const result = await dom.extract('<b class="work">示例</b>', queries, { mode: "html" });
+    expect(result.works).toEqual([{ title: "示例" }]);
+
+    const schema = await protobuf.load(await assets.readBytes("assets/media.protoset"));
+    try {
+      const data = await schema.encode(type, { media_id: "9007199254740993" });
+      expect(await schema.decode(type, data)).toEqual({ media_id: "9007199254740993" });
+    } finally {
+      await schema.close();
+    }
+    expect(close).toHaveBeenCalledWith(1);
+  } finally {
+    host.restore();
+  }
+});
+~~~
+
+示例字节由 fixture 解释。实际 DOM 或 Protobuf 的解析结果可以在 App 或 Kotlin 宿主测试中验证。Node 默认的编解码器、RC4 和 RSA 的独立 MGF1 等平台差异可用 `native` 覆盖，再在目标宿主验证。 [原生实现测试](../plugin-runtime/src/jvmTest/kotlin/com/muedsa/plugscape/plugin/runtime/PluginNativeBridgeTest.kt)
+
+### WebSocket
+
+`websocket` 接收连接地址和选项，返回 `next`、可选的 `send` 和 `close`。每次拉取交付一个事件。让客户端读完关闭事件再还原模拟宿主。
+
+~~~ts
+import { ws } from "@plugscape/sdk";
+import { createMockHost, type MockWebSocketEvent } from "@plugscape/testing";
+import { expect, it } from "vitest";
+
+it("测试订阅、二进制帧和服务端关闭", async () => {
+  const events: MockWebSocketEvent[] = [
+    { type: "message", data: "ready" },
+    { type: "message", data: new Uint8Array([1, 2]) },
+    { type: "close", code: 1000, reason: "finished" },
+  ];
+  const sent: Array<string | Uint8Array> = [];
+  const host = createMockHost({
+    websocket(url, options) {
+      expect(url).toBe("wss://fixture.example/events");
+      expect(options.protocols).toEqual(["media-v1"]);
+      return {
+        next: () => events.shift() ?? { type: "close", code: 1000, reason: "end of fixture" },
+        send: (value) => { sent.push(value); },
+      };
+    },
+  });
+  try {
+    const socket = await ws.connect("wss://fixture.example/events", { protocols: ["media-v1"] });
+    await socket.send("subscribe");
+    const received: Array<string | Uint8Array> = [];
+    const close = await new Promise<{ code: number; reason: string }>((resolve, reject) => {
+      socket.onMessage((data) => { received.push(data); });
+      socket.onError((message) => reject(new Error(message)));
+      socket.onClose((code, reason) => resolve({ code, reason }));
+    });
+    expect(sent).toEqual(["subscribe"]);
+    expect(received).toEqual(["ready", new Uint8Array([1, 2])]);
+    expect(close).toEqual({ code: 1000, reason: "finished" });
+  } finally {
+    host.restore();
+  }
+});
+~~~
+
+实时弹幕回调还可以直接测试。手动调用 `getDanmakuStream(episode, emit)`，把 `emit` 换成 `vi.fn()` 验证批次，最后调用清理函数。若使用定时器，可用 `vi.useFakeTimers()` 推进时间。普通 `host.call` 会对结果进行 JSON 往返，实时清理函数应直接取得。 [Simple 弹幕测试](../examples/simple/test/plugin.test.ts)
+
+### 测试边界
+
+`createMockHost` 验证 JS 契约和调用顺序，无需启动 App。它不会执行清单权限校验、播放器、页面导航、宿主脚本预算或真实重定向网络请求。认证导航用一系列调用测试，TV 焦点、凭据持久化和实播需要在 App 中验证。 [安装到 App](../docs/PLUGIN_INSTALL.md)
 
 ## 运行仓库里的测试
 
