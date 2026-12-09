@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { SourceError, assets, compression, cookies, defineSource, http, settings, storage, ws } from "@plugscape/sdk";
 import { createMockHost, type MockWebSocketEvent } from "../src/index";
 
@@ -193,6 +193,64 @@ describe("mock host", () => {
       await expect(close).resolves.toEqual({ code: 4001, reason: "done" });
       expect(messages).toEqual(["welcome", Uint8Array.of(2, 255)]);
       expect(sent).toEqual(["subscribe"]);
+    } finally {
+      host.restore();
+    }
+  });
+
+  it("拒绝非法 WebSocket 关闭参数且允许在同一连接重试", async () => {
+    const close = vi.fn<(code: number, reason: string) => void>();
+    const host = createMockHost({
+      websocket: () => ({
+        next: () => new Promise<MockWebSocketEvent>(() => {}),
+        close,
+      }),
+    });
+    try {
+      const socket = await ws.connect("wss://example.com/live");
+      const onClose = vi.fn();
+      const closed = new Promise<void>((resolve) => {
+        socket.onClose((code, reason) => {
+          onClose(code, reason);
+          resolve();
+        });
+      });
+
+      for (const code of [1000.5, NaN, Infinity, "1000", 999, 5000, 1004, 1005, 1006, 1015, 2999]) {
+        await expect(socket.close(code as number)).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      }
+      await expect(socket.close(1000, 123 as unknown as string)).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      await expect(socket.close(1000, "中".repeat(41) + "x")).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      expect(close).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+
+      const reason = "中".repeat(41);
+      await socket.close(4001, reason);
+      await closed;
+      expect(close).toHaveBeenCalledExactlyOnceWith(4001, reason);
+      expect(onClose).toHaveBeenCalledExactlyOnceWith(4001, reason);
+    } finally {
+      host.restore();
+    }
+  });
+
+  it.each([
+    { code: undefined, reason: undefined, expectedCode: 1000 },
+    { code: 3000, reason: "a".repeat(123), expectedCode: 3000 },
+    { code: 4999, reason: "", expectedCode: 4999 },
+  ])("接受默认参数和合法边界（关闭码 $expectedCode）", async ({ code, reason, expectedCode }) => {
+    const close = vi.fn<(code: number, reason: string) => void>();
+    const host = createMockHost({
+      websocket: () => ({
+        next: () => new Promise<MockWebSocketEvent>(() => {}),
+        close,
+      }),
+    });
+    try {
+      const socket = await ws.connect("wss://example.com/live");
+      if (code === undefined) await socket.close();
+      else await socket.close(code, reason);
+      expect(close).toHaveBeenCalledExactlyOnceWith(expectedCode, reason ?? "");
     } finally {
       host.restore();
     }

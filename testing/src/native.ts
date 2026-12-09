@@ -59,8 +59,25 @@ export class MockSockets {
     const state = this.sockets.get(id);
     if (method === "ws.close") {
       if (!state) return;
-      const code = Number(args[1] ?? 1000);
-      const reason = String(args[2] ?? "");
+      // 与 NativeSockets.close 的参数规则一致，不替插件转换类型。
+      const code = args[1] ?? 1000;
+      if (typeof code !== "number") {
+        throw new SourceError("INVALID_ARGUMENT", "code 必须是整数");
+      }
+      if (!Number.isInteger(code) || code < 1000 || code > 4999) {
+        throw new SourceError("INVALID_ARGUMENT", "code 超出范围 1000..4999");
+      }
+      if ((code >= 1004 && code <= 1006) || (code >= 1015 && code <= 2999)) {
+        throw new SourceError("INVALID_ARGUMENT", "WebSocket 关闭码为保留值");
+      }
+
+      const reason = args[2] ?? "";
+      if (typeof reason !== "string") {
+        throw new SourceError("INVALID_ARGUMENT", "reason 必须是字符串");
+      }
+      if (Buffer.byteLength(reason, "utf8") > 123) {
+        throw new SourceError("INVALID_ARGUMENT", "关闭原因超过 123 字节");
+      }
       await state.socket.close?.(code, reason);
       state.finish(code, reason);
       return;
