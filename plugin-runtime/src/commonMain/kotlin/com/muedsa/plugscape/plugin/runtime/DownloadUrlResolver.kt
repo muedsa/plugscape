@@ -20,6 +20,7 @@ data class AcceleratorSettings(
     companion object {
         const val DEFAULT_GITHUB_PREFIX = "https://gh-proxy.org/"
         const val DEFAULT_NPM_REGISTRY = "https://registry.npmmirror.com"
+        internal const val OFFICIAL_NPM_REGISTRY = "https://registry.npmjs.org"
     }
 }
 
@@ -70,10 +71,11 @@ class DownloadUrlResolver(
     private fun resolveNpm(url: String): ResolvedUrl {
         if (!settings.npmEnabled) return direct(url)
         val registry = normalizeBase(settings.npmRegistry) ?: return direct(url)
-        if (!url.startsWith(OFFICIAL_NPM_REGISTRY, ignoreCase = true)) {
+        val official = AcceleratorSettings.OFFICIAL_NPM_REGISTRY
+        if (!url.startsWith(official, ignoreCase = true)) {
             return direct(url)
         }
-        val rewritten = registry + url.substring(OFFICIAL_NPM_REGISTRY.length)
+        val rewritten = registry + url.substring(official.length)
         return ResolvedUrl(
             primary = rewritten,
             fallback = if (settings.fallbackDirect) url else null,
@@ -108,8 +110,6 @@ class DownloadUrlResolver(
     }
 
     private companion object {
-        const val OFFICIAL_NPM_REGISTRY = "https://registry.npmjs.org"
-
         val GITHUB_API_HOSTS = setOf("api.github.com")
 
         val GITHUB_DOWNLOAD_HOSTS = setOf(

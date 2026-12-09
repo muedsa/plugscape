@@ -6,6 +6,7 @@ import com.muedsa.plugscape.core.ReleaseAssetRef
 import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.plugin.runtime.AcceleratorSettings
 import com.muedsa.plugscape.plugin.runtime.DefaultPluginManager
+import com.muedsa.plugscape.plugin.runtime.DownloadKind
 import com.muedsa.plugscape.plugin.runtime.DownloadUrlResolver
 import com.muedsa.plugscape.plugin.runtime.update.PluginUpdateState
 import io.ktor.client.HttpClient
@@ -63,8 +64,12 @@ class PluginInstallService(
         version: String?,
         onProgress: PluginInstallProgressListener,
     ): InstalledPlugin = install {
-        val current = settings()
-        npmInstaller(current).install(packageName, current.npmRegistry, version, onProgress)
+        val registry = DownloadUrlResolver(settings()).resolve(
+            AcceleratorSettings.OFFICIAL_NPM_REGISTRY,
+            DownloadKind.NPM_REGISTRY,
+        ).primary
+        // 直接下载所选 registry 返回的 tarball，避免把 npm 安装请求交给 GitHub 代理。
+        npmInstaller(PluginPackageDownloader(client)).install(packageName, registry, version, onProgress)
     }
 
     suspend fun installUpdate(
@@ -78,7 +83,7 @@ class PluginInstallService(
         }
         when (state.sourceKind) {
             "RELEASE" -> releases.installUpdate(state, asset, onProgress)
-            "NPM" -> npmInstaller(settings()).installResolved(
+            "NPM" -> npmInstaller(PluginPackageDownloader(client, DownloadUrlResolver(settings()))).installResolved(
                 tarballUrl = state.latestUrl ?: throw InstallException(InstallErrorCode.IO, "缺少 NPM tarball 信息"),
                 integrity = state.latestIntegrity,
                 version = version,
@@ -89,9 +94,9 @@ class PluginInstallService(
         }
     }
 
-    private fun npmInstaller(current: AcceleratorSettings) = NpmPluginInstallService(
+    private fun npmInstaller(downloader: PluginPackageDownloader) = NpmPluginInstallService(
         registry = npmRegistry,
-        downloader = PluginPackageDownloader(client, DownloadUrlResolver(current)),
+        downloader = downloader,
         installer = installer,
         cacheDir = cacheDir,
     )

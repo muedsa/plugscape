@@ -1,5 +1,7 @@
 package com.muedsa.plugscape.plugin.runtime.install
 
+import com.muedsa.plugscape.plugin.runtime.AcceleratorSettings
+import com.muedsa.plugscape.plugin.runtime.DefaultPluginManager
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
@@ -80,6 +82,78 @@ class NpmInstallServiceTest {
             } finally {
                 root.deleteRecursively()
             }
+        }
+    }
+
+    @Test
+    fun installsFromOfficialRegistryWhenMirrorIsDisabled() = runBlocking {
+        assertInstallRegistry(
+            AcceleratorSettings(npmEnabled = false, npmRegistry = "https://mirror.example.com/npm"),
+            "https://registry.npmjs.org",
+            "https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz",
+        )
+    }
+
+    @Test
+    fun installsFromConfiguredMirrorWithoutProxyingItsTarballThroughGithub() = runBlocking {
+        assertInstallRegistry(
+            AcceleratorSettings(
+                githubEnabled = true,
+                githubPrefix = "https://proxy.example.com/",
+                npmEnabled = true,
+                npmRegistry = "https://mirror.example.com/npm/",
+            ),
+            "https://mirror.example.com/npm",
+            "https://github.com/example/pkg/releases/download/v1.0.0/pkg-1.0.0.tgz",
+        )
+    }
+
+    private suspend fun assertInstallRegistry(
+        settings: AcceleratorSettings,
+        expectedRegistry: String,
+        tarballUrl: String,
+    ) {
+        val root = Files.createTempDirectory("plugscape-npm-registry").toFile()
+        try {
+            val archive = tarGz(
+                mapOf(
+                    "package/plugin.json" to manifest("1.0.0").toByteArray(),
+                    "package/main.js" to "export default { search: () => ({ items: [] }) };".toByteArray(),
+                ),
+            )
+            val integrity = "sha512-" + Base64.getEncoder().encodeToString(sha512(archive))
+            val requests = mutableListOf<String>()
+            val metadataUrl = "$expectedRegistry/pkg"
+            HttpClient(MockEngine { request ->
+                val url = request.url.toString()
+                requests += url
+                when (url) {
+                    metadataUrl -> respond(
+                        """{"dist-tags":{"latest":"1.0.0"},"versions":{"1.0.0":{"dist":{"tarball":"$tarballUrl","integrity":"$integrity"}}}}""",
+                    )
+                    tarballUrl -> respond(archive)
+                    else -> respond("", status = HttpStatusCode.NotFound)
+                }
+            }).use { client ->
+                val manager = DefaultPluginManager(root.resolve("data").absolutePath)
+                val cacheDir = root.resolve("cache").absolutePath
+                val service = PluginInstallService(
+                    manager = manager,
+                    releases = ReleasePluginService(manager.installer(), cacheDir, client = client),
+                    npmRegistry = NpmRegistryClient(client),
+                    client = client,
+                    cacheDir = cacheDir,
+                    settings = { settings },
+                )
+
+                val installed = service.installNpm("pkg", version = null, onProgress = {})
+
+                assertEquals(listOf(metadataUrl, tarballUrl), requests)
+                assertEquals(tarballUrl, installed.sourceUrl)
+                assertEquals("1.0.0", installed.version)
+            }
+        } finally {
+            root.deleteRecursively()
         }
     }
 
