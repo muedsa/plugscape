@@ -166,6 +166,114 @@ class AppUpdateServiceTest {
     }
 
     @Test
+    fun keepsThePendingPackageAndPermissionStateUntilTheUserSelectsTheNewerRelease() = runBlocking {
+        val newerVersion = "1.2.0"
+        var releases = releaseList(attachment(VERSION))
+        val handoffs = mutableListOf<String>()
+        val client = HttpClient(MockEngine { request ->
+            when (val url = request.url.toString()) {
+                releasesPage(1) -> respond(releases)
+                downloadUrl(VERSION), downloadUrl(newerVersion) -> respond(PACKAGE)
+                else -> error("收到非预期请求 $url")
+            }
+        })
+        withUpdater(client, handOff = { path, version ->
+            assertEquals(ANDROID.fileName(version), File(path).name)
+            assertContentEquals(PACKAGE, File(path).readBytes())
+            handoffs += version
+            if (handoffs.size == 1) AppInstallerHandoff.PERMISSION_REQUIRED else AppInstallerHandoff.OPENED
+        }) { updater, cache ->
+            updater.check()
+            updater.download()
+            updater.install()
+            updater.check()
+            assertEquals(AppUpdatePhase.PERMISSION_REQUIRED, updater.state.value.phase)
+            assertNull(updater.state.value.newerVersion)
+
+            releases = "[${release(VERSION, 1)},${release(newerVersion, 2)}]"
+            updater.check()
+            assertEquals(AppUpdatePhase.PERMISSION_REQUIRED, updater.state.value.phase)
+            assertEquals(VERSION, updater.state.value.release?.version)
+            assertEquals(newerVersion, updater.state.value.newerVersion)
+
+            updater.install()
+            assertEquals(listOf(VERSION, VERSION), handoffs)
+            assertEquals(newerVersion, updater.state.value.newerVersion)
+
+            updater.selectNewer(newerVersion)
+            updater.install()
+            assertEquals(AppUpdatePhase.AVAILABLE, updater.state.value.phase)
+            assertEquals(newerVersion, updater.state.value.release?.version)
+            assertNull(updater.state.value.newerVersion)
+            assertEquals(listOf(VERSION, VERSION), handoffs)
+            assertContentEquals(PACKAGE, cache.resolve(ANDROID.fileName(VERSION)).readBytes())
+
+            updater.download()
+            updater.install()
+            assertEquals(AppUpdatePhase.INSTALLER_OPENED, updater.state.value.phase)
+            assertEquals(listOf(VERSION, VERSION, newerVersion), handoffs)
+        }
+    }
+
+    @Test
+    fun recheckingAllowsDownloadAgainAfterTheSystemClearsTheCache() = runBlocking {
+        val client = HttpClient(MockEngine { request ->
+            when (val url = request.url.toString()) {
+                releasesPage(1) -> respond(releaseList(attachment(VERSION)))
+                downloadUrl(VERSION) -> respond(PACKAGE)
+                else -> error("收到非预期请求 $url")
+            }
+        })
+        withUpdater(client) { updater, cache ->
+            updater.check()
+            updater.download()
+            val downloaded = cache.resolve(ANDROID.fileName(VERSION))
+            assertTrue(downloaded.delete())
+
+            updater.check()
+            assertEquals(AppUpdatePhase.AVAILABLE, updater.state.value.phase)
+            updater.download()
+            assertEquals(AppUpdatePhase.READY, updater.state.value.phase)
+            assertContentEquals(PACKAGE, downloaded.readBytes())
+        }
+    }
+
+    @Test
+    fun recheckingInvalidatesAReplacedOrWithdrawnOfficialAttachment() = runBlocking {
+        val replacement = byteArrayOf(5, 6, 7, 8)
+        var bytes = PACKAGE
+        var withdrawn = false
+        val client = HttpClient(MockEngine { request ->
+            when (val url = request.url.toString()) {
+                releasesPage(1) -> {
+                    val sha256 = bytes.toByteString().sha256().hex()
+                    respond(if (withdrawn) "[]" else releaseList(attachment(VERSION, digest = "sha256:$sha256")))
+                }
+                downloadUrl(VERSION) -> respond(bytes)
+                else -> error("收到非预期请求 $url")
+            }
+        })
+        withUpdater(client) { updater, cache ->
+            updater.check()
+            updater.download()
+            // 官方重传同一版本时，旧包大小相同也要按新摘要重新下载。
+            bytes = replacement
+            updater.check()
+            assertEquals(AppUpdatePhase.AVAILABLE, updater.state.value.phase)
+            updater.install()
+            updater.download()
+            assertEquals(AppUpdatePhase.READY, updater.state.value.phase)
+            assertContentEquals(replacement, cache.resolve(ANDROID.fileName(VERSION)).readBytes())
+
+            withdrawn = true
+            updater.check()
+            assertEquals(AppUpdatePhase.CURRENT, updater.state.value.phase)
+            assertNull(updater.state.value.release)
+            updater.install()
+        }
+    }
+
+    @Test
     fun cancellationRemovesThePartialFileAndKeepsTheCandidate() = runBlocking {
         val client = HttpClient(MockEngine { request ->
             when (val url = request.url.toString()) {
@@ -231,7 +339,10 @@ class AppUpdateServiceTest {
 
         fun downloadUrl(version: String, file: TestFile = ANDROID) = "$RELEASES/download/app-v$version/${file.fileName(version)}"
 
-        fun releaseList(asset: String) = """[{"id":1,"tag_name":"app-v$VERSION","assets":[$asset]}]"""
+        fun release(version: String, id: Int, asset: String = attachment(version)) =
+            """{"id":$id,"tag_name":"app-v$version","assets":[$asset]}"""
+
+        fun releaseList(asset: String) = "[${release(VERSION, 1, asset)}]"
 
         fun attachment(
             version: String,

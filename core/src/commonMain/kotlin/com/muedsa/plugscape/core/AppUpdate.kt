@@ -29,6 +29,8 @@ data class AppUpdateState(
     val release: AppUpdateRelease? = null,
     val percent: Int? = null,
     val error: String? = null,
+    /** 已有待安装包时查到的较新版本，由用户选择是否切换。 */
+    val newerVersion: String? = null,
 ) {
     val busy: Boolean get() = when (phase) {
         AppUpdatePhase.CHECKING, AppUpdatePhase.DOWNLOADING, AppUpdatePhase.VERIFYING,
@@ -44,6 +46,7 @@ interface AppUpdateGateway {
     val state: StateFlow<AppUpdateState>
 
     suspend fun check()
+    suspend fun selectNewer(version: String)
     suspend fun download()
     suspend fun install()
 }

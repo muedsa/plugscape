@@ -56,7 +56,7 @@ flowchart LR
 
 ## 应用更新
 
-宿主查询 `muedsa/plugscape` 的官方 GitHub Release API。正式发行版使用 `app-vX.Y.Z` 标签，按 SemVer 查找比本机版本更新的发行版。Android 和 Windows x64 优先选择包含对应安装包的版本。应用更新使用独立的检查开关和界面状态。 [应用更新服务](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/update/AppUpdateService.kt)
+宿主查询 `muedsa/plugscape` 的官方 GitHub Release API。正式发行版使用 `app-vX.Y.Z` 标签，按 SemVer 查找比本机版本更新的发行版。Android 和 Windows x64 优先选择包含对应安装包的版本。下载后仍可重新检查。已下载的附件有效时保留安装入口，发现兼容新版后由用户选择是否切换。 [应用更新服务](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/update/AppUpdateService.kt)
 
 应用安装包复用插件下载器的流式写入和进度回调。附件可使用设置中的 GitHub 加速，代理下载失败时尝试直连。文件按官方 API 给出的大小和 SHA-256 校验后进入更新缓存，交给系统安装器前再次校验。Android 还检查 APK 的应用标识、版本、版本编号及签名兼容性。Windows x64 通过 `msiexec` 打开安装器。缺少可校验的对应附件时，界面提供官方发布页。 [流式下载](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/install/PackageFileTransfer.kt) · [Android 安装交接](../androidApp/src/main/kotlin/com/muedsa/plugscape/AndroidAppUpdate.kt) · [桌面安装交接](../desktopApp/src/main/kotlin/com/muedsa/plugscape/DesktopAppUpdate.kt)
 
@@ -96,7 +96,7 @@ flowchart LR
 | --- | --- |
 | 安装记录、更新候选、收藏及观看进度 | SQLDelight 生成的 SQLite 数据库 `plugscape.db` |
 | 应用设置 | Android SharedPreferences，桌面 `settings.properties` |
-| 已下载的应用更新 | Android 应用缓存内的 `app-updates/`，Windows 数据目录下的 `cache/app-updates/`。检查更新时回收已安装版本及更早版本的安装包 |
+| 已下载的应用更新 | Android 应用缓存内的 `app-updates/`，Windows 系统临时目录下的 `Plugscape/app-updates/`（通常为 `%TEMP%\Plugscape\app-updates\`）。系统可回收缓存，检查更新时也会清理已安装版本及更早版本的安装包 |
 | 已安装包 | `plugins/<id>/versions/<version>-<hash>/` |
 | 插件普通数据 | `plugin-data/storage/` 的 JSON 快照 |
 | 插件设置、凭据和 Cookie | `plugin-data/settings/`、`plugin-data/secrets/` 和 `plugin-data/cookies/` 的加密快照 |
@@ -113,7 +113,7 @@ Gradle 将 `sdk/dist/index.js` 嵌入 App。Android CI 构建 Debug APK，桌面
 
 ### 应用正式发版
 
-1. 更新 `gradle.properties` 中的 `plugscape.appVersion`，使用 `X.Y.Z` 格式。将 `plugscape.androidVersionCode` 增加到高于此前应用发行版的整数。Android 的版本名称、桌面安装包版本和应用内版本都由这些属性生成。 [版本属性](../gradle.properties)
+1. 更新 `gradle.properties` 中的 `plugscape.appVersion` 和 `plugscape.androidVersionCode`，两者都须高于已有 `app-vX.Y.Z` 标签的对应值。应用版本使用 `X.Y.Z` 格式并按 SemVer 比较，Android 版本编号使用整数。 [版本属性](../gradle.properties)
 2. 在 GitHub Actions Secrets 中配置 `ANDROID_RELEASE_KEYSTORE_BASE64`、`ANDROID_RELEASE_KEYSTORE_PASSWORD`、`ANDROID_RELEASE_KEY_ALIAS` 和 `ANDROID_RELEASE_KEY_PASSWORD`。密钥库使用 Base64 编码，签名证书须与已分发的正式 APK 兼容。本地 Release 构建仍可读取 `keystore.properties`。
 3. 为对应提交推送与版本一致的 `app-vX.Y.Z` 标签。工作流校验版本与 Android 版本编号，构建并验证签名 APK，同时构建 Windows x64 MSI。两份文件都生成后，工作流创建 GitHub Release 并上传以下附件。 [应用发版工作流](../.github/workflows/release-app.yml)
 

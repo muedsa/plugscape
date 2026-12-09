@@ -58,19 +58,27 @@ class AppUpdateService(
     override val state = mutableState.asStateFlow()
     private var candidate: Candidate? = null
     private var verified: Path? = null
+    private var newerCandidate: Candidate? = null
 
     override suspend fun check() = exclusive {
-        // 已有待安装文件时保留对应候选。系统授权回来后可以继续使用本次下载。
-        if (verified != null) return@exclusive
         val previous = state.value
         mutableState.value = previous.copy(phase = AppUpdatePhase.CHECKING, error = null)
         try {
             val installed = checkNotNull(installedVersion) { "无法识别当前应用版本" }
             cleanupInstalledPackages(installed)
-            val found = findRelease(installed)
-            candidate = found
-            mutableState.value = found?.let { AppUpdateState(AppUpdatePhase.AVAILABLE, it.release) }
-                ?: AppUpdateState(AppUpdatePhase.CURRENT)
+            val file = verified
+            val releases = findReleases(installed, candidate?.asset?.takeIf { file != null })
+            val retained = releases.retained
+            val asset = retained?.asset
+            // 官方附件未变且缓存仍在时，继续保留旧包的安装或授权状态。实际交接前仍需校验摘要。
+            if (file != null && retained != null && asset != null && withContext(Dispatchers.IO) { matchesSize(file, asset) }) {
+                candidate = retained
+                val newer = releases.latest?.takeIf { it.version > retained.version }
+                newerCandidate = newer
+                mutableState.value = previous.copy(release = retained.release, newerVersion = newer?.release?.version, error = null)
+            } else {
+                select(releases.latest)
+            }
         } catch (cancelled: CancellationException) {
             mutableState.value = previous
             throw cancelled
@@ -80,11 +88,25 @@ class AppUpdateService(
         }
     }
 
+    override suspend fun selectNewer(version: String) = exclusive {
+        // 后台刷新可能更换弹窗上的新版，按用户看到的版本确认切换。旧文件留给缓存清理。
+        val newer = newerCandidate?.takeIf { it.release.version == version } ?: return@exclusive
+        select(newer)
+    }
+
+    private fun select(update: Candidate?) {
+        candidate = update
+        verified = null
+        newerCandidate = null
+        mutableState.value = update?.let { AppUpdateState(AppUpdatePhase.AVAILABLE, it.release) }
+            ?: AppUpdateState(AppUpdatePhase.CURRENT)
+    }
+
     override suspend fun download() = exclusive {
         if (verified != null) return@exclusive
         val update = candidate ?: return@exclusive
         val asset = update.asset ?: return@exclusive
-        val available = AppUpdateState(AppUpdatePhase.AVAILABLE, update.release)
+        val available = state.value.copy(phase = AppUpdatePhase.AVAILABLE, error = null)
         val working = available.copy(phase = AppUpdatePhase.DOWNLOADING)
         mutableState.value = working
         try {
@@ -134,7 +156,7 @@ class AppUpdateService(
         val update = candidate ?: return@exclusive
         val asset = update.asset ?: return@exclusive
         val file = verified ?: return@exclusive
-        val ready = AppUpdateState(AppUpdatePhase.READY, update.release)
+        val ready = state.value.copy(phase = AppUpdatePhase.READY, error = null)
         mutableState.value = ready.copy(phase = AppUpdatePhase.OPENING_INSTALLER)
         try {
             // 用户可能在授权界面停留，或者缓存被系统回收。交接前重新校验实际文件。
@@ -156,9 +178,10 @@ class AppUpdateService(
         }
     }
 
-    private suspend fun findRelease(installed: SemVer): Candidate? {
+    private suspend fun findReleases(installed: SemVer, pendingAsset: PackageAsset?): ReleaseCheck {
         var newest: Candidate? = null
         var newestWithAsset: Candidate? = null
+        var retained: Candidate? = null
         val seen = mutableSetOf<Long>()
         var page: Int? = 1
         while (page != null) {
@@ -173,12 +196,14 @@ class AppUpdateService(
                 val release = AppUpdateRelease(version.toString(), item.body.orEmpty().take(RELEASE_NOTES_LIMIT),
                     "$releasesUrl/tag/${item.tag}", asset?.size)
                 val current = Candidate(version, release, asset)
+                // 同版本重新上传可能改变摘要。用完整的附件信息识别仍可使用的旧包。
+                if (pendingAsset != null && asset == pendingAsset) retained = current
                 if (newest == null || version > newest.version) newest = current
                 if (asset != null && (newestWithAsset == null || version > newestWithAsset.version)) newestWithAsset = current
             }
             page = result.nextPage.takeIf { newItems.isNotEmpty() }
         }
-        return newestWithAsset ?: newest
+        return ReleaseCheck(newestWithAsset ?: newest, retained)
     }
 
     private fun chooseAsset(item: ReleaseItem, version: SemVer): PackageAsset? {
@@ -197,10 +222,13 @@ class AppUpdateService(
         return PackageAsset(name, downloadUrl, bytes, sha256)
     }
 
-    private suspend fun matches(path: Path, asset: PackageAsset): Boolean {
+    private fun matchesSize(path: Path, asset: PackageAsset): Boolean {
         val metadata = fileSystem.metadataOrNull(path) ?: return false
-        return metadata.isRegularFile && metadata.size == asset.size && fileSystem.packageSha256(path) == asset.sha256
+        return metadata.isRegularFile && metadata.size == asset.size
     }
+
+    private suspend fun matches(path: Path, asset: PackageAsset): Boolean =
+        matchesSize(path, asset) && fileSystem.packageSha256(path) == asset.sha256
 
     /** 在新版本运行后回收已安装的包。只处理当前平台约定的文件名，授权中的新版包可继续使用。 */
     private suspend fun cleanupInstalledPackages(installed: SemVer) = withContext(Dispatchers.IO) {
@@ -225,6 +253,7 @@ class AppUpdateService(
         }
     }
 
+    private data class ReleaseCheck(val latest: Candidate?, val retained: Candidate?)
     private data class Candidate(val version: SemVer, val release: AppUpdateRelease, val asset: PackageAsset?)
     private data class PackageAsset(val name: String, val url: String, val size: Long, val sha256: String)
     private class InvalidAppPackage : Exception("安装包大小或 SHA-256 与官方发布信息不符。")

@@ -42,6 +42,7 @@ internal fun AppUpdateControl(updater: AppUpdateGateway, isTv: Boolean) {
     var downloadJob by remember(updater) { mutableStateOf<Job?>(null) }
     var browserError by remember(updater) { mutableStateOf(false) }
     val release = state.release
+    val newerVersion = state.newerVersion
 
     Text("当前版本 ${updater.currentVersion}", style = MaterialTheme.typography.bodyMedium)
     OutlinedButton(
@@ -52,7 +53,11 @@ internal fun AppUpdateControl(updater: AppUpdateGateway, isTv: Boolean) {
         },
         modifier = Modifier.rememberTvFocus(isTv),
     ) {
-        Text(release?.let { "查看更新 ${it.version}" } ?: "检查应用更新")
+        Text(when {
+            newerVersion != null -> "发现新版 $newerVersion"
+            release != null -> "查看更新 ${release.version}"
+            else -> "检查应用更新"
+        })
     }
 
     if (!dialogOpen) return
@@ -60,6 +65,9 @@ internal fun AppUpdateControl(updater: AppUpdateGateway, isTv: Boolean) {
     val downloading = phase == AppUpdatePhase.DOWNLOADING || phase == AppUpdatePhase.VERIFYING
     val opening = phase == AppUpdatePhase.OPENING_INSTALLER
     val canDismiss = !downloading && !opening
+    val canDownload = phase == AppUpdatePhase.AVAILABLE && release?.packageSize != null
+    val canInstall = phase == AppUpdatePhase.READY || phase == AppUpdatePhase.PERMISSION_REQUIRED ||
+        phase == AppUpdatePhase.INSTALLER_OPENED
     val pageUrl = release?.pageUrl ?: updater.releasesUrl
     val focusRequester = remember { FocusRequester() }
     var focusAction by remember(isTv, phase) { mutableStateOf(isTv) }
@@ -98,6 +106,18 @@ internal fun AppUpdateControl(updater: AppUpdateGateway, isTv: Boolean) {
                 }
                 state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 if (!state.busy) {
+                    if (newerVersion != null) {
+                        TextButton(onClick = {
+                            browserError = false
+                            scope.launch { updater.selectNewer(newerVersion) }
+                        }, modifier = Modifier.rememberTvFocus(isTv)) { Text("切换到新版 $newerVersion") }
+                    }
+                    if (canDownload || canInstall) {
+                        TextButton(
+                            onClick = { scope.launch { updater.check() } },
+                            modifier = Modifier.rememberTvFocus(isTv),
+                        ) { Text("重新检查") }
+                    }
                     release?.notes?.takeIf(String::isNotBlank)?.let { notes ->
                         Text(notes, style = MaterialTheme.typography.bodyMedium)
                     }
@@ -116,9 +136,6 @@ internal fun AppUpdateControl(updater: AppUpdateGateway, isTv: Boolean) {
         },
         confirmButton = {
             if (!state.busy) {
-                val canDownload = phase == AppUpdatePhase.AVAILABLE && release?.packageSize != null
-                val canInstall = phase == AppUpdatePhase.READY || phase == AppUpdatePhase.PERMISSION_REQUIRED ||
-                    phase == AppUpdatePhase.INSTALLER_OPENED
                 Button(
                     onClick = {
                         when {
@@ -130,7 +147,7 @@ internal fun AppUpdateControl(updater: AppUpdateGateway, isTv: Boolean) {
                     modifier = primaryFocus.rememberTvFocus(isTv),
                 ) {
                     Text(when {
-                        canDownload -> if (state.error == null) "下载更新" else "重试下载"
+                        canDownload -> "下载更新"
                         phase == AppUpdatePhase.PERMISSION_REQUIRED -> "继续安装"
                         phase == AppUpdatePhase.INSTALLER_OPENED -> "重新打开安装器"
                         canInstall -> "安装更新"

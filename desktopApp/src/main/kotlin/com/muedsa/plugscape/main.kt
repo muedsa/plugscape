@@ -126,7 +126,8 @@ fun main() {
                 currentVersion = desktopAppVersion(),
                 target = target,
                 client = installHttpClient,
-                cacheDir = "$dataDir/cache/app-updates",
+                // MSI 放在系统临时目录以便系统回收。安装前会再次校验文件，缓存失效时可重新下载。
+                cacheDir = File(System.getProperty("java.io.tmpdir"), "Plugscape/app-updates").absolutePath,
                 accelerator = { settingsState.value.toAccelerator() },
                 handOff = if (target == AppUpdateTarget.WINDOWS_X64) {
                     { path, _ ->

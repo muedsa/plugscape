@@ -43,10 +43,16 @@ jobs:
             exit 1
           fi
 
-          # 对照已有的应用标签，避免 Release 发布了无法覆盖升级的 APK。
+          # 客户端按 SemVer 选新版，Android 按版本编号安装。两个顺序须同时递增。
           while IFS= read -r tag; do
             if [[ "$tag" == "$GITHUB_REF_NAME" || ! "$tag" =~ ^app-v${version_pattern}$ ]]; then
               continue
+            fi
+            previous_version=${tag#app-v}
+            highest_version=$(printf '%s\n' "$previous_version" "$version" | LC_ALL=C sort -V | tail -n 1)
+            if [[ "$highest_version" != "$version" ]]; then
+              printf '%s\n' "应用版本应高于 $tag 的版本。" >&2
+              exit 1
             fi
             previous=$(git show "$tag:gradle.properties" | sed -n 's/^plugscape\.androidVersionCode=//p' | tr -d '\r')
             if [[ ! "$previous" =~ $code_pattern ]] || (( code <= previous )); then
