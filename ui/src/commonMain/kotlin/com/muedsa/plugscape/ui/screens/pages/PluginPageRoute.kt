@@ -59,14 +59,13 @@ internal fun PluginPageRoute(
     var authRequest by remember { mutableStateOf<PluginAuthenticationRequest?>(null) }
 
     fun applyPage(newPage: PageSpec, keepInput: Boolean) {
-        val previous = page
-        values = newPage.fields.associate { field ->
-            val oldField = previous?.fields?.firstOrNull { it.key == field.key }
-            val oldValue = values[field.key].takeIf {
-                keepInput && previous?.id == newPage.id && oldField == field && field.type != "password"
-            }
-            field.key to (oldValue ?: field.initialValue())
+        val nextValues = newPage.inputValuesFor(page, values, keepInput)
+        if (nextValues == null) {
+            // 保持现有页面和输入不变，让插件返回有效页面后再替换。
+            error = "插件页面包含重复字段，无法显示"
+            return
         }
+        values = nextValues
         errors = emptyMap()
         page = newPage
     }
@@ -217,6 +216,23 @@ internal class PluginSettingWrites(
                 onResult(result)
             }
         }
+    }
+}
+
+/** 隐藏字段也占用提交键；不能让重复键在构建输入映射时静默覆盖。 */
+internal fun PageSpec.inputValuesFor(
+    previous: PageSpec?,
+    previousValues: Map<String, String>,
+    keepInput: Boolean,
+): Map<String, String>? {
+    val seen = mutableSetOf<String>()
+    if (fields.any { !seen.add(it.key) }) return null
+    val previousFields = previous?.fields.orEmpty().associateBy(PageField::key)
+    return fields.associate { field ->
+        val oldValue = previousValues[field.key].takeIf {
+            keepInput && previous?.id == id && previousFields[field.key] == field && field.type != "password"
+        }
+        field.key to (oldValue ?: field.initialValue())
     }
 }
 

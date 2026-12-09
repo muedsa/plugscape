@@ -74,6 +74,7 @@ import com.muedsa.plugscape.ui.components.mediaGridMode
 import com.muedsa.plugscape.ui.components.mediaGridRows
 import com.muedsa.plugscape.ui.components.mediaPageHorizontalPadding
 import com.muedsa.plugscape.ui.components.mediaSection
+import com.muedsa.plugscape.ui.components.withMediaSectionKeys
 import com.muedsa.plugscape.ui.components.rememberTvFocus
 import com.muedsa.plugscape.ui.components.requestFocusOnPlacement
 import com.muedsa.plugscape.ui.navigation.AutoOpenPluginAuthentication
@@ -427,9 +428,9 @@ private fun HomeContent(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(if (isTv) 20.dp else MediaGridSpacing),
         ) {
-            rows.forEach { row ->
+            rows.withMediaSectionKeys("plugin-home").forEach { (key, row) ->
                 mediaSection(
-                    key = "plugin-home:${row.id ?: row.title}",
+                    key = key,
                     row = row,
                     contentWidth = contentWidth,
                     mode = mode,

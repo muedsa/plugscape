@@ -1,7 +1,7 @@
 import { SourceError, type CatalogConfig, type CatalogPage, type ChannelContent, type MediaRow, type SearchOptions, type SearchResult } from "@plugscape/sdk";
 import { WORK_TYPES, WORKS } from "./library.js";
 import { isDemoSignedIn } from "./login.js";
-import { mediaRow, summarizeWork, type SpotlightLayout } from "./media.js";
+import { duplicateKeyCards, mediaRow, summarizeWork, type SpotlightLayout } from "./media.js";
 
 const CATALOG_PAGE_SIZE = 8;
 const SEARCH_PAGE_SIZE = 12;
@@ -80,6 +80,10 @@ export async function searchLibrary(
   spotlightLayout: SpotlightLayout,
 ): Promise<SearchResult> {
   const keyword = query.trim();
+  // 独立测试词才返回重复作品，不干扰日常搜索和分页示例。
+  if (keyword === "重复键测试") {
+    return { items: (options?.page ?? 1) === 1 ? duplicateKeyCards(spotlightLayout) : [], hasMore: false };
+  }
   if (keyword === LOGIN_QUERY) {
     if (!(await isDemoSignedIn())) {
       throw new SourceError("AUTH_REQUIRED", "请先通过示例登录验证", { pageId: "login" });

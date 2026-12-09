@@ -1,7 +1,7 @@
 import { SourceError, type PageEvent, type PageResult, type PageSpec } from "@plugscape/sdk";
 import { WORKS } from "./library.js";
 import { handleLoginEvent, isDemoSignedIn, loginPage } from "./login.js";
-import { POSTER_ASPECT, STILL_ASPECT, studioImage, summarizeWork, type SpotlightLayout } from "./media.js";
+import { duplicateKeyCards, POSTER_ASPECT, STILL_ASPECT, studioImage, summarizeWork, type SpotlightLayout } from "./media.js";
 import { performancePage, runDomPerformanceTest, runPerformanceTest } from "./performance.js";
 
 function spotlightPage(layout: SpotlightLayout): PageSpec {
@@ -37,6 +37,25 @@ function textCardsPage(): PageSpec {
       { type: "media", title: "无封面横排", horizontal: true, items },
       { type: "media", title: "文字网格", layout: "text", items },
     ],
+  };
+}
+
+/** 手测页先展示可编辑的有效表单，再由按钮返回重复字段，验证原输入不被覆盖。 */
+function duplicateKeysPage(layout: SpotlightLayout, invalid = false): PageSpec {
+  return {
+    id: "duplicate-keys",
+    type: "form",
+    title: "重复键测试",
+    description: "TV 上每个横栏应只保留一张同 ID 卡片，但两个横栏都要保留。打开测试详情，四个栏目都应显示。",
+    fields: [
+      { key: "sample", label: "输入任意文字，再点「返回重复字段」", type: "text" },
+      ...(invalid ? [{ key: "sample", label: "重复的隐藏字段", type: "hidden" as const, default: "不应覆盖输入" }] : []),
+    ],
+    blocks: [
+      { type: "media", title: "重复作品 · 横栏一", horizontal: true, items: duplicateKeyCards(layout) },
+      { type: "media", title: "重复作品 · 横栏二", horizontal: true, items: duplicateKeyCards(layout) },
+    ],
+    actions: [{ id: "return-duplicate-field", label: "返回重复字段", style: "primary" }],
   };
 }
 
@@ -94,6 +113,8 @@ export async function renderPage(
       return loginPage(await isDemoSignedIn());
     case "performance":
       return performancePage();
+    case "duplicate-keys":
+      return duplicateKeysPage(spotlightLayout);
     default:
       throw new SourceError("NOT_FOUND", `找不到页面 ${id}`);
   }
@@ -101,6 +122,10 @@ export async function renderPage(
 
 /** 返回页面或媒体的导航指令，由宿主执行跳转和刷新。 */
 export function handlePageEvent(id: string, event: PageEvent): PageResult | Promise<PageResult> {
+  if (id === "duplicate-keys" && event.actionId === "return-duplicate-field") {
+    // 即使按下动作，坏快照也不应该替换宿主上正在编辑的页面。
+    return { type: "update", page: duplicateKeysPage("poster", true) };
+  }
   if (id === "spotlight" && event.actionId === "formats") {
     return { type: "openPage", pageId: "formats", args: { kind: "hls" } };
   }

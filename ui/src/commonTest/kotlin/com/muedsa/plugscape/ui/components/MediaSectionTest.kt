@@ -14,7 +14,7 @@ import kotlin.test.assertEquals
 class MediaSectionTest {
     @Test
     fun mobileAddsTwoColumnRowsToTheVerticalListAcrossWindowWidths() {
-        val expected = listOf("sample:heading", "sample:row:0:0", "sample:row:2:1", "sample:row:4:2")
+        val expected = listOf("media-heading:6:sample", "media-row:6:sample:0", "media-row:6:sample:1", "media-row:6:sample:2")
         assertEquals(expected, sectionKeys(MediaGridMode.MOBILE, 328.dp))
         assertEquals(expected, sectionKeys(MediaGridMode.MOBILE, 948.dp))
     }
@@ -22,9 +22,46 @@ class MediaSectionTest {
     @Test
     fun onlyTvCanRegisterTheSectionAsAHorizontallyScrollingItem() {
         assertEquals(listOf("sample"), sectionKeys(MediaGridMode.TV, 948.dp))
-        val grid = listOf("sample:heading", "sample:row:0:0")
+        val grid = listOf("media-heading:6:sample", "media-row:6:sample:0")
         assertEquals(grid, sectionKeys(MediaGridMode.TV, 948.dp, horizontalOnTv = false))
         assertEquals(grid, sectionKeys(MediaGridMode.DESKTOP, 948.dp))
+    }
+
+    @Test
+    fun tvRailKeepsFirstCardForEachIdWithinThatRailOnly() {
+        val original = MediaSummary("same", "First")
+        val duplicate = MediaSummary("same", "Second")
+        val other = MediaSummary("other", "Other")
+        assertEquals(listOf(original, other), listOf(original, duplicate, other).distinctTvRailItems())
+        assertEquals(listOf(duplicate), listOf(duplicate).distinctTvRailItems())
+    }
+
+    @Test
+    fun sameTitleAndExplicitIdDoNotDropOrMergeSections() {
+        val item = MediaSummary("same", "Card")
+        val noId = MediaRow(title = "Same", items = listOf(item))
+        val explicit = noId.copy(id = "Same")
+        val rows = listOf(noId, noId, explicit, explicit)
+        val keyed = rows.withMediaSectionKeys("plugin-home")
+        assertEquals(rows, keyed.map { it.second })
+        assertEquals(4, keyed.map { it.first }.distinct().size)
+        assertEquals(keyed, rows.withMediaSectionKeys("plugin-home"))
+    }
+
+    @Test
+    fun gridKeysRemainDifferentWhenPluginIdsContainOldSeparators() {
+        val scope = RecordingListScope()
+        for ((section, mediaId) in listOf("a" to "b:row:c", "a:row:b" to "c")) {
+            scope.mediaSection(
+                key = section,
+                row = MediaRow(title = "Title", items = listOf(MediaSummary(mediaId, "Card"))),
+                contentWidth = 328.dp,
+                mode = MediaGridMode.MOBILE,
+                onItemClick = {},
+            )
+        }
+        assertEquals(4, scope.keys.size)
+        assertEquals(4, scope.keys.distinct().size)
     }
 
     private fun sectionKeys(mode: MediaGridMode, width: Dp, horizontalOnTv: Boolean = true): List<Any?> {

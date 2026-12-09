@@ -48,6 +48,26 @@ export function mediaRow(id: string, title: string, layout: ImageLayout, works: 
   return { id, title, layout, aspect: ROW_ASPECTS[layout], items: works.map((work) => summarizeWork(work, layout)) };
 }
 
+const DUPLICATE_DETAIL_ID = "duplicate-key-detail";
+
+/** 第二张卡故意复用第一张的 ID；第三张是真正不同的作品，用来核对未被误删。 */
+export function duplicateKeyCards(layout: SpotlightLayout = "poster"): MediaSummary[] {
+  const first = { ...summarizeWork(WORKS[0], layout), id: DUPLICATE_DETAIL_ID, title: "重复栏目测试（打开详情）" };
+  return [
+    first,
+    { ...first, title: "同 ID 第二张（TV 应隐藏）" },
+    summarizeWork(WORKS[1], layout),
+  ];
+}
+
+function duplicateKeyRows(): MediaRow[] {
+  const first = mediaRow("duplicate-related", "相同栏目 ID · 第一栏", "poster", [WORKS[1]]);
+  const second = mediaRow("duplicate-related", "相同栏目 ID · 第二栏", "poster", [WORKS[2]]);
+  const withoutId = (row: MediaRow): MediaRow => ({ ...row, id: undefined, title: "无 ID 同名栏目" });
+  // 两组分别验证显式 ID 重复、缺失 ID 时标题重复；四栏应全部保留。
+  return [first, second, withoutId(first), withoutId(second)];
+}
+
 function findWork(id: string): Work {
   // 早期测试插件曾为 MP4 和 HLS 各建一张卡，保留原收藏的入口。
   const workId = id === "demo-hls" || id === "demo-mp4" ? "big-buck-bunny" : id;
@@ -72,14 +92,15 @@ function episodes(work: Work, lineId?: string): Episode[] {
 
 /** 单线路作品直接提供剧集，多线路作品把剧集分组交给宿主。 */
 export function getDetail(id: string): MediaDetail {
-  const work = findWork(id);
+  const duplicateFixture = id === DUPLICATE_DETAIL_ID;
+  const work = duplicateFixture ? WORKS[0] : findWork(id);
   const related = WORKS.filter((item) =>
     item.id !== work.id && item.tags.some((tag) => work.tags.includes(tag)),
   ).slice(0, 6);
 
   return {
-    id: work.id,
-    title: work.title,
+    id: duplicateFixture ? id : work.id,
+    title: duplicateFixture ? "重复栏目测试" : work.title,
     cover: studioImage(work.poster, POSTER_ASPECT),
     backdrop: studioImage(work.still, STILL_ASPECT),
     description: work.description,
@@ -87,7 +108,9 @@ export function getDetail(id: string): MediaDetail {
     tags: work.tags,
     episodes: work.lines ? undefined : episodes(work),
     playSources: work.lines?.map((line) => ({ ...line, episodes: episodes(work, line.id) })),
-    rows: related.length ? [mediaRow("related", "相关作品", "poster", related)] : [],
+    rows: duplicateFixture
+      ? duplicateKeyRows()
+      : related.length ? [mediaRow("related", "相关作品", "poster", related)] : [],
     extras: { projectUrl: `${STUDIO}/projects/${work.project ?? work.id}/` },
   };
 }

@@ -17,6 +17,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -59,14 +60,15 @@ internal fun LazyListScope.mediaSection(
     }
 
     if (row.title.isNotBlank()) {
-        item(key = "${key}:heading") {
+        item(key = "media-heading:${key.length}:$key") {
             SectionHeader(title = row.title, modifier = modifier.padding(top = 8.dp))
         }
     }
     // 按实际内容区平分列宽，末行保留空列。TV 网格按封面档位使用固定宽度。
     val rowWidth = modifier.widthIn(max = contentWidth.coerceAtLeast(0.dp))
     val rows = row.items.chunked(size.columns)
-    itemsIndexed(rows, key = { index, items -> "${key}:row:${items.first().id}:$index" }) { _, items ->
+    // 栏目键加长度边界，插件 ID 内的分隔符不会串到行号。
+    itemsIndexed(rows, key = { index, _ -> "media-row:${key.length}:$key:$index" }) { _, items ->
         MediaGridRow(
             items = items,
             modifier = rowWidth,
@@ -84,6 +86,23 @@ internal fun LazyListScope.mediaSection(
         }
     }
 }
+
+/** 栏目标题可以重复，缺失的 ID 也不能与恰好同名的显式 ID 共用身份。 */
+internal fun List<MediaRow>.withMediaSectionKeys(scope: String): List<Pair<String, MediaRow>> {
+    val occurrences = mutableMapOf<String, Int>()
+    return map { row ->
+        val id = row.id?.takeIf(String::isNotBlank)
+        val identity = id ?: row.title
+        val kind = if (id == null) "title" else "id"
+        val base = "$scope:$kind:${identity.length}:$identity"
+        val occurrence = occurrences.getOrElse(base) { 0 }
+        occurrences[base] = occurrence + 1
+        "$base:$occurrence" to row
+    }
+}
+
+/** TV 横栏只显示同一作品的第一张卡；不同横栏各自处理，不改变点击用的 ID。 */
+internal fun List<MediaSummary>.distinctTvRailItems(): List<MediaSummary> = distinctBy(MediaSummary::id)
 
 @Composable
 fun SectionHeader(
@@ -126,6 +145,7 @@ private fun TvMediaRail(
     firstCardModifier: Modifier,
     onItemClick: (MediaSummary) -> Unit,
 ) {
+    val visibleItems = remember(items) { items.distinctTvRailItems() }
     val (rowFocus, firstCardFocus) = rememberTvRowFocus(enabled = true, lazy = true)
     Column(modifier = modifier.fillMaxWidth()) {
         if (title.isNotBlank()) {
@@ -136,7 +156,7 @@ private fun TvMediaRail(
             modifier = rowFocus,
             horizontalArrangement = Arrangement.spacedBy(MediaGridSpacing),
         ) {
-            itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
+            itemsIndexed(visibleItems, key = { _, item -> item.id }) { index, item ->
                 val focus = if (index == 0) firstCardFocus.then(firstCardModifier) else Modifier
                 MediaCard(
                     item = item,

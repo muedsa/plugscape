@@ -64,6 +64,7 @@ import com.muedsa.plugscape.ui.components.SectionHeader
 import com.muedsa.plugscape.ui.components.isCompactWindow
 import com.muedsa.plugscape.ui.components.mediaGridMode
 import com.muedsa.plugscape.ui.components.mediaSection
+import com.muedsa.plugscape.ui.components.withMediaSectionKeys
 import com.muedsa.plugscape.ui.components.rememberTvFocus
 import com.muedsa.plugscape.ui.components.rememberMediaImage
 import com.muedsa.plugscape.ui.components.requestFocusOnPlacement
@@ -378,9 +379,9 @@ fun MediaDetailScreen(
                     }
                 }
 
-                detail.rows.forEach { row ->
+                detail.rows.withMediaSectionKeys("related").forEach { (key, row) ->
                     mediaSection(
-                        key = "related:${row.id ?: row.title}",
+                        key = key,
                         row = row,
                         contentWidth = contentWidth,
                         mode = mode,

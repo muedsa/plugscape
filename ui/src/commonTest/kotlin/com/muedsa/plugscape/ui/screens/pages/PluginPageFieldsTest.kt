@@ -1,6 +1,8 @@
 package com.muedsa.plugscape.ui.screens.pages
 
+import com.muedsa.plugscape.plugin.api.PageAction
 import com.muedsa.plugscape.plugin.api.PageField
+import com.muedsa.plugscape.plugin.api.PageSpec
 import com.muedsa.plugscape.plugin.api.SettingOption
 import kotlinx.serialization.json.Json
 import kotlin.test.Test
@@ -9,6 +11,29 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
 class PluginPageFieldsTest {
+    @Test
+    fun duplicateHiddenAndVisibleFieldsRejectAnInitialPageOrAnUpdate() {
+        val visible = PageField("account", "Account")
+        val page = PageSpec("login", "form", fields = listOf(visible))
+        val input = mapOf("account" to "typed")
+        for (duplicate in listOf(visible, visible.copy(type = "hidden"))) {
+            val invalid = page.copy(fields = listOf(visible, duplicate))
+            assertNull(invalid.inputValuesFor(null, emptyMap(), keepInput = false))
+            assertNull(invalid.inputValuesFor(page, input, keepInput = true))
+        }
+        assertEquals(input, page.inputValuesFor(page, input, keepInput = true))
+    }
+
+    @Test
+    fun sameActionIdDoesNotInvalidatePageInputs() {
+        val page = PageSpec(
+            "settings", "form",
+            fields = listOf(PageField("value", "Value", default = "initial")),
+            actions = listOf(PageAction("save", "Save 1"), PageAction("save", "Save 2")),
+        )
+        assertEquals(mapOf("value" to "initial"), page.inputValuesFor(null, emptyMap(), keepInput = false))
+    }
+
     @Test
     fun requiredCheckboxMustBeChecked() {
         val field = PageField("agree", "同意协议", "checkbox", required = true)

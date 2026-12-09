@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { PageEvent, PageResult, PageSpec, SearchResult } from "@plugscape/sdk";
+import type { MediaDetail, PageEvent, PageResult, PageSpec, SearchResult } from "@plugscape/sdk";
 import { createMockHost, type MockHost } from "@plugscape/testing";
 import source from "../src/index.js";
 
@@ -80,6 +80,31 @@ describe("示例自定义页面", () => {
 
     await expect(event("login", "sign-out")).resolves.toMatchObject({ type: "update", page: { type: "captcha" } });
     await expect(host.call(source, "search", ["登录测试"])).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
+  });
+
+  it("提供可从搜索和自定义页进入的重复键手测数据", async () => {
+    const fixture = await page("duplicate-keys");
+    expect(fixture.fields?.map((field) => field.key)).toEqual(["sample"]);
+    const rails = fixture.blocks?.filter((block) => block.type === "media") ?? [];
+    expect(rails.map((rail) => rail.horizontal)).toEqual([true, true]);
+    expect(rails[0].items).toEqual(rails[1].items);
+    const ids = rails[0].items.map((item) => item.id);
+    expect(ids).toHaveLength(3);
+    expect(ids[0]).toBe(ids[1]);
+    expect(ids[2]).not.toBe(ids[0]);
+    const result = await host.call<SearchResult>(source, "search", ["重复键测试"]);
+    expect(result.items.map((item) => item.id)).toEqual(ids);
+
+    const detail = await host.call<MediaDetail>(source, "getDetail", [ids[0]]);
+    expect(detail.id).toBe(ids[0]);
+    expect(detail.rows?.map((row) => row.id)).toEqual(["duplicate-related", "duplicate-related", undefined, undefined]);
+    expect(detail.rows?.[2].title).toBe(detail.rows?.[3].title);
+    const update = await event("duplicate-keys", "return-duplicate-field", { sample: "typed" });
+    if (update.type !== "update") throw new Error("手测动作没有返回页面更新");
+    expect(update.page.fields?.map(({ key, type }) => ({ key, type }))).toEqual([
+      { key: "sample", type: "text" },
+      { key: "sample", type: "hidden" },
+    ]);
   });
 
   it("按宿主错误约定拒绝未知页面和操作", async () => {
