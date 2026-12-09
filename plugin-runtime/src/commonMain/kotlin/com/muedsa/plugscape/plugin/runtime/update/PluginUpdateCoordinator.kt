@@ -74,35 +74,47 @@ class PluginUpdateCoordinator(
                 installedVersion = plugin.version,
                 allowBeta = allowBeta,
             )
-        }.onFailure { failure ->
-            logFailure("PluginUpdate/${plugin.manifest.id}", failure) { "检查 npm 更新失败" }
-        }.getOrNull() ?: return null
+        }.getOrElse { failure ->
+            logFailure("PluginUpdate/${plugin.manifest.id}", failure) {
+                "检查 npm 更新失败，registry ${httpOriginForLog(ref.registry)}，本地版本 ${plugin.version}"
+            }
+            return null
+        }
+        // 成功检查但无合规新版时，覆盖旧候选；请求失败则保留上次成功结果。
         return PluginUpdateState(
             pluginId = plugin.manifest.id,
-            latestVersion = update.version,
-            latestUrl = update.tarballUrl,
-            latestIntegrity = update.integrity,
+            latestVersion = update?.version,
+            latestUrl = update?.tarballUrl,
+            latestIntegrity = update?.integrity,
             sourceKind = "NPM",
             sourceUrl = sourceUrl,
-            sourceRef = update.version,
+            sourceRef = update?.version,
             lastCheckedAt = now,
         )
     }
 
-    /** 仅展示仍对应当前安装来源的较新版本，旧源码归档或索引候选不会参与更新。 */
-    fun availableUpdates(installed: List<InstalledPlugin>): Map<String, PluginUpdateState> =
-        installed.mapNotNull { plugin ->
-            val id = plugin.manifest.id
-            val candidate = store.plugin(id) ?: return@mapNotNull null
-            val sameSource = when (candidate.sourceKind) {
-                "RELEASE" -> plugin.releaseOrigin != null && candidate.releaseUpdate?.origin == plugin.releaseOrigin
-                "NPM" -> plugin.releaseOrigin == null
-                else -> false
+    fun availableUpdates(
+        installed: List<InstalledPlugin>,
+        allowBeta: Boolean = false,
+    ): Map<String, PluginUpdateState> = installed.mapNotNull { plugin ->
+        availableUpdate(plugin, allowBeta)?.let { plugin.manifest.id to it }
+    }.toMap()
+
+    /** 展示和安装共用筛选规则；离线缓存也必须符合当前安装来源和预发行设置。 */
+    fun availableUpdate(plugin: InstalledPlugin, allowBeta: Boolean = false): PluginUpdateState? {
+        val candidate = store.plugin(plugin.manifest.id) ?: return null
+        if (candidate.sourceUrl != plugin.sourceUrl) return null
+        val version = candidate.latestVersion ?: return null
+        val sameSource = when (candidate.sourceKind) {
+            "RELEASE" -> plugin.releaseOrigin != null && candidate.releaseUpdate?.origin == plugin.releaseOrigin
+            "NPM" -> {
+                val parsed = SemVer.parse(version) ?: return null
+                plugin.releaseOrigin == null && (allowBeta || parsed.preRelease.isEmpty())
             }
-            if (sameSource && candidate.sourceUrl == plugin.sourceUrl && isNewer(candidate.latestVersion, plugin.version)) {
-                id to candidate
-            } else null
-        }.toMap()
+            else -> false
+        }
+        return candidate.takeIf { sameSource && isNewer(version, plugin.version) }
+    }
 
     private fun isNewer(candidate: String?, current: String): Boolean {
         if (candidate == null) return false

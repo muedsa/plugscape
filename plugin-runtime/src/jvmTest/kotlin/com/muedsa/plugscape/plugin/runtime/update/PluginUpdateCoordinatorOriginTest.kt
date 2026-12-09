@@ -117,64 +117,134 @@ class PluginUpdateCoordinatorOriginTest {
     }
 
     @Test
-    fun checksNpmOrigin() {
+    fun checksNpmOrigin() = NpmFixture().use { fixture ->
         runBlocking {
-            val store = InMemoryUpdateStore()
-            val npmClient = HttpClient(
-                MockEngine { request ->
-                    assertEquals("https://registry.npmjs.org/pkg", request.url.toString())
-                    respond(
-                        content = """
-                            {
-                              "dist-tags": { "latest": "1.2.0", "beta": "1.3.0-beta.1" },
-                              "versions": {
-                                "1.2.0": {
-                                  "version": "1.2.0",
-                                  "dist": {
-                                    "tarball": "https://registry.npmjs.org/pkg/-/pkg-1.2.0.tgz",
-                                    "integrity": "sha512-abc"
-                                  }
-                                },
-                                "1.3.0-beta.1": {
-                                  "dist": {
-                                    "tarball": "https://registry.npmjs.org/pkg/-/pkg-1.3.0-beta.1.tgz",
-                                    "integrity": "sha512-beta"
-                                  }
-                                }
-                              }
-                            }
-                        """.trimIndent(),
-                        status = HttpStatusCode.OK,
-                    )
-                },
-            )
-            val coordinator = PluginUpdateCoordinator(
-                manager = FakeManager(
-                    listOf(
-                        installed(
-                            sourceUrl = "https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz",
-                            sourceRef = "1.0.0",
-                        ),
-                    ),
-                ),
-                store = store,
-                clock = { 100L },
-                npmChecker = NpmUpdateChecker(NpmRegistryClient(npmClient)),
-            )
+            fixture.coordinator.check()
 
-            coordinator.check()
+            val stable = fixture.cached()
+            assertEquals("1.2.0", stable?.latestVersion)
+            assertEquals("NPM", stable?.sourceKind)
+            assertEquals("sha512-1.2.0", stable?.latestIntegrity)
 
-            val state = store.plugin("com.example.origin")
-            assertEquals("1.2.0", state?.latestVersion)
-            assertEquals("NPM", state?.sourceKind)
-            assertEquals("sha512-abc", state?.latestIntegrity)
+            fixture.coordinator.check(allowBeta = true)
 
-            coordinator.check(allowBeta = true)
-
-            val beta = store.plugin("com.example.origin")
+            val beta = fixture.cached()
             assertEquals("1.3.0-beta.1", beta?.latestVersion)
-            assertEquals("sha512-beta", beta?.latestIntegrity)
+            assertEquals("sha512-1.3.0-beta.1", beta?.latestIntegrity)
+            assertEquals(beta, fixture.available(allowBeta = true))
+            assertNull(fixture.available())
+
+            fixture.coordinator.check(allowBeta = false)
+            assertEquals(stable, fixture.cached())
+            assertEquals(stable, fixture.available())
         }
+    }
+
+    @Test
+    fun hidesCachedBetaImmediatelyAndClearsItAfterSuccessfulCheckWithNoNewVersion() =
+        NpmFixture(installedVersion = "1.2.0").use { fixture ->
+            runBlocking {
+                fixture.coordinator.check(allowBeta = true)
+                val beta = assertNotNull(fixture.cached())
+                assertEquals(beta, fixture.available(allowBeta = true))
+                assertEquals(1, fixture.requests)
+                assertNull(fixture.available())
+                assertNull(fixture.coordinator.availableUpdate(fixture.plugin))
+                assertEquals(1, fixture.requests)
+                assertEquals(beta, fixture.cached())
+
+                fixture.now = 200L
+                fixture.coordinator.check(allowBeta = false)
+                assertEquals(
+                    PluginUpdateState(
+                        pluginId = fixture.plugin.manifest.id,
+                        sourceKind = "NPM",
+                        sourceUrl = fixture.plugin.sourceUrl,
+                        lastCheckedAt = 200L,
+                    ),
+                    fixture.cached(),
+                )
+                assertNull(fixture.available(allowBeta = true))
+            }
+        }
+
+    @Test
+    fun failedChecksPreserveCacheWithoutBypassingBetaSetting() = NpmFixture().use { fixture ->
+        runBlocking {
+            fixture.coordinator.check()
+            val stable = assertNotNull(fixture.cached())
+            fixture.status = HttpStatusCode.ServiceUnavailable
+            fixture.now = 200L
+            fixture.coordinator.check()
+            assertEquals(stable, fixture.cached())
+            assertEquals(stable, fixture.available())
+
+            fixture.status = HttpStatusCode.OK
+            fixture.coordinator.check(allowBeta = true)
+            val beta = assertNotNull(fixture.cached())
+            fixture.status = HttpStatusCode.ServiceUnavailable
+            fixture.now = 300L
+            fixture.coordinator.check()
+            assertEquals(beta, fixture.cached())
+            assertNull(fixture.available())
+            assertEquals(beta, fixture.available(allowBeta = true))
+        }
+    }
+
+    @Test
+    fun respectsBetaSettingEvenWhenLatestPointsToAPrerelease() = NpmFixture().use { fixture ->
+        runBlocking {
+            fixture.latest = "1.3.0-rc.1"
+            fixture.coordinator.check()
+            assertNull(fixture.cached()?.latestVersion)
+            assertNull(fixture.available())
+
+            fixture.coordinator.check(allowBeta = true)
+            assertEquals("1.3.0-rc.1", fixture.available(allowBeta = true)?.latestVersion)
+            assertNull(fixture.available())
+        }
+    }
+
+    private inner class NpmFixture(installedVersion: String = "1.0.0") : AutoCloseable {
+        val plugin = installed(
+            sourceUrl = "https://registry.npmjs.org/pkg/-/pkg-$installedVersion.tgz",
+            sourceRef = installedVersion,
+        ).let { it.copy(version = installedVersion, manifest = it.manifest.copy(version = installedVersion)) }
+        var now = 100L
+        var status = HttpStatusCode.OK
+        var latest = "1.2.0"
+        var requests = 0
+
+        private val store = InMemoryUpdateStore()
+        private val client = HttpClient(MockEngine { request ->
+            requests++
+            assertEquals("https://registry.npmjs.org/pkg", request.url.toString())
+            val versions = listOf("1.2.0", "1.3.0-beta.1", "1.3.0-rc.1").joinToString(",") { version ->
+                """
+                "$version": {"dist": {
+                  "tarball": "https://registry.npmjs.org/pkg/-/pkg-$version.tgz",
+                  "integrity": "sha512-$version"
+                }}
+                """.trimIndent()
+            }
+            respond(
+                content = """{"dist-tags":{"latest":"$latest","beta":"1.3.0-beta.1"},"versions":{$versions}}""",
+                status = status,
+            )
+        })
+        val coordinator = PluginUpdateCoordinator(
+            manager = FakeManager(listOf(plugin)),
+            store = store,
+            clock = { now },
+            npmChecker = NpmUpdateChecker(NpmRegistryClient(client)),
+        )
+
+        fun cached() = store.plugin(plugin.manifest.id)
+
+        fun available(allowBeta: Boolean = false) =
+            coordinator.availableUpdates(listOf(plugin), allowBeta)[plugin.manifest.id]
+
+        override fun close() = client.close()
     }
 
     @Test

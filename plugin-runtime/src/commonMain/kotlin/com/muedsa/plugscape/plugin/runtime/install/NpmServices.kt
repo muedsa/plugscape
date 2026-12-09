@@ -128,7 +128,10 @@ class NpmRegistryClient(
     }
 }
 
-/** 把 registry 解析出的版本与已安装版本按 SemVer 比较，返回可用于安装的较新候选。 */
+/**
+ * 按 SemVer 查找符合设置的较新候选。没有合规候选时返回 null，registry 失败交给调用方处理，
+ * 以便区分清空旧候选和暂时保留缓存。
+ */
 class NpmUpdateChecker(
     private val registry: NpmRegistryClient,
 ) {
@@ -140,14 +143,10 @@ class NpmUpdateChecker(
         allowBeta: Boolean = false,
     ): NpmResolution? {
         val installed = SemVer.parse(installedVersion) ?: return null
-        val resolved = runCatchingCancellable {
-            registry.resolve(packageName, registryUrl, allowBeta = allowBeta)
-        }.onFailure { failure ->
-            logFailure("PluginUpdate", failure) {
-                "检查 npm 更新失败，registry ${httpOriginForLog(registryUrl)}，本地版本 $installedVersion"
-            }
-        }.getOrNull() ?: return null
+        val resolved = registry.resolve(packageName, registryUrl, allowBeta = allowBeta)
         val candidate = SemVer.parse(resolved.version) ?: return null
+        // latest 也可能指向预发行版本，不能只靠 dist-tag 控制。
+        if (!allowBeta && candidate.preRelease.isNotEmpty()) return null
         if (candidate <= installed) return null
         return resolved
     }

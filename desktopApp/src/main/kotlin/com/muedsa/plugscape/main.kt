@@ -140,14 +140,18 @@ fun main() {
         }
         val settings by settingsState.collectAsState()
         var sources by remember { mutableStateOf(manager.installed()) }
-        var updates by remember { mutableStateOf(coordinator.availableUpdates(sources)) }
+        var updates by remember { mutableStateOf(coordinator.availableUpdates(sources, settingsState.value.allowBetaUpdates)) }
         var checksInProgress by remember { mutableIntStateOf(0) }
         var message by remember { mutableStateOf<String?>(null) }
         var pickedZip by remember { mutableStateOf<PluginZipImport?>(null) }
 
+        fun refreshUpdates() {
+            updates = coordinator.availableUpdates(sources, settingsState.value.allowBetaUpdates)
+        }
+
         fun refresh() {
             sources = manager.installed()
-            updates = coordinator.availableUpdates(sources)
+            refreshUpdates()
         }
 
         suspend fun refreshAfterInstall(install: suspend () -> InstalledPlugin): InstalledPlugin =
@@ -159,6 +163,7 @@ fun main() {
             if (saved != current) {
                 settingsStore.save(saved)
                 settingsState.value = saved
+                if (saved.allowBetaUpdates != current.allowBetaUpdates) refreshUpdates()
             }
         }
 
@@ -293,7 +298,13 @@ fun main() {
                     refreshAfterInstall { installer.installNpm(packageName, version, progress) }
                 },
                 onUpdateSource = { pluginId, asset, progress ->
-                    refreshAfterInstall { installer.installUpdate(updates[pluginId], asset, progress) }
+                    refreshAfterInstall {
+                        // 按点击时的设置和安装来源重查，避免使用已过期的界面候选。
+                        val candidate = manager.installed(pluginId)?.let {
+                            coordinator.availableUpdate(it, settingsState.value.allowBetaUpdates)
+                        }
+                        installer.installUpdate(candidate, asset, progress)
+                    }
                 },
                 onUpdateSettings = ::updateSettings,
                 sourceGateway = contentService,

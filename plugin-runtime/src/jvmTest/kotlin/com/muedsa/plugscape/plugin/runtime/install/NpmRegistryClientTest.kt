@@ -42,6 +42,14 @@ class NpmRegistryClientTest {
     }
 
     @Test
+    fun resolvesExplicitBetaVersionWithoutEnablingBetaUpdates() = runBlocking {
+        HttpClient(MockEngine { respond(content = metadata(), status = HttpStatusCode.OK) }).use { client ->
+            val resolution = NpmRegistryClient(client).resolve("@scope/plugin", version = "1.3.0-beta.1")
+            assertEquals("1.3.0-beta.1", resolution.version)
+        }
+    }
+
+    @Test
     fun updateCheckerComparesSemver() {
         runBlocking {
             val client = HttpClient(
