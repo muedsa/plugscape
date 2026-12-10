@@ -227,6 +227,8 @@ class Media3PlayerController(
                 ended = if (playbackState == Player.STATE_IDLE) it.ended else playbackState == Player.STATE_ENDED,
                 seekable = player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) &&
                     player.isCurrentMediaItemSeekable,
+                // 弹幕时钟按真实倍速推进。setPlaybackSpeed 可能由 setSpeed 之外的路径触发，统一从这里同步。
+                speed = player.playbackParameters.speed,
             )
         }
     }
@@ -247,7 +249,12 @@ class Media3PlayerController(
                 FilteringMediaSource(audioSource, C.TRACK_TYPE_AUDIO),
             )
         }
-        _state.value = PlayerState(live = descriptor.live, playWhenReady = playWhenReady)
+        // 换源不会清除 Media3 的 playbackParameters，沿用真实倍速避免界面与弹幕时钟回退到 1×。
+        _state.value = PlayerState(
+            live = descriptor.live,
+            playWhenReady = playWhenReady,
+            speed = player.playbackParameters.speed,
+        )
         // 初始位置随媒体源提交，Media3 在解析时间线后定位；未指定时使用流的默认起点。
         val startPosition = descriptor.startPositionMs.takeIf { it > 0L } ?: C.TIME_UNSET
         player.setMediaSource(source, startPosition)
@@ -286,6 +293,8 @@ class Media3PlayerController(
 
     override fun setSpeed(speed: Float) {
         player.setPlaybackSpeed(speed)
+        // 播放信息面板和弹幕时钟读取该字段，立即同步，不等待播放器事件回调。
+        _state.update { it.copy(speed = speed) }
     }
 
     override fun setVolume(volume: Float) {
