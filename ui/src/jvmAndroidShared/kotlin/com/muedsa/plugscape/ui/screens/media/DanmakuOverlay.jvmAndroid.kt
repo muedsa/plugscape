@@ -37,13 +37,14 @@ private const val LIVE_LEAD_MS = 100L
 private const val LIVE_WINDOW_MS = 15_000L
 private const val MIXED_WINDOW_STEP_MS = 5_000L
 
-/** 静态弹幕和实时弹幕共用播放器时钟与轨道。关闭覆盖层会同时停止绘制和实时订阅。 */
+/** 入队和绘制共用选定的弹幕时钟与轨道。关闭覆盖层会同时停止绘制和实时订阅。 */
 @Composable
 internal actual fun DanmakuOverlay(
     comments: List<DanmakuComment>,
     stream: Flow<List<LiveDanmakuComment>>?,
     player: PlayerController,
     state: PlayerState,
+    live: Boolean,
     discontinuity: Int,
     enabled: Boolean,
     modifier: Modifier,
@@ -54,14 +55,18 @@ internal actual fun DanmakuOverlay(
     val fontScale = settings.scalePercent / 100f
     val opacity = settings.opacityPercent / 100f
 
-    val clock = remember(player) {
-        val playbackClock = object : DanmakuClock {
-            override val positionMillis: Long get() = player.currentPositionMs
-            override val isPlaying: Boolean
-                get() = player.state.value.let { it.playing && !it.buffering && !it.ended && it.error == null }
-            override val playbackSpeed: Float get() = player.state.value.speed
+    // 同步直播或重连会建立新的弹幕时间轴。普通的直播窗口更新不会改变这个时钟。
+    val clock = remember(player, live, if (live) discontinuity else 0) {
+        if (live) {
+            LiveDanmakuClock()
+        } else {
+            val playbackClock = object : DanmakuClock {
+                override val positionMillis: Long get() = player.currentPositionMs
+                override val isPlaying: Boolean get() = player.state.value.isDanmakuPlaying
+                override val playbackSpeed: Float get() = player.state.value.speed
+            }
+            if (isDesktopPlatform) SmoothedDanmakuClock(playbackClock) else playbackClock
         }
-        if (isDesktopPlatform) SmoothedDanmakuClock(playbackClock) else playbackClock
     }
     val renderer = rememberDanmakuController(
         clock = clock,
@@ -97,11 +102,20 @@ internal actual fun DanmakuOverlay(
         renderer.setPool(mixedPool?.update(clock.positionMillis) ?: staticPool)
         renderer.notifyDiscontinuity()
     }
-    LaunchedEffect(renderer, state.playing, state.buffering, state.ended, state.error) {
-        renderer.notifyDiscontinuity()
-    }
-    LaunchedEffect(renderer, state.speed) {
-        renderer.notifyChanged()
+    if (clock is LiveDanmakuClock) {
+        LaunchedEffect(renderer, player) {
+            // 帧循环暂停时也要记录播放状态变化，恢复时从冻结的位置继续。
+            player.state.collect { playback ->
+                if (clock.update(playback)) renderer.notifyChanged()
+            }
+        }
+    } else {
+        LaunchedEffect(renderer, state.playing, state.buffering, state.ended, state.error) {
+            renderer.notifyDiscontinuity()
+        }
+        LaunchedEffect(renderer, state.speed) {
+            renderer.notifyChanged()
+        }
     }
 
     val streaming = state.started && !state.ended && state.error == null

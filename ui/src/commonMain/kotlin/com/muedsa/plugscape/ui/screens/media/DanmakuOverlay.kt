@@ -16,6 +16,7 @@ internal expect fun DanmakuOverlay(
     stream: Flow<List<LiveDanmakuComment>>?,
     player: PlayerController,
     state: PlayerState,
+    live: Boolean,
     discontinuity: Int,
     enabled: Boolean,
     modifier: Modifier = Modifier,

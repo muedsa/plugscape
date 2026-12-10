@@ -511,8 +511,9 @@ fun PlayerScreen(
             stream = danmakuStream,
             player = controller,
             state = state,
+            live = live,
             discontinuity = danmakuDiscontinuity,
-            enabled = active && !leaving && danmakuEnabled,
+            enabled = active && !leaving && danmakuEnabled && !(live && applyingLoad),
             modifier = Modifier.fillMaxSize(),
             settings = danmakuSettings,
         )
