@@ -31,7 +31,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.isActive
 
-private const val BASE_FONT_SIZE_SP = 15f
+private const val BASE_FONT_SIZE_SP = 25f
 private const val MIN_RENDERER_OPACITY = 0.1f
 private const val LIVE_LEAD_MS = 100L
 private const val LIVE_WINDOW_MS = 15_000L
