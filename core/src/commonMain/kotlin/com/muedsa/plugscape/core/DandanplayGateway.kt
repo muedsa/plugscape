@@ -31,6 +31,10 @@ data class DandanplaySearchResult(
     val hasMore: Boolean = false,
 )
 
+/** 主标题优先。自动匹配与手动选择共用查询词顺序及空白、重复值的处理。 */
+fun dandanplaySearchTitles(title: String, aliases: List<String>): List<String> =
+    (listOf(title) + aliases).map(String::trim).filter { it.length >= 2 }.distinct()
+
 /** 应用宿主的弹幕入口，底层认证凭据不属于此契约。 */
 interface DandanplayGateway {
     suspend fun readBinding(key: DandanplayBindingKey): Long?

@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DanmakuComment, LiveDanmakuComment, MediaDetail, PlaybackDescriptor } from "@plugscape/sdk";
+import type { DanmakuComment, LiveDanmakuComment, MediaDetail, PlaybackDescriptor, SearchResult } from "@plugscape/sdk";
 import { createMockHost, type MockHost } from "@plugscape/testing";
 import source from "../src/index.js";
+
+const VIDEO_BASE = "https://sf1-cdn-tos.huoshanstatic.com/obj/media-fe/xgplayer_doc_video";
 
 describe("示例播放", () => {
   let host: MockHost;
@@ -18,10 +20,9 @@ describe("示例播放", () => {
     const episodes = detail.episodes ?? [];
     expect(episodes.map((episode) => episode.id)).toEqual(["ep-mp4-1", "ep-hls-1"]);
 
-    const videoBase = "https://sf1-cdn-tos.huoshanstatic.com/obj/media-fe/xgplayer_doc_video";
     const streams = [
-      { kind: "mp4", url: `${videoBase}/mp4/xgplayer-demo-720p.mp4`, durationMs: 90_080 },
-      { kind: "hls", url: `${videoBase}/hls/xgplayer-demo.m3u8`, durationMs: 90_040 },
+      { kind: "mp4", url: `${VIDEO_BASE}/mp4/xgplayer-demo-720p.mp4`, durationMs: 90_080 },
+      { kind: "hls", url: `${VIDEO_BASE}/hls/xgplayer-demo.m3u8`, durationMs: 90_040 },
     ];
     for (const [index, episode] of episodes.entries()) {
       const play = await host.call<PlaybackDescriptor>(source, "resolvePlay", [episode]);
@@ -83,6 +84,32 @@ describe("示例播放", () => {
     expect(comments.map((comment) => comment.mode)).toEqual(["scroll", "scroll", "top", "bottom", "scroll", "scroll"]);
     expect(comments.map((comment) => comment.size)).toEqual([undefined, 22, 25, 12, undefined, undefined]);
     expect(comments[0].text).toBe(`示例弹幕：${episode?.title}`);
+  });
+
+  it("为葬送的芙莉莲第 1 话声明弹弹play的别名匹配", async () => {
+    const { items } = await host.call<SearchResult>(source, "search", ["芙莉莲"]);
+    expect(items.map((item) => item.id)).toEqual(["frieren-dandanplay-aliases"]);
+
+    const detail = await host.call<MediaDetail>(source, "getDetail", [items[0].id]);
+    expect(detail).toMatchObject({
+      title: "葬送的芙莉莲",
+      cover: { aspect: 400 / 565 },
+      backdrop: { aspect: 1900 / 400 },
+    });
+    // 不填写弹幕库剧集 ID，确保宿主会进入标题与别名匹配流程。
+    const episode = detail.episodes?.[0];
+    expect(episode?.danmaku).toEqual({
+      type: "dandanplay",
+      match: {
+        title: "葬送的芙莉莲（Plugscape 别名回退测试）",
+        aliases: ["葬送のフリーレン", "葬送的芙莉莲", "Frieren: Beyond Journey's End"],
+        episode: 1,
+        db: "anime",
+      },
+    });
+
+    const playback = await host.call<PlaybackDescriptor>(source, "resolvePlay", [episode]);
+    expect(playback).toMatchObject({ kind: "mp4", url: `${VIDEO_BASE}/mp4/xgplayer-demo-720p.mp4` });
   });
 
   it("立即推送实时弹幕，并在释放订阅时停止定时器", async () => {

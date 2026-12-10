@@ -5,6 +5,7 @@ import com.muedsa.plugscape.core.DandanplayEpisode
 import com.muedsa.plugscape.core.DandanplayGateway
 import com.muedsa.plugscape.core.DandanplaySearchResult
 import com.muedsa.plugscape.core.DandanplayWork
+import com.muedsa.plugscape.core.dandanplaySearchTitles
 import com.muedsa.plugscape.plugin.api.DanmakuComment
 import com.muedsa.plugscape.plugin.api.DanmakuMatch
 import com.muedsa.plugscape.plugin.api.DanmakuMatchDb
@@ -61,7 +62,12 @@ class DandanplayService internal constructor(
 
     // 播放页也直接调用搜索服务，响应解码和整理应在后台完成。
     override suspend fun search(match: DanmakuMatch): DandanplaySearchResult = withContext(Dispatchers.Default) {
-        val hint = match.copy(title = match.title.trim(), episode = match.episode?.takeIf { it > 0 })
+        // 缓存键只包含单次查询所需的参数，别名由自动匹配流程逐项提交。
+        val hint = match.copy(
+            title = match.title.trim(),
+            episode = match.episode?.takeIf { it > 0 },
+            aliases = emptyList(),
+        )
         require(hint.title.length >= 2) { "请输入至少两个字符的作品名" }
         searches.getOrLoad(hint) {
             val path: String
@@ -118,17 +124,27 @@ class DandanplayService internal constructor(
 
     override suspend fun matchEpisode(hint: DanmakuMatch): Long? {
         val number = hint.episode?.takeIf { it > 0 } ?: return null
-        if (hint.title.trim().length < 2) return null
-        val results = search(hint)
-        if (results.hasMore) return null
-        val expectedTitle = hint.title.normalizedTitle()
-        val work = results.works.filter { it.title.normalizedTitle() == expectedTitle }.singleOrNull() ?: return null
-        // anime 的集数已由服务端过滤。TMDB 同一集号可能出现在多季，只有唯一结果才采用。
-        val episodes = episodes(work)
-        val candidates = if (hint.db == DanmakuMatchDb.TMDB) {
-            episodes.filter { it.number?.toIntOrNull() == number }
-        } else episodes
-        return candidates.singleOrNull()?.id
+        val primaryTitle = hint.title.trim()
+        val titles = dandanplaySearchTitles(hint.title, hint.aliases)
+        val knownTitles = titles.map { it.normalizedTitle() }.toSet()
+        for (title in titles) {
+            val results = search(hint.copy(title = title))
+            if (results.hasMore) continue
+            val queriedTitle = title.normalizedTitle()
+            val exactMatches = results.works.filter { it.title.normalizedTitle() == queriedTitle }
+            // 主标题查询按主标题判定。回退查询别名时，服务可能返回作品的正式标题。
+            val matchingWorks = if (exactMatches.isEmpty() && title != primaryTitle) {
+                results.works.filter { it.title.normalizedTitle() in knownTitles }
+            } else exactMatches
+            val work = matchingWorks.singleOrNull() ?: continue
+            // anime 的集数已由服务端过滤。TMDB 同一集号可能出现在多季，只有唯一结果才采用。
+            val episodes = episodes(work)
+            val candidates = if (hint.db == DanmakuMatchDb.TMDB) {
+                episodes.filter { it.number?.toIntOrNull() == number }
+            } else episodes
+            candidates.singleOrNull()?.let { return it.id }
+        }
+        return null
     }
 
     override suspend fun comments(episodeId: Long): List<DanmakuComment> {

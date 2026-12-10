@@ -93,6 +93,8 @@ export interface DanmakuMatch {
   episode?: number;
   /** 省略时使用弹弹play的 anime 数据库。 */
   db?: "anime" | "tmdb";
+  /** 主标题未匹配到唯一剧集时按数组顺序尝试。播放页手动匹配也可选择这些别名。 */
+  aliases?: string[];
 }
 
 /** 弹幕来源声明。剧集声明优先于作品声明。 */

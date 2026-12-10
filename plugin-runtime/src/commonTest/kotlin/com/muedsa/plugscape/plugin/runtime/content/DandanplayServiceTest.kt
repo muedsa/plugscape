@@ -77,6 +77,103 @@ class DandanplayServiceTest {
     }
 
     @Test
+    fun prefersTheExactPrimaryTitleAndReusesTheQueryAcrossAliasLists() = runTest {
+        var searches = 0
+        val engine = MockEngine { request ->
+            searches++
+            assertEquals("/api/v2/search/episodes", request.url.encodedPath)
+            assertEquals("主标题", request.url.parameters["anime"])
+            assertEquals("3", request.url.parameters["episode"])
+            respond(
+                """
+                {"animes":[
+                  {"animeId":1,"animeTitle":"主标题","episodes":[{"episodeId":103}]},
+                  {"animeId":2,"animeTitle":"别名","episodes":[{"episodeId":203}]}
+                ]}
+                """.trimIndent(),
+            )
+        }
+        service(engine).use { service ->
+            val hint = DanmakuMatch("主标题", episode = 3, aliases = listOf("别名"))
+            assertEquals(103L, service.matchEpisode(hint))
+            assertEquals(2, service.search(hint.copy(aliases = listOf("另一写法"))).works.size)
+            assertEquals(1, searches)
+        }
+    }
+
+    @Test
+    fun retriesWithDistinctAliasesInOrderAndAcceptsTheKnownOfficialTitle() = runTest {
+        val titles = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            assertEquals("/api/v2/search/episodes", request.url.encodedPath)
+            assertEquals("3", request.url.parameters["episode"])
+            val title = requireNotNull(request.url.parameters["anime"])
+            titles += title
+            when (title) {
+                "主标题" -> respond(
+                    """{"animes":[{"animeId":1,"animeTitle":"原文标题","episodes":[{"episodeId":103}]}]}""",
+                )
+                "未命中别名" -> respond(
+                    """{"animes":[{"animeId":2,"animeTitle":"无关作品","episodes":[{"episodeId":203}]}]}""",
+                )
+                "原文标题" -> respond(
+                    """{"animes":[{"animeId":1,"animeTitle":"主标题","episodes":[{"episodeId":103}]}]}""",
+                )
+                else -> error("收到非预期的查询标题 $title")
+            }
+        }
+        service(engine).use { service ->
+            val descriptor = Json.decodeFromString<DanmakuDescriptor>(
+                """
+                {
+                  "type": "dandanplay",
+                  "match": {
+                    "title": "主标题",
+                    "episode": 3,
+                    "aliases": [" 主标题 ", "", " 未命中别名 ", "未命中别名", "原文标题", "后续别名"]
+                  }
+                }
+                """.trimIndent(),
+            )
+            assertEquals(103L, service.matchEpisode(requireNotNull(descriptor.match)))
+            assertEquals(listOf("主标题", "未命中别名", "原文标题"), titles)
+        }
+    }
+
+    @Test
+    fun retriesATmdbAliasAndUsesTheRequestedEpisodeNumber() = runTest {
+        val keywords = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/api/v2/search/tmdb" -> {
+                    val keyword = requireNotNull(request.url.parameters["keyword"])
+                    keywords += keyword
+                    assertNull(request.url.parameters["episode"])
+                    when (keyword) {
+                        "剧集主标题" -> respond("""{"animes":[]}""")
+                        "剧集别名" -> respond("""{"animes":[{"bangumiId":"tmdb-tv-10","animeTitle":"剧集别名"}]}""")
+                        else -> error("收到非预期的 TMDB 关键词 $keyword")
+                    }
+                }
+                "/api/v2/bangumi/tmdb-tv-10" -> respond(
+                    """
+                    {"bangumi":{"episodes":[
+                      {"episodeId":302,"episodeNumber":"2"},
+                      {"episodeId":303,"episodeNumber":"3"}
+                    ]}}
+                    """.trimIndent(),
+                )
+                else -> error("收到非预期的 TMDB 请求")
+            }
+        }
+        service(engine).use { service ->
+            val hint = DanmakuMatch("剧集主标题", episode = 3, db = DanmakuMatchDb.TMDB, aliases = listOf("剧集别名"))
+            assertEquals(303L, service.matchEpisode(hint))
+            assertEquals(listOf("剧集主标题", "剧集别名"), keywords)
+        }
+    }
+
+    @Test
     fun sendsProxyTokenOnlyToTheProxyWhenCommentsRedirect() = runTest {
         var requests = 0
         val engine = MockEngine { request ->

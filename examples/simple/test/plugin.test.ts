@@ -25,6 +25,7 @@ describe("示例片库", () => {
       cover: { aspect: 0.707 },
     });
     expect(rows[1].items[0].cover?.aspect).toBe(16 / 9);
+    expect(rows[1].items.map((item) => item.id)).toContain("frieren-dandanplay-aliases");
 
     for (const { id, items, layout, aspect } of rows) {
       const channel = await host.call<ChannelContent>(source, "getChannel", [id]);
@@ -33,15 +34,16 @@ describe("示例片库", () => {
     await expect(host.call(source, "getChannel", ["missing"])).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 
-  it("以字符串游标追加目录页，直到完整返回 18 部作品", async () => {
+  it("以字符串游标追加目录页，直到完整返回 19 部作品", async () => {
     const { rows } = await host.call<{ rows: MediaRow[] }>(source, "home");
     const first = await host.call<CatalogPage>(source, "catalog", [{}]);
     const second = await host.call<CatalogPage>(source, "catalog", [{}, first.next]);
     const last = await host.call<CatalogPage>(source, "catalog", [{}, second.next]);
 
     expect([first.next, second.next, last.next]).toEqual(["8", "16", null]);
-    expect([first.items.length, second.items.length, last.items.length]).toEqual([8, 8, 2]);
-    expect([...first.items, ...second.items, ...last.items]).toEqual(rows[0].items);
+    expect([first.items.length, second.items.length, last.items.length]).toEqual([8, 8, 3]);
+    expect([...first.items, ...second.items, ...last.items.slice(0, -1)]).toEqual(rows[0].items);
+    expect(last.items.at(-1)?.id).toBe("frieren-dandanplay-aliases");
     await expect(host.call(source, "catalog", [{}, "invalid"])).resolves.toEqual(first);
   });
 
@@ -53,7 +55,7 @@ describe("示例片库", () => {
     const hls = await host.call<CatalogPage>(source, "catalog", [{ kind: ["hls"] }]);
     expect(hls.items.map((item) => item.id)).toEqual(["big-buck-bunny", "dual-line-demo", "wing-it"]);
     const filtered = await host.call<CatalogPage>(source, "catalog", [{ type: ["2d"], tag: ["科幻", "冒险"] }]);
-    expect(filtered.items.map((item) => item.id)).toEqual(["hero"]);
+    expect(filtered.items.map((item) => item.id)).toEqual(["hero", "frieren-dandanplay-aliases"]);
     expect(filtered.next).toBeNull();
   });
 

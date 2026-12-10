@@ -1,7 +1,7 @@
 import { SourceError, type PageEvent, type PageResult, type PageSpec } from "@plugscape/sdk";
-import { WORKS } from "./library.js";
+import { BLENDER_WORKS, WORKS } from "./library.js";
 import { handleLoginEvent, isDemoSignedIn, loginPage } from "./login.js";
-import { duplicateKeyCards, POSTER_ASPECT, STILL_ASPECT, studioImage, summarizeWork, type SpotlightLayout } from "./media.js";
+import { duplicateKeyCards, libraryImage, POSTER_ASPECT, STILL_ASPECT, summarizeWork, type SpotlightLayout } from "./media.js";
 import { performancePage, runDomPerformanceTest, runPerformanceTest } from "./performance.js";
 
 function spotlightPage(layout: SpotlightLayout): PageSpec {
@@ -14,7 +14,7 @@ function spotlightPage(layout: SpotlightLayout): PageSpec {
       title: "Blender 开放电影",
       layout,
       aspect: layout === "wide" ? STILL_ASPECT : POSTER_ASPECT,
-      items: WORKS.slice(0, 8).map((work) => summarizeWork(work, layout)),
+      items: BLENDER_WORKS.slice(0, 8).map((work) => summarizeWork(work, layout)),
     }],
     actions: [
       { id: "formats", label: "按播放格式浏览", style: "primary" },
@@ -105,7 +105,7 @@ export async function renderPage(
         title: "关于示例",
         blocks: [
           { type: "text", text: "示例片库展示 Blender Studio 的作品资料和剧照，播放使用 MP4 和 HLS 测试视频。" },
-          { type: "image", url: studioImage(WORKS[0].still, STILL_ASPECT).url, description: WORKS[0].title },
+          { type: "image", url: libraryImage(WORKS[0].still, STILL_ASPECT).url, description: WORKS[0].title },
         ],
         actions: [{ id: "show-film", label: "查看示例影片", style: "primary" }],
       };

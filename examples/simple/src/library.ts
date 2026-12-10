@@ -1,4 +1,4 @@
-import type { PlaySource } from "@plugscape/sdk";
+import type { DanmakuDescriptor, Image, PlaySource } from "@plugscape/sdk";
 
 export const STUDIO = "https://studio.blender.org";
 
@@ -22,6 +22,8 @@ export interface Video {
   lineId?: string;
   /** 两条线路播放同一集时，用同一标识共享进度。 */
   canonicalEpisodeId?: string;
+  /** 省略时使用示例的自定义弹幕。弹弹play等宿主匹配能力按剧集声明。 */
+  danmaku?: DanmakuDescriptor;
 }
 
 export interface Work {
@@ -31,11 +33,11 @@ export interface Work {
   type: keyof typeof WORK_TYPES;
   tags: string[];
   description: string;
-  /** Blender Studio 图片 CDN 下的相对路径。 */
-  poster: string;
-  still: string;
+  /** 字符串表示 Blender Studio CDN 相对路径，其他来源直接提供图片地址和比例。 */
+  poster: string | Image;
+  still: string | Image;
   badge?: string;
-  /** 项目页名称和作品 ID 不一致时填写，例如多段短片选集。 */
+  /** Blender Studio 项目页名称与作品 ID 不同时填写，其他来源填写资料页的 HTTPS 地址。 */
   project?: string;
   lines?: Pick<PlaySource, "id" | "name">[];
   videos: [Video, ...Video[]];
@@ -54,8 +56,8 @@ const BUNNY_IMAGES = {
   still: "92/96/9296b1255fff3ef0e25da43f70616349_m.webp",
 };
 
-/** 用于验证界面的固定数据集，覆盖长短标题、封面比例、单片和多段合集。作品 ID 与视频 ID 分别用于打开详情和播放。 */
-export const WORKS: readonly Work[] = [
+/** Blender 开放电影栏目使用的固定数据集，包含单片、双线路和多段合集。 */
+export const BLENDER_WORKS: readonly Work[] = [
   {
     id: "big-buck-bunny",
     title: "大雄兔 Big Buck Bunny",
@@ -315,5 +317,34 @@ export const WORKS: readonly Work[] = [
     videos: [
       mp4("overgrown-teaser", 81, "先导预告"),
     ],
+  },
+];
+
+export const WORKS: readonly Work[] = [
+  ...BLENDER_WORKS,
+  {
+    id: "frieren-dandanplay-aliases",
+    title: "葬送的芙莉莲",
+    year: "2023",
+    type: "2d",
+    tags: ["奇幻", "冒险", "弹幕测试"],
+    badge: "弹幕测试",
+    description: "讨伐魔王后的精灵魔法使芙莉莲踏上新的旅程。此条目播放示例视频，使用《葬送的芙莉莲》第 1 话的真实弹幕测试标题回退和手动匹配。",
+    poster: { url: "https://lain.bgm.tv/r/400/pic/cover/l/13/c5/400602_ZI8Y9.jpg", aspect: 400 / 565 },
+    still: { url: "https://s4.anilist.co/file/anilistcdn/media/anime/banner/154587-ivXNJ23SM1xB.jpg", aspect: 1900 / 400 },
+    project: "https://bgm.tv/subject/400602",
+    videos: [{
+      ...mp4("frieren-dandanplay-1", 26 * 60, "第 1 话 · 冒险结束（测试流）"),
+      danmaku: {
+        type: "dandanplay",
+        match: {
+          // 主查询故意带上测试后缀。用日文原名回退时，弹弹play会返回中文标题。
+          title: "葬送的芙莉莲（Plugscape 别名回退测试）",
+          aliases: ["葬送のフリーレン", "葬送的芙莉莲", "Frieren: Beyond Journey's End"],
+          episode: 1,
+          db: "anime",
+        },
+      },
+    }],
   },
 ];

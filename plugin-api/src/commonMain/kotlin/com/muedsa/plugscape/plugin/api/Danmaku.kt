@@ -27,6 +27,8 @@ data class DanmakuMatch(
     val title: String,
     val episode: Int? = null,
     val db: DanmakuMatchDb = DanmakuMatchDb.ANIME,
+    /** 主标题未匹配到唯一剧集时按顺序查询这些别名。手动匹配也可选用。 */
+    val aliases: List<String> = emptyList(),
 )
 
 @Serializable

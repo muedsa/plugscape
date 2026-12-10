@@ -5,12 +5,12 @@
   "version": "1.0.0",
   "apiVersion": "1.0",
   "entry": "main.js",
-  "description": "以 Blender 开放电影测试海报、剧照、目录筛选、搜索、选集和 HLS/MP4 播放。",
+  "description": "以 Blender 开放电影测试媒体界面和 HLS/MP4 播放，并提供弹弹play别名匹配样例。",
   "author": "Plugscape",
   "capabilities": {
     "home": true,
     "catalog": true,
-    "danmaku": ["custom"]
+    "danmaku": ["custom", "dandanplay"]
   },
   "channels": [
     { "id": "open-movies", "title": "Blender 开放电影" },

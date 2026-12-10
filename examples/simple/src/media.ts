@@ -17,8 +17,8 @@ export const POSTER_ASPECT = 0.707;
 export const STILL_ASPECT = 16 / 9;
 const ROW_ASPECTS: Record<ImageLayout, number> = { poster: POSTER_ASPECT, wide: STILL_ASPECT, compact: 1.5 };
 
-export function studioImage(path: string, aspect: number): Image {
-  return { url: `${IMAGES}${path}`, aspect };
+export function libraryImage(image: string | Image, aspect: number): Image {
+  return typeof image === "string" ? { url: `${IMAGES}${image}`, aspect } : image;
 }
 
 function formatDuration(seconds: number): string {
@@ -38,7 +38,7 @@ export function summarizeWork(work: Work, layout: ImageLayout = "poster"): Media
     id: work.id,
     title: work.title,
     subtitle: `${work.year} · ${length} · ${WORK_TYPES[work.type]}`,
-    cover: layout === "poster" ? studioImage(work.poster, POSTER_ASPECT) : studioImage(work.still, STILL_ASPECT),
+    cover: layout === "poster" ? libraryImage(work.poster, POSTER_ASPECT) : libraryImage(work.still, STILL_ASPECT),
     badge: work.badge,
   };
 }
@@ -86,7 +86,7 @@ function episodes(work: Work, lineId?: string): Episode[] {
       // 多线路样例省略参考时长，交给播放器读取，以覆盖未知总时长的情况。
       durationMs: video.lineId ? undefined : DEMO_STREAMS[video.kind].durationMs,
       canonicalEpisodeId: video.canonicalEpisodeId,
-      danmaku: { type: "custom", static: true, stream: true },
+      danmaku: video.danmaku ?? { type: "custom", static: true, stream: true },
     }));
 }
 
@@ -94,6 +94,7 @@ function episodes(work: Work, lineId?: string): Episode[] {
 export function getDetail(id: string): MediaDetail {
   const duplicateFixture = id === DUPLICATE_DETAIL_ID;
   const work = duplicateFixture ? WORKS[0] : findWork(id);
+  const project = work.project ?? work.id;
   const related = WORKS.filter((item) =>
     item.id !== work.id && item.tags.some((tag) => work.tags.includes(tag)),
   ).slice(0, 6);
@@ -101,8 +102,8 @@ export function getDetail(id: string): MediaDetail {
   return {
     id: duplicateFixture ? id : work.id,
     title: duplicateFixture ? "重复栏目测试" : work.title,
-    cover: studioImage(work.poster, POSTER_ASPECT),
-    backdrop: studioImage(work.still, STILL_ASPECT),
+    cover: libraryImage(work.poster, POSTER_ASPECT),
+    backdrop: libraryImage(work.still, STILL_ASPECT),
     description: work.description,
     status: `${work.year} · ${WORK_TYPES[work.type]}`,
     tags: work.tags,
@@ -111,7 +112,7 @@ export function getDetail(id: string): MediaDetail {
     rows: duplicateFixture
       ? duplicateKeyRows()
       : related.length ? [mediaRow("related", "相关作品", "poster", related)] : [],
-    extras: { projectUrl: `${STUDIO}/projects/${work.project ?? work.id}/` },
+    extras: { projectUrl: project.startsWith("https://") ? project : `${STUDIO}/projects/${project}/` },
   };
 }
 

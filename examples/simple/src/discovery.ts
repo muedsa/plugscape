@@ -1,5 +1,5 @@
 import { SourceError, type CatalogConfig, type CatalogPage, type ChannelContent, type MediaRow, type SearchOptions, type SearchResult } from "@plugscape/sdk";
-import { WORK_TYPES, WORKS } from "./library.js";
+import { BLENDER_WORKS, WORK_TYPES, WORKS } from "./library.js";
 import { isDemoSignedIn } from "./login.js";
 import { duplicateKeyCards, mediaRow, summarizeWork, type SpotlightLayout } from "./media.js";
 
@@ -10,7 +10,7 @@ const LOGIN_QUERY = "登录测试";
 
 // 插件首页和 App 订阅渠道使用同一批栏目，保证订阅前后看到的内容和比例一致。
 const HOME_ROWS = [
-  mediaRow("open-movies", "Blender 开放电影", "poster", WORKS),
+  mediaRow("open-movies", "Blender 开放电影", "poster", BLENDER_WORKS),
   mediaRow("fantasy-sci-fi", "科幻与奇幻", "wide", WORKS.filter(
     (work) => work.tags.includes("科幻") || work.tags.includes("奇幻"),
   )),
@@ -95,7 +95,8 @@ export async function searchLibrary(
   const terms = keyword.toLowerCase().split(/\s+/);
   const filtered = WORKS.filter((work) => {
     const searchable = [
-      work.title, work.year, WORK_TYPES[work.type], ...work.tags, "Blender 开放电影 示例",
+      work.title, work.year, WORK_TYPES[work.type], ...work.tags,
+      BLENDER_WORKS.includes(work) ? "Blender 开放电影 示例" : "示例",
     ].join(" ").toLowerCase();
     return terms.every((term) => searchable.includes(term));
   });

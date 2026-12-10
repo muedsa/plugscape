@@ -284,6 +284,7 @@ internal fun MediaRoute(
                         gateway = dandanplay,
                         initialTitle = danmaku?.match?.title?.takeIf { it.isNotBlank() } ?: loaded.title,
                         initialDb = danmaku?.match?.db,
+                        aliases = danmaku?.match?.aliases.orEmpty(),
                         isTv = isTv,
                         onDismiss = dismiss,
                         onSelect = { episode ->
