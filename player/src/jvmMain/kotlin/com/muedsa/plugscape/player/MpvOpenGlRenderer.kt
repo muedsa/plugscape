@@ -21,6 +21,16 @@ internal class MpvOpenGlRenderer private constructor(
     val context: Pointer,
     private val drawable: GLDrawable,
     private val glContext: GLContext,
+    /**
+     * 保存 libmpv 初始化参数，使其中的 JNA 回调与渲染上下文同生命周期。
+     *
+     * JNA 只以弱引用登记 Callback，回调对象被回收后对应的 native trampoline 会失效。
+     * 当前 libmpv 在 mpv_render_context_create() 内一次性解析全部 OpenGL 函数，
+     * 之后不再调用 get_proc_address；但该行为属于实现细节而非 API 约定。
+     * 因此在渲染器上保留强引用，直到 mpv_render_context_free() 完成后再解除，
+     * 避免未来 libmpv 改变解析时机时回调已被回收。
+     */
+    private val initParams: MpvOpenGlInitParams,
 ) : AutoCloseable {
     private val gl = glContext.gl.getGL3()
     private var framebuffer: Framebuffer? = null
@@ -41,6 +51,8 @@ internal class MpvOpenGlRenderer private constructor(
             // libmpv 释放 GPU 资源时仍需要创建渲染器的 OpenGL 上下文处于当前线程。
             api.mpv_render_context_free(context)
         } finally {
+            // 上下文释放后 libmpv 不会再解析 OpenGL 函数，解除回调强引用让 JNA 回收 trampoline。
+            initParams.getProcAddress = null
             try {
                 framebuffer?.close()
             } finally {
@@ -85,7 +97,7 @@ internal class MpvOpenGlRenderer private constructor(
                     requireNotNull(result.value)
                 }
                 context = renderer
-                return MpvOpenGlRenderer(api, renderer, drawable, current)
+                return MpvOpenGlRenderer(api, renderer, drawable, current, init)
             } catch (error: Throwable) {
                 try {
                     context?.let(api::mpv_render_context_free)
