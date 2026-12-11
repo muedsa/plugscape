@@ -4,7 +4,9 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
@@ -44,20 +46,20 @@ internal actual fun DanmakuOverlay(
     stream: Flow<List<LiveDanmakuComment>>?,
     player: PlayerController,
     state: PlayerState,
-    live: Boolean,
+    livePlaybackKey: Any?,
     discontinuity: Int,
     enabled: Boolean,
     modifier: Modifier,
     settings: DanmakuSettings,
 ) {
-    if (!enabled || !settings.visible || (comments.isEmpty() && stream == null)) return
+    val visible = enabled && settings.visible && (comments.isNotEmpty() || stream != null)
+    if (!visible && livePlaybackKey == null) return
 
     val fontScale = settings.scalePercent / 100f
     val opacity = settings.opacityPercent / 100f
 
-    // 同步直播或重连会建立新的弹幕时间轴。普通的直播窗口更新不会改变这个时钟。
-    val clock = remember(player, live, if (live) discontinuity else 0) {
-        if (live) {
+    val clock = remember(player, livePlaybackKey) {
+        if (livePlaybackKey != null) {
             LiveDanmakuClock()
         } else {
             val playbackClock = object : DanmakuClock {
@@ -68,17 +70,30 @@ internal actual fun DanmakuOverlay(
             if (isDesktopPlatform) SmoothedDanmakuClock(playbackClock) else playbackClock
         }
     }
-    val renderer = rememberDanmakuController(
-        clock = clock,
-        options = DanmakuOptions(
-            fontSizeSp = BASE_FONT_SIZE_SP * fontScale,
-            opacity = opacity,
-            scrollShowArea = settings.screenPercent / 100f,
-            // 桌面跟随 Compose 的帧时钟，避免 144 Hz 等屏幕上出现不均匀的抽帧。
-            frameRateCap = if (isDesktopPlatform) DanmakuFrameRateCap.DISPLAY else DanmakuFrameRateCap.FPS_60,
-        ),
-        baseTextStyle = TextStyle(fontWeight = FontWeight.Medium),
-    )
+    val renderer = if (visible) {
+        rememberDanmakuController(
+            clock = clock,
+            options = DanmakuOptions(
+                fontSizeSp = BASE_FONT_SIZE_SP * fontScale,
+                opacity = opacity,
+                scrollShowArea = settings.screenPercent / 100f,
+                // 桌面跟随 Compose 的帧时钟，避免 144 Hz 等屏幕上出现不均匀的抽帧。
+                frameRateCap = if (isDesktopPlatform) DanmakuFrameRateCap.DISPLAY else DanmakuFrameRateCap.FPS_60,
+            ),
+            baseTextStyle = TextStyle(fontWeight = FontWeight.Medium),
+        )
+    } else null
+    if (clock is LiveDanmakuClock) {
+        val currentRenderer by rememberUpdatedState(renderer)
+        LaunchedEffect(player, clock) {
+            // 先跟踪直播状态。弹幕尚未返回或用户关闭显示时，仍要累计播放时间和记录缓冲。
+            player.state.collect { playback ->
+                if (clock.update(playback)) currentRenderer?.notifyChanged()
+            }
+        }
+    }
+    if (renderer == null) return
+
     val staticPool = remember(comments, fontScale) {
         comments.mapIndexedNotNull { index, comment ->
             if (comment.timeMs < 0 || comment.text.isBlank()) null else renderComment(
@@ -102,14 +117,7 @@ internal actual fun DanmakuOverlay(
         renderer.setPool(mixedPool?.update(clock.positionMillis) ?: staticPool)
         renderer.notifyDiscontinuity()
     }
-    if (clock is LiveDanmakuClock) {
-        LaunchedEffect(renderer, player) {
-            // 帧循环暂停时也要记录播放状态变化，恢复时从冻结的位置继续。
-            player.state.collect { playback ->
-                if (clock.update(playback)) renderer.notifyChanged()
-            }
-        }
-    } else {
+    if (clock !is LiveDanmakuClock) {
         LaunchedEffect(renderer, state.playing, state.buffering, state.ended, state.error) {
             renderer.notifyDiscontinuity()
         }

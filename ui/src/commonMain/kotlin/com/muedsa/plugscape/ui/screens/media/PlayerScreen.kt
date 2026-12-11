@@ -506,12 +506,16 @@ fun PlayerScreen(
             modifier = Modifier.fillMaxSize(),
         )
 
+        // 直播载入生效后才记录时间，避免把重连前的播放器状态算进新时间轴。
+        val livePlaybackKey = if (live && !applyingLoad) {
+            remember(descriptor, request.attempt) { Any() }
+        } else null
         DanmakuOverlay(
             comments = danmaku,
             stream = danmakuStream,
             player = controller,
             state = state,
-            live = live,
+            livePlaybackKey = livePlaybackKey,
             discontinuity = danmakuDiscontinuity,
             enabled = active && !leaving && danmakuEnabled && !(live && applyingLoad),
             modifier = Modifier.fillMaxSize(),
