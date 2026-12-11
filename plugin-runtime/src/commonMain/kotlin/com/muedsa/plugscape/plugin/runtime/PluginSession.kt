@@ -193,10 +193,14 @@ class PluginSession(
         }
     }
 
-    /** 入口加载后检查清单声明的能力。检查时只读导出方法，业务初始化仍由首次调用触发。 */
-    internal suspend fun hasMethod(name: String): Boolean = executeBounded("检查导出 $name") {
-        checkNotNull(engine).runHostCallback {
-            isCallable(getProperty(checkNotNull(source), PropertyKey.Str(name)))
+    /** 在同一次受限执行中读取默认导出，汇总缺失或不可调用的方法名。 */
+    internal suspend fun missingMethods(names: List<String>): List<String> {
+        if (names.isEmpty()) return emptyList()
+        return executeBounded("检查入口导出") {
+            checkNotNull(engine).runHostCallback {
+                val exported = checkNotNull(source)
+                names.filterNot { name -> isCallable(getProperty(exported, PropertyKey.Str(name))) }
+            }
         }
     }
 

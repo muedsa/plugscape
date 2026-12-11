@@ -7,6 +7,9 @@ import com.muedsa.plugscape.plugin.api.PluginCapabilities
 import com.muedsa.plugscape.plugin.api.PluginChannel
 import com.muedsa.plugscape.plugin.api.PluginError
 import com.muedsa.plugscape.plugin.api.PluginManifest
+import com.muedsa.plugscape.plugin.api.PluginPageEntry
+import com.muedsa.plugscape.plugin.api.PluginPageRef
+import com.muedsa.plugscape.plugin.api.SettingField
 import com.muedsa.plugscape.plugin.runtime.content.PluginContentService
 import com.muedsa.plugscape.plugin.runtime.content.SearchCoordinator
 import com.muedsa.plugscape.plugin.runtime.install.InstallErrorCode
@@ -293,6 +296,105 @@ class PluginManagerTest {
             writeManifest(search = false, globalSearch = false)
             val plugin = manager.installFromDirectory(source.absolutePath)
             assertEquals("仅浏览", service.home(plugin).rows.single().title)
+        } finally {
+            service.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun reportsAllMissingOrNonCallableDeclaredMethods() = runBlocking {
+        val root = Files.createTempDirectory("plugscape-verify-capabilities").toFile()
+        try {
+            val source = root.resolve("source").apply { mkdirs() }
+            val manifest = PluginManifest(
+                id = "com.test.capabilities",
+                name = "能力声明测试",
+                version = "1.0.0",
+                apiVersion = "1.0",
+                entry = "main.js",
+                capabilities = PluginCapabilities(home = true, catalog = true),
+                channels = listOf(PluginChannel("latest", "最新发布")),
+                pages = listOf(PluginPageEntry("about", "关于")),
+            )
+            source.resolve("plugin.json").writeText(Json.encodeToString(manifest))
+            // 直接提供默认导出，验证没有使用 defineSource 的插件也会接受同样的宿主检查。
+            source.resolve("main.js").writeText(
+                """
+                export default {
+                  home: true,
+                  catalogConfig: { groups: [] },
+                  getPage: null,
+                };
+                """.trimIndent(),
+            )
+
+            val manager = DefaultPluginManager(root.resolve("data").absolutePath)
+            val error = assertFailsWith<InstallException> { manager.installFromDirectory(source.absolutePath) }
+            assertEquals(InstallErrorCode.VERIFY_FAILED, error.code)
+            assertEquals(
+                "请在插件入口的默认导出中提供可调用方法 search、getChannel、home、catalogConfig、catalog、getPage",
+                error.message,
+            )
+            assertTrue(manager.installed().isEmpty())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun preservesTheActiveVersionWhenAnUpdateOmitsDeclaredMethods() = runBlocking {
+        val root = Files.createTempDirectory("plugscape-verify-update").toFile()
+        val manager = DefaultPluginManager(root.resolve("data").absolutePath)
+        val service = PluginContentService(manager)
+        try {
+            val source = root.resolve("source").apply { mkdirs() }
+            val manifestFile = source.resolve("plugin.json")
+            val entryFile = source.resolve("main.js")
+            val manifest = PluginManifest(
+                id = "com.test.capabilityupdate",
+                name = "能力更新测试",
+                version = "1.0.0",
+                apiVersion = "1.0",
+                entry = "main.js",
+                capabilities = PluginCapabilities(search = false, globalSearch = false),
+                settings = listOf(SettingField(key = "layout", type = "text", label = "布局", default = "poster")),
+            )
+            manifestFile.writeText(Json.encodeToString(manifest))
+            entryFile.writeText("export default {};")
+            val active = manager.installFromDirectory(source.absolutePath)
+            val settings = PluginPageRef(manifest.id, "settings")
+            assertTrue(service.getPage(settings).savesSettingsOnChange)
+
+            // 显式声明的 settings 页面由插件实现，即使清单仍然包含静态设置字段。
+            val update = manifest.copy(
+                version = "1.1.0",
+                capabilities = manifest.capabilities.copy(catalog = true),
+                pages = listOf(PluginPageEntry("settings", "自定义设置")),
+            )
+            manifestFile.writeText(Json.encodeToString(update))
+            entryFile.writeText("export default { catalog() { return { items: [] }; } };")
+            val error = assertFailsWith<InstallException> { manager.installFromDirectory(source.absolutePath) }
+            assertEquals(InstallErrorCode.VERIFY_FAILED, error.code)
+            assertEquals("请在插件入口的默认导出中提供可调用方法 catalogConfig、getPage", error.message)
+            assertEquals(active, manager.installed().single())
+            val activeDirectory = File(active.installPath)
+            assertEquals(listOf(activeDirectory), activeDirectory.parentFile.listFiles()?.toList())
+            assertEquals("poster", service.getPage(settings).fields.single().default)
+
+            entryFile.writeText(
+                """
+                import { defineSource } from "@plugscape/sdk";
+
+                export default defineSource({
+                  catalogConfig() { return { groups: [] }; },
+                  catalog() { return { items: [] }; },
+                  getPage(id) { return { id, type: "message", title: "自定义设置" }; },
+                });
+                """.trimIndent(),
+            )
+            assertEquals(update.version, manager.installFromDirectory(source.absolutePath).version)
+            assertEquals("自定义设置", service.getPage(settings).title)
         } finally {
             service.close()
             root.deleteRecursively()

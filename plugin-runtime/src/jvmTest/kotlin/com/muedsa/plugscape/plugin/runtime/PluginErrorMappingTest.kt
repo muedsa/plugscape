@@ -153,7 +153,7 @@ class PluginErrorMappingTest {
         )
         try {
             session.initialize()
-            val error = assertFailsWith<PluginError.Timeout> { session.hasMethod("search") }
+            val error = assertFailsWith<PluginError.Timeout> { session.missingMethods(listOf("search")) }
             assertIs<ExecutionLimitException>(error.cause)
         } finally {
             session.close()

@@ -185,11 +185,24 @@ class DefaultPluginManager(
         )
         try {
             session.initialize()
-            if ((manifest.capabilities.search || manifest.capabilities.globalSearch) && !session.hasMethod("search")) {
-                throw InstallException(InstallErrorCode.VERIFY_FAILED, "清单启用搜索时必须导出 search 方法")
+            val capabilities = manifest.capabilities
+            val requiredMethods = buildList {
+                if (capabilities.search || capabilities.globalSearch) add("search")
+                if (manifest.channels.isNotEmpty()) add("getChannel")
+                if (capabilities.home) add("home")
+                if (capabilities.catalog) {
+                    add("catalogConfig")
+                    add("catalog")
+                }
+                // 静态 settings 由宿主生成表单，pages 显式声明的页面由插件提供。
+                if (manifest.pages.isNotEmpty()) add("getPage")
             }
-            if (manifest.channels.isNotEmpty() && !session.hasMethod("getChannel")) {
-                throw InstallException(InstallErrorCode.VERIFY_FAILED, "清单声明渠道时必须导出 getChannel 方法")
+            val missingMethods = session.missingMethods(requiredMethods)
+            if (missingMethods.isNotEmpty()) {
+                throw InstallException(
+                    InstallErrorCode.VERIFY_FAILED,
+                    "请在插件入口的默认导出中提供可调用方法 ${missingMethods.joinToString("、")}",
+                )
             }
             true
         } finally {
