@@ -108,6 +108,15 @@ class NpmInstallServiceTest {
         )
     }
 
+    @Test
+    fun usesOfficialRegistryWhenConfiguredMirrorIsInvalid() = runBlocking {
+        assertInstallRegistry(
+            AcceleratorSettings(npmEnabled = true, npmRegistry = "http://mirror.example.com"),
+            "https://registry.npmjs.org",
+            "https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz",
+        )
+    }
+
     private suspend fun assertInstallRegistry(
         settings: AcceleratorSettings,
         expectedRegistry: String,
@@ -146,6 +155,7 @@ class NpmInstallServiceTest {
                     settings = { settings },
                 )
 
+                assertEquals(expectedRegistry, service.resolveNpmInstallRegistry())
                 val installed = service.installNpm("pkg", version = null, onProgress = {})
 
                 assertEquals(listOf(metadataUrl, tarballUrl), requests)

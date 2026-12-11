@@ -36,7 +36,7 @@ import com.muedsa.plugscape.ui.components.rememberTvFocus
 @Composable
 internal fun InstallPluginDialog(
     canPickFile: Boolean,
-    npmRegistry: String,
+    npmRegistry: String?,
     isTv: Boolean,
     onPickFile: () -> Unit,
     onInstallUrl: ((String) -> Unit)?,
@@ -123,11 +123,13 @@ internal fun InstallPluginDialog(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Text(
-                            text = "registry：$npmRegistry",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        npmRegistry?.let { registry ->
+                            Text(
+                                text = "registry：$registry",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
 
                     InstallMode.URL -> {

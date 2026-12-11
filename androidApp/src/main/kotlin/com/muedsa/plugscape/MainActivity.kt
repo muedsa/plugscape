@@ -349,6 +349,7 @@ class MainActivity : ComponentActivity() {
                 onInstallNpm = { packageName, version, progress ->
                     refreshAfterInstall { installer.installNpm(packageName, version, progress) }
                 },
+                npmInstallRegistry = installer.resolveNpmInstallRegistry(),
                 onCheckUpdates = {
                     launchChecking {
                         message = null

@@ -297,6 +297,7 @@ fun main() {
                 onInstallNpm = { packageName, version, progress ->
                     refreshAfterInstall { installer.installNpm(packageName, version, progress) }
                 },
+                npmInstallRegistry = installer.resolveNpmInstallRegistry(),
                 onUpdateSource = { pluginId, asset, progress ->
                     refreshAfterInstall {
                         // 按点击时的设置和安装来源重查，避免使用已过期的界面候选。

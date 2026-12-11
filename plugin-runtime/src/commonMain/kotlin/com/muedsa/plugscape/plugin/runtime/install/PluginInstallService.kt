@@ -59,17 +59,19 @@ class PluginInstallService(
         onProgress: PluginInstallProgressListener,
     ): InstalledPlugin = install { releases.install(asset, expectedPluginId, onProgress) }
 
+    /** 安装窗口和请求共用解析结果。镜像关闭或地址无效时，解析器会选用官方 registry。 */
+    fun resolveNpmInstallRegistry(): String = DownloadUrlResolver(settings()).resolve(
+        AcceleratorSettings.OFFICIAL_NPM_REGISTRY,
+        DownloadKind.NPM_REGISTRY,
+    ).primary
+
     suspend fun installNpm(
         packageName: String,
         version: String?,
         onProgress: PluginInstallProgressListener,
     ): InstalledPlugin = install {
-        val registry = DownloadUrlResolver(settings()).resolve(
-            AcceleratorSettings.OFFICIAL_NPM_REGISTRY,
-            DownloadKind.NPM_REGISTRY,
-        ).primary
         // 直接下载所选 registry 返回的 tarball，避免把 npm 安装请求交给 GitHub 代理。
-        npmInstaller(PluginPackageDownloader(client)).install(packageName, registry, version, onProgress)
+        npmInstaller(PluginPackageDownloader(client)).install(packageName, resolveNpmInstallRegistry(), version, onProgress)
     }
 
     suspend fun installUpdate(

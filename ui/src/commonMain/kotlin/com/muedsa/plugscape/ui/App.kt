@@ -83,6 +83,7 @@ import kotlin.time.Duration.Companion.seconds
  * 共享界面入口，统一应用 [PlugscapeTheme]、一级导航、插件浏览和媒体页面。
  * 宿主注入内容、搜索和页面接口。插件页与媒体详情由同一个返回栈管理。
  * [onUpdateSettings] 将单项修改应用到宿主的最新快照，避免连续操作覆盖其他字段。
+ * [npmInstallRegistry] 是宿主为新装 npm 插件解析出的实际查询地址。
  */
 @Composable
 fun App(
@@ -115,6 +116,7 @@ fun App(
     desktopPlaybackConfig: DesktopPlaybackConfig? = null,
     onRemoveSource: (suspend (InstalledPlugin) -> Unit)? = null,
     onSetSourceGlobalSearch: (suspend (String, Boolean) -> Unit)? = null,
+    npmInstallRegistry: String? = null,
 ) {
     val scope = rememberCoroutineScope()
     LaunchedEffect(appUpdater, settings.autoCheckAppUpdates) {
@@ -494,7 +496,7 @@ fun App(
                         val update = request as? InstallRequest.Update
                         InstallPluginDialog(
                             canPickFile = newInstall && onPickPluginZip != null,
-                            npmRegistry = settings.npmRegistry,
+                            npmRegistry = npmInstallRegistry,
                             isTv = isTv,
                             onPickFile = { onPickPluginZip?.invoke() },
                             onInstallUrl = onInstallFromUrl?.takeIf { newInstall }?.let { install ->
