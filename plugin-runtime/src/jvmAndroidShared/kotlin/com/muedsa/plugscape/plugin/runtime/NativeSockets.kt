@@ -4,6 +4,7 @@ import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import io.ktor.websocket.ChannelOverflowException
 import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
+import io.ktor.websocket.FrameTooBigException
 import io.ktor.websocket.close
 import io.ktor.websocket.readText
 import kotlinx.coroutines.CancellationException
@@ -104,6 +105,7 @@ internal class NativeSockets(private val http: PluginHttpClient, private val sco
                     finish(id, connection, abort = true)
                     when (failure) {
                         is ChannelOverflowException -> nativeLimit("WebSocket 接收队列已满")
+                        is FrameTooBigException -> nativeLimit("WebSocket 消息超过 8 MiB")
                         is CancellationException -> return closeEvent(null)
                         else -> throw NativeCallError("NETWORK", "WebSocket 连接中断", failure)
                     }

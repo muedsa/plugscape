@@ -101,12 +101,14 @@ kotlin {
         }
         androidMain.dependencies {
             implementation(libs.ktor.client.okhttp)
+            implementation(libs.ktor.client.cio)
             implementation(libs.jsoup)
             implementation(libs.brotli.decoder)
             implementation(libs.protobuf.java)
         }
         jvmMain.dependencies {
             implementation(libs.ktor.client.okhttp)
+            implementation(libs.ktor.client.cio)
             implementation(libs.jsoup)
             implementation(libs.brotli.decoder)
             implementation(libs.protobuf.java)

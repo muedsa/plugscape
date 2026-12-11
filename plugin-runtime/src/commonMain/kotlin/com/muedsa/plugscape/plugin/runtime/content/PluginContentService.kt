@@ -325,7 +325,7 @@ class PluginContentService(
                     active
                 }
                 // 实时订阅有独立引擎，长期收集期间可以继续调用插件的普通内容方法。
-                val session = openSession(plugin)
+                val session = openSession(plugin, useSuspendingWebSockets = true)
                 try {
                     var invalidBatchReported = false
                     session.runDanmakuStream(json.encodeToString(episode)) { raw ->
@@ -450,7 +450,10 @@ class PluginContentService(
         }
     }
 
-    private suspend fun openSession(plugin: InstalledPlugin): PluginSession {
+    private suspend fun openSession(
+        plugin: InstalledPlugin,
+        useSuspendingWebSockets: Boolean = false,
+    ): PluginSession {
         val timing = currentCoroutineContext()[PluginCallTiming]
         val entry = measurePluginStage(timing != null, { timing?.entryReadTime = it }) {
             manager.entrySource(plugin)
@@ -465,6 +468,7 @@ class PluginContentService(
             settingDefaults = settingDefaults(plugin),
             permissions = plugin.manifest.permissions,
             maxExecutionSteps = executionSettings.maxSteps,
+            useSuspendingWebSockets = useSuspendingWebSockets,
             readAsset = { relativePath -> manager.readAsset(plugin, relativePath) },
         )
         try {

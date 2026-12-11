@@ -10,9 +10,24 @@ import com.muedsa.plugscape.plugin.runtime.storage.PluginDataStores
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpHeaders
 import io.ktor.http.encodedPath
+import io.ktor.server.application.install
+import io.ktor.server.cio.CIO
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.get
+import io.ktor.server.routing.routing
+import io.ktor.server.websocket.WebSockets
+import io.ktor.server.websocket.webSocket
+import io.ktor.websocket.CloseReason
+import io.ktor.websocket.Frame
+import io.ktor.websocket.readText
 import java.io.File
 import java.nio.file.Files
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.consumeEach
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -101,6 +116,97 @@ class PluginContentServiceTest {
         } finally {
             service.close()
             proxy.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun liveDanmakuWebSocketDeliversBurstInOrderAndClosesWithTheSession() = runBlocking {
+        val burstSize = 1_024
+        val burstWritten = CompletableDeferred<Unit>()
+        val socketClosed = CompletableDeferred<CloseReason?>()
+        val server = embeddedServer(CIO, host = "127.0.0.1", port = 0) {
+            install(WebSockets)
+            routing {
+                get("/login") {
+                    call.response.headers.append(HttpHeaders.SetCookie, "session=fixture; Path=/")
+                    call.respondText("ok")
+                }
+                get("/resume") {
+                    // 第一条消息处理完之前让服务端发完整批，覆盖队列满后恢复读取的路径。
+                    burstWritten.await()
+                    call.respondText("ok")
+                }
+                webSocket("/stream", protocol = "danmaku-fixture") {
+                    assertEquals("fixture", call.request.cookies["session"])
+                    assertEquals("stream", call.request.cookies["manual"])
+                    assertEquals("live", call.request.headers["X-Stream-Mode"])
+                    assertEquals("start", (incoming.receive() as Frame.Text).readText())
+                    repeat(burstSize) { send(Frame.Text(it.toString())) }
+                    flush()
+                    burstWritten.complete(Unit)
+                    incoming.consumeEach { }
+                    socketClosed.complete(closeReason.await())
+                }
+            }
+        }.start(wait = false)
+        val root = Files.createTempDirectory("plugscape-danmaku-websocket").toFile()
+        val manager = DefaultPluginManager(root.resolve("data").absolutePath)
+        val service = PluginContentService(manager)
+        try {
+            val source = root.resolve("source").apply { mkdirs() }
+            source.resolve("plugin.json").writeText(
+                """
+                {
+                  "id": "com.test.livews", "name": "实时弹幕连接测试", "version": "1.0.0",
+                  "apiVersion": "1.0", "entry": "main.js", "permissions": ["network"]
+                }
+                """.trimIndent(),
+            )
+            source.resolve("main.js").writeText(
+                """
+                import { defineSource, http, ws } from "@plugscape/sdk";
+
+                export default defineSource({
+                  search() { return { items: [] }; },
+                  async getDanmakuStream(episode, emit) {
+                    const { address, count } = episode.extras;
+                    await http.fetch("http://" + address + "/login", { ipFamily: "ipv4" });
+                    const socket = await ws.connect("ws://" + address + "/stream", {
+                      ipFamily: "ipv4",
+                      protocols: ["danmaku-fixture"],
+                      headers: { Cookie: "manual=stream", "X-Stream-Mode": "live" },
+                    });
+                    let next = 0;
+                    socket.onError(message => emit([{ text: message }]));
+                    socket.onMessage(async data => {
+                      if (data !== String(next)) throw new Error("消息顺序错误: " + data + " / " + next);
+                      if (next === 0) await http.fetch("http://" + address + "/resume", { ipFamily: "ipv4" });
+                      next++;
+                      if (next === Number(count)) emit([{ text: "收到 " + next + " 条" }]);
+                    });
+                    await socket.send("start");
+                    return async () => { await socket.close(4003, "stream stopped"); };
+                  },
+                });
+                """.trimIndent(),
+            )
+            val pluginId = manager.installFromDirectory(source.absolutePath).manifest.id
+            val port = server.engine.resolvedConnectors().single().port
+            val episode = Episode(
+                "live",
+                "直播",
+                extras = mapOf("address" to "localhost:$port", "count" to burstSize.toString()),
+                danmaku = DanmakuDescriptor("custom", stream = true),
+            )
+            val batch = withTimeout(20_000) { service.getDanmakuStream(pluginId, episode).first() }
+            assertEquals("收到 $burstSize 条", batch.single().text)
+            val close = withTimeout(5_000) { socketClosed.await() }
+            assertEquals(4003.toShort(), close?.code)
+            assertEquals("stream stopped", close?.message)
+        } finally {
+            service.close()
+            server.stop(gracePeriodMillis = 0, timeoutMillis = 2_000)
             root.deleteRecursively()
         }
     }

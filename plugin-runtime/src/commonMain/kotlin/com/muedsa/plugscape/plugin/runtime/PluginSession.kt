@@ -66,6 +66,7 @@ class PluginSession(
     private val settingDefaults: Map<String, String> = emptyMap(),
     private val permissions: Set<PluginPermission> = emptySet(),
     private val maxExecutionSteps: Long? = PluginExecutionSettings.Default.maxSteps,
+    private val useSuspendingWebSockets: Boolean = false,
     private val readAsset: suspend (String) -> ByteArray? = { null },
 ) {
 
@@ -115,7 +116,12 @@ class PluginSession(
                 limits = EngineLimits(maxSteps = maxExecutionSteps),
             )
         }
-        val http = PluginHttpClient(httpClientFactory(), cookies = cookies, pluginId = pluginId)
+        val http = PluginHttpClient(
+            httpClientFactory(),
+            cookies = cookies,
+            pluginId = pluginId,
+            useSuspendingWebSockets = useSuspendingWebSockets,
+        )
         val sdk = PluginSdkModule(
             engine = createdEngine,
             http = http,

@@ -3,6 +3,7 @@ package com.muedsa.plugscape.plugin.runtime
 import com.muedsa.plugscape.core.httpOriginForLog
 import com.muedsa.plugscape.core.logFailure
 import io.ktor.client.HttpClient
+import io.ktor.client.HttpClientConfig
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.cookies.AcceptAllCookiesStorage
 import io.ktor.client.plugins.cookies.CookiesStorage
@@ -24,6 +25,7 @@ import io.ktor.http.renderCookieHeader
 import io.ktor.util.AttributeKey
 import io.ktor.websocket.ChannelOverflow
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -45,12 +47,14 @@ class PluginHttpClient(
     client: HttpClient = createPlatformHttpClient(),
     internal val cookies: CookiesStorage = AcceptAllCookiesStorage(),
     private val pluginId: String? = null,
+    private val useSuspendingWebSockets: Boolean = false,
 ) {
 
     /** 由会话在持有执行锁时更新，供引擎事件循环发起请求时读取。 */
     @Volatile
     internal var activeCallTiming: PluginCallTiming? = null
 
+    private val clientLifetime = client.coroutineContext.job
     private val normal = Transport(client)
     private val ipv4 = lazy {
         val factory = client.attributes.getOrNull(Ipv4ClientFactory)
@@ -61,6 +65,17 @@ class PluginHttpClient(
     private inner class Transport(val base: HttpClient) {
         val follow = configureClient(base, manualRedirect = false)
         val manual = configureClient(base, manualRedirect = true)
+        // 只有实时弹幕实际打开 WebSocket 时才创建专用客户端，并在本会话结束时关闭。
+        private val suspendingSocket = lazy {
+            if (!useSuspendingWebSockets) return@lazy null
+            base.attributes.getOrNull(SuspendingWebSocketClientFactory)?.invoke {
+                configureTransport(suspendingWebSockets = true)
+            }?.withExplicitCookies()?.also { socket ->
+                // 根客户端已结束时立即关闭，覆盖退出播放与首次连接同时发生的情况。
+                clientLifetime.invokeOnCompletion { socket.close() }
+            }
+        }
+        val webSocketClient: HttpClient get() = suspendingSocket.value ?: follow
 
         fun close() {
             manual.close()
@@ -72,7 +87,12 @@ class PluginHttpClient(
     private fun configureClient(
         base: HttpClient,
         manualRedirect: Boolean,
-    ): HttpClient = base.config {
+    ): HttpClient = base.config { configureTransport(manualRedirect) }.withExplicitCookies()
+
+    private fun HttpClientConfig<*>.configureTransport(
+        manualRedirect: Boolean = false,
+        suspendingWebSockets: Boolean = false,
+    ) {
         if (manualRedirect) followRedirects = false
         install(HttpTimeout)
         install(HttpCookies) {
@@ -80,15 +100,25 @@ class PluginHttpClient(
             storage = object : CookiesStorage by cookies { override fun close() = Unit }
         }
         install(WebSockets) {
-            // OkHttp 的帧大小校验由 NativeSockets 在交付前执行。
-            channels {
-                // OkHttp 从监听器投递帧，不能挂起。队列满时交付可识别的错误。
-                incoming = bounded(capacity = 16, onOverflow = ChannelOverflow.CLOSE)
-                outgoing = bounded(capacity = 4)
+            if (suspendingWebSockets) {
+                // CIO 能在读取及组装帧时校验大小。每条连接的队列满后暂停对应方向的传输。
+                maxFrameSize = NATIVE_BYTES_LIMIT.toLong()
+                channels {
+                    incoming = bounded(capacity = 256, onOverflow = ChannelOverflow.SUSPEND)
+                    outgoing = bounded(capacity = 16, onOverflow = ChannelOverflow.SUSPEND)
+                }
+            } else {
+                channels {
+                    // OkHttp 从监听器投递帧，满时关闭接收队列，由 NativeSockets 校验已取出的消息大小。
+                    incoming = bounded(capacity = 16, onOverflow = ChannelOverflow.CLOSE)
+                    outgoing = bounded(capacity = 4)
+                }
             }
         }
         expectSuccess = false
-    }.apply {
+    }
+
+    private fun HttpClient.withExplicitCookies(): HttpClient = apply {
         // 在 Ktor 选出自动 Cookie 后应用本次请求的覆盖值，避免将请求头当作新的服务端 Cookie。
         sendPipeline.intercept(HttpSendPipeline.State) {
             val explicit = context.attributes.getOrNull(EXPLICIT_COOKIE) ?: return@intercept
@@ -229,7 +259,7 @@ class PluginHttpClient(
         options: NativeObject,
         use: suspend DefaultClientWebSocketSession.() -> Unit,
     ) {
-        val client = transport(options["ipFamily"]).follow
+        val client = transport(options["ipFamily"]).webSocketClient
         val protocols = options["protocols"]?.nativeList("protocols")?.map { it.nativeString("protocol") }.orEmpty()
         val headers = options["headers"]?.nativeObject("headers").orEmpty()
         if (!address.startsWith("ws://", true) && !address.startsWith("wss://", true)) nativeArgument("需要 ws 或 wss 地址")
