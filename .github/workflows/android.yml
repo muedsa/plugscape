@@ -70,6 +70,7 @@ jobs:
         run: |
           bash ./gradlew --console=plain \
             :core:jvmTest :plugin-runtime:jvmTest :player:jvmTest :ui:jvmTest \
+            :androidApp:testDebugUnitTest \
             :androidApp:lintDebug :androidApp:assembleDebug
 
       - name: 上传 Debug APK

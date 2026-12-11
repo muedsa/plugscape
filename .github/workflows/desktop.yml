@@ -86,3 +86,20 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           overwrite: true
+
+      - name: 构建 Windows Release MSI
+        if: runner.os == 'Windows'
+        env:
+          GPR_USER: ${{ github.actor }}
+          GPR_KEY: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: .\gradlew.bat --console=plain --no-configuration-cache :desktopApp:packageReleaseMsi
+
+      - name: 上传 Windows MSI
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: plugscape-desktop-windows-msi
+          path: desktopApp/build/compose/binaries/main-release/msi/*.msi
+          if-no-files-found: error
+          overwrite: true
