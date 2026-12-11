@@ -25,9 +25,14 @@ import com.muedsa.plugscape.core.PluginInstallProgress
 import com.muedsa.plugscape.core.PluginInstallProgressListener
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.ui.components.InstallProgressIndicator
+import com.muedsa.plugscape.ui.components.isDesktopPlatform
 import com.muedsa.plugscape.ui.components.rememberTvFocus
 import com.muedsa.plugscape.ui.components.requestFocusOnPlacement
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 typealias PluginInstallOperation = suspend (PluginInstallProgressListener) -> InstalledPlugin
 
@@ -43,15 +48,33 @@ internal class PluginInstallAttempt(
     val initialProgress: PluginInstallProgress,
     val install: PluginInstallOperation,
 ) {
-    // 下载由 I/O 协程报告，只有结果在主线程更新 Compose 状态。
-    val progress = MutableStateFlow(initialProgress)
+    // 安装阶段可由 I/O 协程报告，结果在主线程更新 Compose 状态。
+    private val currentProgress = MutableStateFlow(initialProgress)
+    val progress = currentProgress.asStateFlow()
+    var job: Job? = null
     var result by mutableStateOf<Result<InstalledPlugin>?>(null)
         private set
 
     val isRunning: Boolean get() = result == null
 
+    fun cancelZipRead() {
+        val running = job ?: return
+        if (!isRunning) return
+        // 和切换到解包阶段竞争同一个状态，只在还未交给安装器时接受取消。
+        if (currentProgress.compareAndSet(PluginInstallProgress.ReadingZip, PluginInstallProgress.CancellingZipRead)) {
+            running.cancel()
+        }
+    }
+
     suspend fun run() {
-        result = runCatchingCancellable { install { progress.value = it } }
+        result = runCatchingCancellable {
+            install { next ->
+                currentProgress.update { stage ->
+                    if (stage == PluginInstallProgress.CancellingZipRead) throw CancellationException("已取消 ZIP 导入")
+                    next
+                }
+            }
+        }
     }
 }
 
@@ -71,12 +94,17 @@ internal fun PluginInstallAlertDialog(
     formDismissButton: @Composable () -> Unit = {},
 ) {
     val result = attempt?.result
+    val progress = attempt?.progress?.collectAsState()?.value
     val installed = result?.getOrNull()
     val failure = result?.exceptionOrNull()
     val canOpen = installed?.enabled == true && onOpenPlugin != null
+    val canCancelZipRead = !isDesktopPlatform && result == null && progress == PluginInstallProgress.ReadingZip
     val action = if (updating) "更新" else "安装"
     val requester = remember(attempt) { FocusRequester() }
-    var focusPrimary by remember(attempt, isTv) { mutableStateOf(isTv) }
+    var focusPrimary by remember(attempt, isTv, canCancelZipRead) { mutableStateOf(isTv) }
+    val primaryFocus = if (focusPrimary) {
+        Modifier.requestFocusOnPlacement(requester) { focusPrimary = false }
+    } else Modifier
 
     AlertDialog(
         onDismissRequest = { if (failure != null && onEdit != null) onEdit() else onDismiss() },
@@ -114,10 +142,7 @@ internal fun PluginInstallAlertDialog(
                             color = MaterialTheme.colorScheme.error,
                         )
 
-                        else -> {
-                            val progress by attempt.progress.collectAsState()
-                            PluginInstallProgressIndicator(progress)
-                        }
+                        else -> progress?.let { PluginInstallProgressIndicator(it) }
                     }
                 }
             }
@@ -126,9 +151,6 @@ internal fun PluginInstallAlertDialog(
             if (attempt == null) {
                 formConfirmButton()
             } else if (result != null) {
-                val focus = if (focusPrimary) {
-                    Modifier.requestFocusOnPlacement(requester) { focusPrimary = false }
-                } else Modifier
                 Button(
                     onClick = {
                         when {
@@ -137,7 +159,7 @@ internal fun PluginInstallAlertDialog(
                             else -> onDismiss()
                         }
                     },
-                    modifier = focus.rememberTvFocus(isTv),
+                    modifier = primaryFocus.rememberTvFocus(isTv),
                 ) {
                     Text(
                         when {
@@ -152,6 +174,11 @@ internal fun PluginInstallAlertDialog(
         dismissButton = {
             when {
                 attempt == null -> formDismissButton()
+                canCancelZipRead -> TextButton(
+                    onClick = attempt::cancelZipRead,
+                    modifier = primaryFocus.rememberTvFocus(isTv),
+                ) { Text("取消") }
+
                 failure != null -> TextButton(
                     onClick = onEdit ?: onDismiss,
                     modifier = Modifier.rememberTvFocus(isTv),
@@ -168,6 +195,7 @@ private fun PluginInstallProgressIndicator(progress: PluginInstallProgress) {
     InstallProgressIndicator(
         label = when (progress) {
             PluginInstallProgress.ReadingZip -> "正在读取 ZIP 文件…"
+            PluginInstallProgress.CancellingZipRead -> "正在取消 ZIP 导入…"
             PluginInstallProgress.ResolvingPackage -> "正在查询安装包…"
             is PluginInstallProgress.Downloading -> "正在下载安装包…"
             PluginInstallProgress.PreparingPackage -> "正在解包并校验…"

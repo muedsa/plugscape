@@ -28,6 +28,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.muedsa.plugscape.core.AppSettings
 import com.muedsa.plugscape.core.InstalledPlugin
+import com.muedsa.plugscape.core.PluginInstallProgress
 import com.muedsa.plugscape.core.PluginInstallProgressListener
 import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
@@ -251,16 +252,9 @@ class MainActivity : ComponentActivity() {
             suspend fun installPluginZip(uri: Uri, onProgress: PluginInstallProgressListener): InstalledPlugin =
                 runCatchingCancellable {
                     refreshAfterInstall {
-                        withContext(Dispatchers.IO) {
-                            val file = File.createTempFile("plugin-", ".zip", cacheDir)
-                            try {
-                                contentResolver.openInputStream(uri)?.use { input ->
-                                    file.outputStream().use { output -> input.copyTo(output) }
-                                } ?: error("无法读取所选文件")
-                                installer.installZip(file.absolutePath, onProgress)
-                            } finally {
-                                file.delete()
-                            }
+                        contentResolver.withPluginZip(uri, cacheDir) { file ->
+                            onProgress(PluginInstallProgress.PreparingPackage)
+                            installer.installZip(file.absolutePath, onProgress)
                         }
                     }
                 }.onFailure { error ->

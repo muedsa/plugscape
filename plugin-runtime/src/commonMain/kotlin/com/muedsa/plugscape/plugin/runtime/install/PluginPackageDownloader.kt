@@ -14,6 +14,9 @@ import okio.FileSystem
 import okio.Path
 import okio.Path.Companion.toPath
 
+/** 本地导入和网络下载共用插件压缩包的落盘上限。 */
+const val MAX_PLUGIN_PACKAGE_BYTES = 32L * 1024 * 1024
+
 sealed interface PackageDownloadResult {
     data class Success(val path: String) : PackageDownloadResult
 
@@ -78,7 +81,7 @@ class PluginPackageDownloader(
     ): PackageDownloadResult = try {
         val target = targetPath.toPath()
         transfer.download(
-            url, target, MAX_PACKAGE_BYTES, REQUEST_TIMEOUT_MS,
+            url, target, MAX_PLUGIN_PACKAGE_BYTES, REQUEST_TIMEOUT_MS,
             onProgress = { onProgress(PluginInstallProgress.Downloading(it)) },
             verify = verify,
         )
@@ -95,7 +98,6 @@ class PluginPackageDownloader(
 
     private companion object {
         const val REQUEST_TIMEOUT_MS = 60_000L
-        const val MAX_PACKAGE_BYTES = 32L * 1024 * 1024
         val ZIP_SIGNATURES = setOf(0x504B0304, 0x504B0506)
     }
 }

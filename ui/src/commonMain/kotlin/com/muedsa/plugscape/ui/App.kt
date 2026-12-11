@@ -73,6 +73,7 @@ import com.muedsa.plugscape.ui.screens.sources.PluginInstallOperation
 import com.muedsa.plugscape.ui.screens.sources.PluginZipImport
 import com.muedsa.plugscape.ui.screens.sources.SourcesScreen
 import com.muedsa.plugscape.ui.theme.PlugscapeTheme
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -175,7 +176,8 @@ fun App(
         if (installAttempt?.isRunning == true) return
         val attempt = PluginInstallAttempt(initialProgress, install)
         installAttempt = attempt
-        scope.launch {
+        // 先进入 try/finally，首次读取刚开始就取消时也会清除本次弹窗。
+        attempt.job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 attempt.run()
             } finally {
