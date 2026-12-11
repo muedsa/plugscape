@@ -103,7 +103,7 @@ class LiveDanmakuClockTest {
     }
 
     @Test
-    fun appliesSpeedChangesFromTheirAnchorAndUsesFrameTime() {
+    fun appliesSpeedChangesFromTheirAnchorAndKeepsSubmillisecondPrecision() {
         clock.update(playing)
         nowNanos += 100_000_000L
         clock.update(playing.copy(speed = 2f))
@@ -111,8 +111,19 @@ class LiveDanmakuClockTest {
 
         nowNanos += 80_750_000L
         assertEquals(261L, clock.positionMillis)
-        val frameTimeNanos = nowNanos - 500_000L
-        assertEquals(260L, clock.positionAtFrame(frameTimeNanos))
-        assertEquals(260.5, clock.precisePositionAtFrame(frameTimeNanos))
+        assertEquals(261L, clock.positionAtFrame(nowNanos))
+        assertEquals(261.5, clock.precisePositionAtFrame(nowNanos))
+    }
+
+    @Test
+    fun samplesLivePositionWhenTheFrameClockUsesAnotherOrigin() {
+        clock.update(playing)
+        nowNanos += 800_750_000L
+
+        // 桌面帧时间的起点可以早于或晚于直播计时，绘制位置应与入队的时间轴一致。
+        for (frameTimeNanos in listOf(nowNanos - 5_000_000_000L, nowNanos + 5_000_000_000L)) {
+            assertEquals(800L, clock.positionAtFrame(frameTimeNanos))
+            assertEquals(800.75, clock.precisePositionAtFrame(frameTimeNanos))
+        }
     }
 }

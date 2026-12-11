@@ -18,9 +18,9 @@ internal class LiveDanmakuClock(private val nowNanos: () -> Long = System::nanoT
 
     override val positionMillis: Long get() = positionAt(nowNanos()).toLong()
 
-    override fun positionAtFrame(frameTimeNanos: Long): Long = positionAt(frameTimeNanos).toLong()
-
-    override fun precisePositionAtFrame(frameTimeNanos: Long): Double = positionAt(frameTimeNanos)
+    // 桌面 Compose 的帧时间可能与 System.nanoTime() 使用不同的起点。
+    // 绘制时从弹幕入队所用的单调时钟取样，同时保留亚毫秒精度。
+    override fun precisePositionAtFrame(frameTimeNanos: Long): Double = positionAt(nowNanos())
 
     /** 只在暂停、恢复或变速时重设锚点，先按原状态结算此前的播放时间。 */
     fun update(state: PlayerState): Boolean {
