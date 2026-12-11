@@ -12,8 +12,8 @@
 ~~~
 
 ~~~sh
-pnpm add -D '@plugscape/sdk@npm:@muedsa/plugscape-sdk@3.3.0'
-pnpm add -D '@plugscape/testing@npm:@muedsa/plugscape-testing@3.3.0'
+pnpm add -D '@plugscape/sdk@npm:@muedsa/plugscape-sdk@3.4.0'
+pnpm add -D '@plugscape/testing@npm:@muedsa/plugscape-testing@3.4.0'
 pnpm add -D esbuild
 ~~~
 

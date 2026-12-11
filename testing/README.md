@@ -14,8 +14,8 @@
 用 npm 别名安装同一版本的 SDK 和测试工具。插件从 `@plugscape/sdk` 导入，测试从 `@plugscape/testing` 导入。
 
 ~~~sh
-pnpm add '@plugscape/sdk@npm:@muedsa/plugscape-sdk@3.3.0'
-pnpm add -D '@plugscape/testing@npm:@muedsa/plugscape-testing@3.3.0' vitest
+pnpm add '@plugscape/sdk@npm:@muedsa/plugscape-sdk@3.4.0'
+pnpm add -D '@plugscape/testing@npm:@muedsa/plugscape-testing@3.4.0' vitest
 ~~~
 
 把 `package.json` 中的 `scripts.test` 设为 `vitest run`。保存下面的示例后，在插件目录运行 `pnpm test`。

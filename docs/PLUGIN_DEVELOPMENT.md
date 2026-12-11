@@ -38,7 +38,7 @@ Plugscape 插件是一个 JavaScript ESM bundle，根目录的 `plugin.json` 说
 
 ### 1. 安装开发依赖
 
-使用 Node.js 24 和 pnpm。在新目录创建 `package.json`，再按下方命令安装依赖。这里用 `3.3.0` 对应当前仓库的 SDK 和测试工具版本，插件清单的宿主契约版本仍填 `"1.0"`。已安装的 App 使用它构建时嵌入的 SDK。
+使用 Node.js 24 和 pnpm。在新目录创建 `package.json`，再按下方命令安装依赖。这里用 `3.4.0` 对应当前仓库的 SDK 和测试工具版本，插件清单的宿主契约版本填 `"1.0"`。已安装的 App 使用它构建时嵌入的 SDK。
 
 ~~~json
 {
@@ -62,7 +62,7 @@ Plugscape 插件是一个 JavaScript ESM bundle，根目录的 `plugin.json` 说
 ~~~
 
 ~~~sh
-pnpm add -D '@plugscape/sdk@npm:@muedsa/plugscape-sdk@3.3.0' '@plugscape/testing@npm:@muedsa/plugscape-testing@3.3.0'
+pnpm add -D '@plugscape/sdk@npm:@muedsa/plugscape-sdk@3.4.0' '@plugscape/testing@npm:@muedsa/plugscape-testing@3.4.0'
 pnpm add -D typescript esbuild fflate vitest @types/node
 ~~~
 
@@ -191,7 +191,7 @@ pnpm -C sdk build
 pnpm -C sdk pack
 ~~~
 
-在独立的插件项目中运行 `pnpm add -D /path/to/plugscape-sdk-3.3.0.tgz`，将路径替换为上一步打印的实际文件。测试用的 SDK 与 App 内嵌的 SDK 应使用同一份源码构建，尤其是使用新宿主接口时。 [Simple 依赖](../examples/simple/package.json)
+在独立的插件项目中运行 `pnpm add -D /path/to/plugscape-sdk-3.4.0.tgz`，将路径替换为上一步打印的实际文件。测试用的 SDK 与 App 内嵌的 SDK 应使用同一份源码构建，尤其是使用新宿主接口时。 [Simple 依赖](../examples/simple/package.json)
 
 ## 清单字段
 
@@ -210,7 +210,7 @@ pnpm -C sdk pack
 | `settings` | 字段定义数组，例如 `{ "key": "quality", "type": "select", "label": "清晰度", "default": "720p", "options": [{ "label": "720p", "value": "720p" }] }` |
 | `permissions` | 按需填写 `["network", "storage", "secrets", "pages"]`。其中前三项由宿主桥检查，对应网络、普通存储和凭据。`pages` 声明页面用途，`webview` 保留在清单契约中 |
 
-`$schema` 可以指向上面的仓库 URL，也可以用项目根目录下的 `./node_modules/@plugscape/sdk/schema/plugin.schema.json`。包内的 Schema 随 SDK 版本发布，`3.3.0` 发布时的 Schema 早于入口必填规则，构建插件时请明确填写 `entry`。若需要自动校验，可用 Ajv 编译当前 Schema 后验证清单。 [Simple 的清单测试](../examples/simple/test/manifest.test.ts)
+`$schema` 可以指向上面的仓库 URL，也可以用项目根目录下的 `./node_modules/@plugscape/sdk/schema/plugin.schema.json`。包内的 Schema 随 SDK 版本发布，`3.4.0` 的 Schema 要求填写 `entry`。若需要自动校验，可用 Ajv 编译当前 Schema 后验证清单。 [Simple 的清单测试](../examples/simple/test/manifest.test.ts)
 
 ## 会话与初始化
 
