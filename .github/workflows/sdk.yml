@@ -69,7 +69,7 @@ jobs:
             package_dir="$RUNNER_TEMP/plugscape-$module"
             artifact_dir="$RUNNER_TEMP/$module-package"
             mkdir -p "$package_dir" "$artifact_dir"
-            cp -R "$module/dist" "$module/package.json" LICENSE "$package_dir/"
+            cp -R "$module/dist" "$module/package.json" "$module/README.md" LICENSE "$package_dir/"
             if [[ "$module" == sdk ]]; then
               cp -R "$module/schema" "$package_dir/"
             fi
