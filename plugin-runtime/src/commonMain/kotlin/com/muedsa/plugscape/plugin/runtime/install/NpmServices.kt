@@ -2,6 +2,7 @@
 
 package com.muedsa.plugscape.plugin.runtime.install
 
+import com.muedsa.plugscape.core.NpmOrigin
 import com.muedsa.plugscape.core.PluginInstallProgress
 import com.muedsa.plugscape.core.PluginInstallProgressListener
 import com.muedsa.plugscape.core.httpOriginForLog
@@ -36,6 +37,10 @@ data class NpmResolution(
 
 class NpmRegistryException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
+private val NPM_PACKAGE_PATTERN = Regex("^(@[a-z0-9._-]+/)?[a-z0-9._-]+$")
+
+internal fun isNpmPackageName(packageName: String): Boolean = NPM_PACKAGE_PATTERN.matches(packageName)
+
 /** 解析包名和版本对应的下载产物。指定版本时直接在 versions 中查找，默认读取 latest，允许预发行时与 beta 标签比较。 */
 class NpmRegistryClient(
     private val client: HttpClient = createPlatformHttpClient(),
@@ -69,7 +74,7 @@ class NpmRegistryClient(
     }
 
     private suspend fun readMetadata(packageName: String, registry: String): NpmMetadata {
-        if (!PACKAGE_PATTERN.matches(packageName)) {
+        if (!isNpmPackageName(packageName)) {
             throw NpmRegistryException("invalid npm package name: $packageName")
         }
         if (!registry.startsWith("https://")) {
@@ -143,7 +148,6 @@ class NpmRegistryClient(
     private data class NpmMetadata(val distTags: JsonObject?, val versions: JsonObject)
 
     private companion object {
-        val PACKAGE_PATTERN = Regex("^(@[a-z0-9._-]+/)?[a-z0-9._-]+$")
         const val MAX_METADATA_CHARS = 4 * 1024 * 1024
     }
 }
@@ -186,9 +190,11 @@ class NpmPluginInstallService(
         onProgress: PluginInstallProgressListener = {},
     ): InstallOutcome {
         onProgress(PluginInstallProgress.ResolvingPackage)
-        val resolved = runCatchingCancellable { registry.resolve(packageName, registryUrl, version = version) }
+        // 记录本次查元数据的基址。registry 可以把实际归档放在另外的域名和路径。
+        val origin = NpmOrigin(registryUrl.trimEnd('/'), packageName)
+        val resolved = runCatchingCancellable { registry.resolve(origin.packageName, origin.registryUrl, version = version) }
             .getOrElse { failure ->
-                logFailure("PluginInstall", failure) { "解析 npm 插件包失败，registry ${httpOriginForLog(registryUrl)}" }
+                logFailure("PluginInstall", failure) { "解析 npm 插件包失败，registry ${httpOriginForLog(origin.registryUrl)}" }
                 return InstallOutcome.Failure(
                     InstallErrorCode.IO,
                     "npm resolve failed: ${failure.message}",
@@ -198,6 +204,7 @@ class NpmPluginInstallService(
             tarballUrl = resolved.tarballUrl,
             integrity = resolved.integrity,
             version = resolved.version,
+            npmOrigin = origin,
             onProgress = onProgress,
         )
     }
@@ -207,6 +214,7 @@ class NpmPluginInstallService(
         tarballUrl: String,
         integrity: String?,
         version: String?,
+        npmOrigin: NpmOrigin,
         expectedUpdate: PluginUpdateTarget? = null,
         onProgress: PluginInstallProgressListener = {},
     ): InstallOutcome {
@@ -234,6 +242,7 @@ class NpmPluginInstallService(
                             sourceUrl = tarballUrl,
                             sourceRef = version,
                             expectedUpdate = expectedUpdate,
+                            npmOrigin = npmOrigin,
                             onProgress = onProgress,
                         )
                     }

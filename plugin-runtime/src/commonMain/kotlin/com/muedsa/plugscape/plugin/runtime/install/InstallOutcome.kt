@@ -1,5 +1,6 @@
 package com.muedsa.plugscape.plugin.runtime.install
 
+import com.muedsa.plugscape.core.NpmOrigin
 import com.muedsa.plugscape.core.ReleaseOrigin
 
 enum class InstallErrorCode {
@@ -12,11 +13,12 @@ enum class InstallErrorCode {
     VERIFY_FAILED,
 }
 
-/** 更新必须匹配清单 ID 和版本。发布附件更新还要确认安装期间绑定的来源未被更改。 */
+/** 更新必须匹配清单 ID 和版本。在安装锁内确认发起更新时绑定的来源仍属于当前版本。 */
 data class PluginUpdateTarget(
     val pluginId: String,
     val version: String,
     val releaseOrigin: ReleaseOrigin? = null,
+    val npmOrigin: NpmOrigin? = null,
 )
 
 class InstallException(

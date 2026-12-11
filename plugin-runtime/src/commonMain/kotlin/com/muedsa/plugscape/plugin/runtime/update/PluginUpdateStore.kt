@@ -1,5 +1,6 @@
 package com.muedsa.plugscape.plugin.runtime.update
 
+import com.muedsa.plugscape.core.NpmOrigin
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -8,7 +9,7 @@ import okio.FileSystem
 import okio.Path
 import okio.Path.Companion.toPath
 
-/** 按插件 ID 保存更新候选，分别记录发布附件标识或 npm tarball 信息。 */
+/** 按插件 ID 保存更新候选。npm 候选绑定到查询时的仓库和包名，并记录该版本的 tarball。 */
 @Serializable
 data class PluginUpdateState(
     val pluginId: String,
@@ -20,6 +21,7 @@ data class PluginUpdateState(
     val sourceRef: String? = null,
     val lastCheckedAt: Long? = null,
     val releaseUpdate: ReleaseUpdateCandidate? = null,
+    val npmOrigin: NpmOrigin? = null,
 ) {
     /** 附件匹配不唯一时，安装界面需要让用户在这个发行版内选择。 */
     val releaseToSelect get() = releaseUpdate?.takeIf { it.asset == null }?.release

@@ -1,6 +1,7 @@
 package com.muedsa.plugscape.core
 
 import com.muedsa.plugscape.plugin.api.PluginManifest
+import kotlinx.serialization.Serializable
 
 /** 宿主展示的源状态，用于区分可用、需登录、限流和禁用等情况。 */
 enum class SourceHealth {
@@ -12,6 +13,10 @@ enum class SourceHealth {
     DISABLED,
 }
 
+/** 查询 npm 包元数据时使用的仓库基址和包名。基址保留镜像的路径前缀。 */
+@Serializable
+data class NpmOrigin(val registryUrl: String, val packageName: String)
+
 /**
  * 宿主看到的已安装版本及其运行状态，清单保留插件发布时的声明。
  *
@@ -19,6 +24,7 @@ enum class SourceHealth {
  * @property sourceUrl 安装或更新来源。本地安装可以没有来源地址。
  * @property sourceRef 来源版本标识，例如发行版标签或安装时解析出的 NPM 版本。
  * @property releaseOrigin 从发行版附件安装时记录的来源及后续匹配规则。
+ * @property npmOrigin 从 npm 安装时选用的仓库和包名，后续更新沿用。
  */
 data class InstalledPlugin(
     val manifest: PluginManifest,
@@ -30,6 +36,7 @@ data class InstalledPlugin(
     val sourceUrl: String? = null,
     val sourceRef: String? = null,
     val releaseOrigin: ReleaseOrigin? = null,
+    val npmOrigin: NpmOrigin? = null,
 )
 
 /** 插件安装状态、源启停和入口源码的宿主接口。 */

@@ -9,6 +9,7 @@ import com.muedsa.plugscape.plugin.runtime.DefaultPluginManager
 import com.muedsa.plugscape.plugin.runtime.DownloadKind
 import com.muedsa.plugscape.plugin.runtime.DownloadUrlResolver
 import com.muedsa.plugscape.plugin.runtime.update.PluginUpdateState
+import com.muedsa.plugscape.plugin.runtime.update.legacyNpmOrigin
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -85,13 +86,18 @@ class PluginInstallService(
         }
         when (state.sourceKind) {
             "RELEASE" -> releases.installUpdate(state, asset, onProgress)
-            "NPM" -> npmInstaller(PluginPackageDownloader(client, DownloadUrlResolver(settings()))).installResolved(
-                tarballUrl = state.latestUrl ?: throw InstallException(InstallErrorCode.IO, "缺少 NPM tarball 信息"),
-                integrity = state.latestIntegrity,
-                version = version,
-                expectedUpdate = PluginUpdateTarget(state.pluginId, version),
-                onProgress = onProgress,
-            )
+            "NPM" -> {
+                val origin = state.npmOrigin ?: legacyNpmOrigin(state.sourceUrl)
+                    ?: throw InstallException(InstallErrorCode.VERSION_CONFLICT, "缺少 npm 更新来源，请重新检查更新")
+                npmInstaller(PluginPackageDownloader(client, DownloadUrlResolver(settings()))).installResolved(
+                    tarballUrl = state.latestUrl ?: throw InstallException(InstallErrorCode.IO, "缺少 NPM tarball 信息"),
+                    integrity = state.latestIntegrity,
+                    version = version,
+                    npmOrigin = origin,
+                    expectedUpdate = PluginUpdateTarget(state.pluginId, version, npmOrigin = origin),
+                    onProgress = onProgress,
+                )
+            }
             else -> InstallOutcome.Failure(InstallErrorCode.IO, "缺少发布附件或 npm 更新来源")
         }
     }

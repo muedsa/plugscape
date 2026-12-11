@@ -1,12 +1,14 @@
 package com.muedsa.plugscape.plugin.runtime.install
 
 import co.touchlab.kermit.Logger
+import com.muedsa.plugscape.core.NpmOrigin
 import com.muedsa.plugscape.core.PluginInstallProgress
 import com.muedsa.plugscape.core.PluginInstallProgressListener
 import com.muedsa.plugscape.core.ReleaseAssetRef
 import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.plugin.api.PluginManifest
 import com.muedsa.plugscape.plugin.runtime.update.SemVer
+import com.muedsa.plugscape.plugin.runtime.update.legacyNpmOrigin
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -71,7 +73,7 @@ class PluginInstaller(
         extractZip(zipPath, raw.toString())
         installFromRoot(
             findPackageRoot(raw), expectedSha256, sourceUrl, sourceRef, expectedUpdate,
-            releaseAsset, expectedPluginId, onProgress,
+            releaseAsset, expectedPluginId, onProgress = onProgress,
         )
     }
 
@@ -81,6 +83,7 @@ class PluginInstaller(
         sourceUrl: String? = null,
         sourceRef: String? = null,
         expectedUpdate: PluginUpdateTarget? = null,
+        npmOrigin: NpmOrigin? = null,
         onProgress: PluginInstallProgressListener = {},
     ): InstallOutcome = withStaging("目录", expectedUpdate) { staging ->
         onProgress(PluginInstallProgress.PreparingPackage)
@@ -91,7 +94,10 @@ class PluginInstaller(
         }
         copyDirectory(source, raw)
         val root = findPackageRoot(raw)
-        installFromRoot(root, expectedSha256, sourceUrl, sourceRef, expectedUpdate, onProgress = onProgress)
+        installFromRoot(
+            root, expectedSha256, sourceUrl, sourceRef, expectedUpdate,
+            npmOrigin = npmOrigin, onProgress = onProgress,
+        )
     }
 
     /** 安装结果会交给 UI。失败时保留来源类型、更新目标和安装错误码，取消则正常传播。 */
@@ -134,6 +140,7 @@ class PluginInstaller(
         expectedUpdate: PluginUpdateTarget?,
         releaseAsset: ReleaseAssetRef? = null,
         expectedPluginId: String? = null,
+        npmOrigin: NpmOrigin? = null,
         onProgress: PluginInstallProgressListener,
     ): InstallOutcome {
         val manifest = readManifest(packageRoot / MANIFEST_NAME)
@@ -173,6 +180,15 @@ class PluginInstaller(
             if (expectedUpdate.releaseOrigin != null && active?.releaseOrigin != expectedUpdate.releaseOrigin) {
                 throw InstallException(InstallErrorCode.VERSION_CONFLICT, "插件的发布来源已变更，请重新检查更新")
             }
+            expectedUpdate.npmOrigin?.let { origin ->
+                // 下载期间可能重新安装了相同的包。持有版本锁时按有效来源判断候选是否仍然适用。
+                val activeOrigin = active?.takeIf { it.releaseOrigin == null }?.let {
+                    it.npmOrigin ?: legacyNpmOrigin(it.sourceUrl)
+                }
+                if (activeOrigin != origin) {
+                    throw InstallException(InstallErrorCode.VERSION_CONFLICT, "插件的 npm 来源已变更，请重新检查更新")
+                }
+            }
             val currentVersion = active?.version?.let(SemVer::parse)
             val nextVersion = SemVer.parse(manifest.version)
             if (active?.installId != installId && currentVersion != null && nextVersion != null &&
@@ -189,6 +205,23 @@ class PluginInstaller(
         val targetMetadata = fileSystem.metadataOrNull(target)
         val releaseOrigin = releaseAsset?.toReleaseOrigin(manifest.version)
         val release = releaseOrigin?.asset?.release
+        val sourceAddress = release?.repository?.webUrl ?: sourceUrl
+        // 显式指定安装来源时替换旧来源。没有来源的本地包沿用同一制品已经保存的信息。
+        val keepSource = sourceAddress == null && npmOrigin == null
+        val record = PluginVersionRecord(
+            pluginId = manifest.id,
+            installId = installId,
+            version = manifest.version,
+            installPath = target.toString(),
+            bundleSha256 = bundleHash,
+            sourceUrl = sourceAddress ?: existing?.sourceUrl?.takeIf { keepSource },
+            sourceRef = release?.tag ?: sourceRef ?: existing?.sourceRef?.takeIf { keepSource },
+            channel = existing?.channel ?: "stable",
+            status = VersionStatus.ACTIVE,
+            installedAt = nowMillis(),
+            releaseOrigin = releaseOrigin ?: existing?.releaseOrigin?.takeIf { keepSource },
+            npmOrigin = npmOrigin ?: existing?.npmOrigin?.takeIf { keepSource },
+        )
         if (targetMetadata != null) {
             fileSystem.checkPackagePath(target)
             // 进程可能在移动包后、写记录前退出。只接管与本次完整哈希相符的目录。
@@ -196,31 +229,16 @@ class PluginInstaller(
                 throw InstallException(InstallErrorCode.VERSION_CONFLICT, "different bundle at install path: $target")
             }
             if (existing?.status == VersionStatus.ACTIVE && existing.installPath.toPath() == target) {
-                if (release == null || releaseOrigin == existing.releaseOrigin) return InstallOutcome.Success(existing)
+                if (releaseOrigin == null && npmOrigin == null) return InstallOutcome.Success(existing)
                 // 相同包的入口已经校验过。仅提交新来源，沿用安装目录和安装时间。
-                val rebound = existing.copy(
-                    sourceUrl = release.repository.webUrl,
-                    sourceRef = release.tag,
-                    releaseOrigin = releaseOrigin,
-                )
-                currentCoroutineContext().ensureActive()
-                store.upsert(rebound)
+                val rebound = record.copy(installedAt = existing.installedAt)
+                if (rebound != existing) {
+                    currentCoroutineContext().ensureActive()
+                    store.upsert(rebound)
+                }
                 return InstallOutcome.Success(rebound)
             }
         }
-        val record = PluginVersionRecord(
-            pluginId = manifest.id,
-            installId = installId,
-            version = manifest.version,
-            installPath = target.toString(),
-            bundleSha256 = bundleHash,
-            sourceUrl = release?.repository?.webUrl ?: sourceUrl ?: existing?.sourceUrl,
-            sourceRef = release?.tag ?: sourceRef ?: existing?.sourceRef?.takeIf { sourceUrl == null },
-            channel = existing?.channel ?: "stable",
-            status = VersionStatus.ACTIVE,
-            installedAt = nowMillis(),
-            releaseOrigin = releaseOrigin ?: existing?.releaseOrigin?.takeIf { sourceUrl == null },
-        )
 
         // 移入正式目录前先检查取消，避免已取消的任务开始切换版本。
         currentCoroutineContext().ensureActive()

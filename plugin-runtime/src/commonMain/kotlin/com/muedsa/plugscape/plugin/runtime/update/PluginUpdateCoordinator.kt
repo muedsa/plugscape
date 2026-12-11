@@ -65,18 +65,17 @@ class PluginUpdateCoordinator(
 
     private suspend fun checkNpm(plugin: InstalledPlugin, now: Long, allowBeta: Boolean): PluginUpdateState? {
         val checker = npmChecker ?: return null
-        val sourceUrl = plugin.sourceUrl ?: return null
-        val ref = npmPackageRef(sourceUrl) ?: return null
+        val origin = plugin.npmOrigin ?: legacyNpmOrigin(plugin.sourceUrl) ?: return null
         val update = runCatchingCancellable {
             checker.check(
-                packageName = ref.packageName,
-                registryUrl = ref.registry,
+                packageName = origin.packageName,
+                registryUrl = origin.registryUrl,
                 installedVersion = plugin.version,
                 allowBeta = allowBeta,
             )
         }.getOrElse { failure ->
             logFailure("PluginUpdate/${plugin.manifest.id}", failure) {
-                "检查 npm 更新失败，registry ${httpOriginForLog(ref.registry)}，本地版本 ${plugin.version}"
+                "检查 npm 更新失败，registry ${httpOriginForLog(origin.registryUrl)}，本地版本 ${plugin.version}"
             }
             return null
         }
@@ -87,9 +86,10 @@ class PluginUpdateCoordinator(
             latestUrl = update?.tarballUrl,
             latestIntegrity = update?.integrity,
             sourceKind = "NPM",
-            sourceUrl = sourceUrl,
+            sourceUrl = plugin.sourceUrl,
             sourceRef = update?.version,
             lastCheckedAt = now,
+            npmOrigin = origin,
         )
     }
 
@@ -108,8 +108,12 @@ class PluginUpdateCoordinator(
         val sameSource = when (candidate.sourceKind) {
             "RELEASE" -> plugin.releaseOrigin != null && candidate.releaseUpdate?.origin == plugin.releaseOrigin
             "NPM" -> {
+                if (plugin.releaseOrigin != null) return null
+                // 两个 registry 可以返回同一个归档地址，候选还必须匹配当前安装时绑定的来源。
+                val installedOrigin = plugin.npmOrigin ?: legacyNpmOrigin(plugin.sourceUrl) ?: return null
+                val candidateOrigin = candidate.npmOrigin ?: legacyNpmOrigin(candidate.sourceUrl)
                 val parsed = SemVer.parse(version) ?: return null
-                plugin.releaseOrigin == null && (allowBeta || parsed.preRelease.isEmpty())
+                candidateOrigin == installedOrigin && (allowBeta || parsed.preRelease.isEmpty())
             }
             else -> false
         }

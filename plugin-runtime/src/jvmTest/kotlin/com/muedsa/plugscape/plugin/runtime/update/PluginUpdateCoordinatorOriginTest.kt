@@ -1,6 +1,7 @@
 package com.muedsa.plugscape.plugin.runtime.update
 
 import com.muedsa.plugscape.core.InstalledPlugin
+import com.muedsa.plugscape.core.NpmOrigin
 import com.muedsa.plugscape.core.PluginManager
 import com.muedsa.plugscape.core.PluginRelease
 import com.muedsa.plugscape.core.PluginReleaseCatalog
@@ -161,6 +162,7 @@ class PluginUpdateCoordinatorOriginTest {
                         sourceKind = "NPM",
                         sourceUrl = fixture.plugin.sourceUrl,
                         lastCheckedAt = 200L,
+                        npmOrigin = NpmOrigin("https://registry.npmjs.org", "pkg"),
                     ),
                     fixture.cached(),
                 )

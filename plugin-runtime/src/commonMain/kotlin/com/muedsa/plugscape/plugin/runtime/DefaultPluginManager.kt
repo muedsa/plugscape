@@ -161,6 +161,7 @@ class DefaultPluginManager(
             sourceUrl = record.sourceUrl,
             sourceRef = record.sourceRef,
             releaseOrigin = record.releaseOrigin,
+            npmOrigin = record.npmOrigin,
         )
     }
 
