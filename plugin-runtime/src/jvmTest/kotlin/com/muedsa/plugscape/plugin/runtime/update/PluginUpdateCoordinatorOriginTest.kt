@@ -192,12 +192,13 @@ class PluginUpdateCoordinatorOriginTest {
     }
 
     @Test
-    fun respectsBetaSettingEvenWhenLatestPointsToAPrerelease() = NpmFixture().use { fixture ->
+    fun fallsBackToNewestStableVersionWhenLatestPointsToAPrerelease() = NpmFixture().use { fixture ->
         runBlocking {
             fixture.latest = "1.3.0-rc.1"
             fixture.coordinator.check()
-            assertNull(fixture.cached()?.latestVersion)
-            assertNull(fixture.available())
+            assertEquals("1.2.0", fixture.cached()?.latestVersion)
+            assertEquals("1.2.0", fixture.available()?.latestVersion)
+            assertEquals("sha512-1.2.0", fixture.available()?.latestIntegrity)
 
             fixture.coordinator.check(allowBeta = true)
             assertEquals("1.3.0-rc.1", fixture.available(allowBeta = true)?.latestVersion)
@@ -219,7 +220,7 @@ class PluginUpdateCoordinatorOriginTest {
         private val client = HttpClient(MockEngine { request ->
             requests++
             assertEquals("https://registry.npmjs.org/pkg", request.url.toString())
-            val versions = listOf("1.2.0", "1.3.0-beta.1", "1.3.0-rc.1").joinToString(",") { version ->
+            val versions = listOf("1.2.0", "1.3.0-beta.1", "1.3.0-rc.1", "1.1.0").joinToString(",") { version ->
                 """
                 "$version": {"dist": {
                   "tarball": "https://registry.npmjs.org/pkg/-/pkg-$version.tgz",

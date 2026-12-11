@@ -7,6 +7,7 @@ import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class NpmRegistryClientTest {
@@ -46,6 +47,23 @@ class NpmRegistryClientTest {
         HttpClient(MockEngine { respond(content = metadata(), status = HttpStatusCode.OK) }).use { client ->
             val resolution = NpmRegistryClient(client).resolve("@scope/plugin", version = "1.3.0-beta.1")
             assertEquals("1.3.0-beta.1", resolution.version)
+        }
+    }
+
+    @Test
+    fun installsByLatestTagEvenWhenOnlyAPrereleaseIsPublished() = runBlocking {
+        val betaOnly = """
+            {
+              "dist-tags": { "latest": "1.3.0-beta.1" },
+              "versions": {
+                "1.3.0-beta.1": { "dist": { "tarball": "https://registry.npmjs.org/pkg/-/pkg-1.3.0-beta.1.tgz" } }
+              }
+            }
+        """.trimIndent()
+        HttpClient(MockEngine { respond(content = betaOnly, status = HttpStatusCode.OK) }).use { client ->
+            val registry = NpmRegistryClient(client)
+            assertEquals("1.3.0-beta.1", registry.resolve("pkg").version)
+            assertNull(NpmUpdateChecker(registry).check("pkg", installedVersion = "1.0.0"))
         }
     }
 

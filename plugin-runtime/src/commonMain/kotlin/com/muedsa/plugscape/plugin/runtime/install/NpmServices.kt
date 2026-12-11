@@ -51,6 +51,24 @@ class NpmRegistryClient(
         version: String? = null,
         allowBeta: Boolean = false,
     ): NpmResolution {
+        val metadata = readMetadata(packageName, registry)
+        return metadata.resolution(version ?: metadata.taggedVersion(allowBeta))
+    }
+
+    /** 更新关闭预发行版时优先沿用正式的 latest；若它指向预发行版，则选版本表中最新的正式版。 */
+    internal suspend fun resolveUpdate(packageName: String, registry: String, allowBeta: Boolean): NpmResolution? {
+        val metadata = readMetadata(packageName, registry)
+        val tagged = metadata.taggedVersion(allowBeta)
+        val selected = if (!allowBeta && SemVer.parse(tagged)?.preRelease?.isNotEmpty() == true) {
+            // 比较使用 SemVer，解析下载信息时仍保留版本表的原始键（可能包含构建元数据）。
+            metadata.versions.keys.asSequence().mapNotNull { version ->
+                SemVer.parse(version)?.takeIf { it.preRelease.isEmpty() }?.let { version to it }
+            }.maxByOrNull { it.second }?.first ?: return null
+        } else tagged
+        return metadata.resolution(selected)
+    }
+
+    private suspend fun readMetadata(packageName: String, registry: String): NpmMetadata {
         if (!PACKAGE_PATTERN.matches(packageName)) {
             throw NpmRegistryException("invalid npm package name: $packageName")
         }
@@ -84,16 +102,16 @@ class NpmRegistryClient(
         val versions = root["versions"] as? JsonObject
             ?: throw NpmRegistryException("npm metadata has no versions")
 
-        val selected = when {
-            version != null -> version
-            allowBeta -> latestOf(
-                distTags?.get("latest")?.jsonPrimitive?.contentOrNull,
-                distTags?.get("beta")?.jsonPrimitive?.contentOrNull,
-            )
+        return NpmMetadata(distTags, versions)
+    }
 
-            else -> distTags?.get("latest")?.jsonPrimitive?.contentOrNull
-        } ?: throw NpmRegistryException("npm metadata has no dist-tags.latest")
+    private fun NpmMetadata.taggedVersion(allowBeta: Boolean): String {
+        val latest = distTags?.get("latest")?.jsonPrimitive?.contentOrNull
+        val selected = if (allowBeta) latestOf(latest, distTags?.get("beta")?.jsonPrimitive?.contentOrNull) else latest
+        return selected ?: throw NpmRegistryException("npm metadata has no dist-tags.latest")
+    }
 
+    private fun NpmMetadata.resolution(selected: String): NpmResolution {
         val versionObject = versions[selected]?.jsonObject
             ?: throw NpmRegistryException("npm version $selected not found")
         val dist = versionObject["dist"]?.jsonObject
@@ -122,6 +140,8 @@ class NpmRegistryClient(
     private fun encodePackage(packageName: String): String =
         packageName.replace("/", "%2F")
 
+    private data class NpmMetadata(val distTags: JsonObject?, val versions: JsonObject)
+
     private companion object {
         val PACKAGE_PATTERN = Regex("^(@[a-z0-9._-]+/)?[a-z0-9._-]+$")
         const val MAX_METADATA_CHARS = 4 * 1024 * 1024
@@ -143,10 +163,8 @@ class NpmUpdateChecker(
         allowBeta: Boolean = false,
     ): NpmResolution? {
         val installed = SemVer.parse(installedVersion) ?: return null
-        val resolved = registry.resolve(packageName, registryUrl, allowBeta = allowBeta)
+        val resolved = registry.resolveUpdate(packageName, registryUrl, allowBeta) ?: return null
         val candidate = SemVer.parse(resolved.version) ?: return null
-        // latest 也可能指向预发行版本，不能只靠 dist-tag 控制。
-        if (!allowBeta && candidate.preRelease.isNotEmpty()) return null
         if (candidate <= installed) return null
         return resolved
     }
