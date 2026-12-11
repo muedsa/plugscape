@@ -4,6 +4,8 @@ import com.muedsa.plugscape.core.SourceSearchStatus
 import com.muedsa.plugscape.core.progressKey
 import com.muedsa.plugscape.plugin.api.CardLayout
 import com.muedsa.plugscape.plugin.api.ChannelContent
+import com.muedsa.plugscape.plugin.api.DanmakuDescriptor
+import com.muedsa.plugscape.plugin.api.DanmakuMatch
 import com.muedsa.plugscape.plugin.api.PageBlock
 import com.muedsa.plugscape.plugin.api.PageEvent
 import com.muedsa.plugscape.plugin.api.PageResult
@@ -63,27 +65,37 @@ class ExampleBundleTest {
             assertTrue(assertNotNull(featured.first().cover?.aspect) < 1.0)
             assertTrue(assertNotNull(rows[1].items.first().cover?.aspect) > 1.0)
 
+            // 开放电影栏目保留原有作品。弹弹play样例也进入目录和通用搜索。
+            val frieren = service.search(plugin, "芙莉莲").items.single()
+            assertEquals("frieren-dandanplay-aliases", frieren.id)
+            assertTrue(rows[1].items.any { it.id == frieren.id })
+            val library = featured + frieren
+
             val catalogConfig = service.catalogConfig(plugin)
             assertEquals(listOf("type", "kind", "tag"), catalogConfig.groups.map { it.key })
             val first = service.catalog(plugin, emptyMap())
             val second = service.catalog(plugin, emptyMap(), assertNotNull(first.next))
             val last = service.catalog(plugin, emptyMap(), assertNotNull(second.next))
-            assertEquals(listOf(8, 8, 2), listOf(first.items.size, second.items.size, last.items.size))
-            assertEquals(featured, first.items + second.items + last.items)
+            assertEquals(listOf(8, 8, 3), listOf(first.items.size, second.items.size, last.items.size))
+            assertEquals(library, first.items + second.items + last.items)
             assertNull(last.next)
             val filtered = service.catalog(
                 plugin = plugin,
                 selection = mapOf("type" to listOf("2d"), "tag" to listOf("科幻", "冒险")),
             )
-            assertEquals(listOf("hero"), filtered.items.map { it.id })
+            assertEquals(listOf("hero", frieren.id), filtered.items.map { it.id })
             val hls = service.catalog(plugin, mapOf("kind" to listOf("hls")))
             assertEquals(listOf("big-buck-bunny", "dual-line-demo", "wing-it"), hls.items.map { it.id })
 
             val search = service.search(plugin, "示例")
-            val searchNext = service.search(plugin, "Blender", page = 2)
+            val searchNext = service.search(plugin, "示例", page = 2)
             assertTrue(search.hasMore)
             assertFalse(searchNext.hasMore)
-            assertEquals(featured, search.items + searchNext.items)
+            assertEquals(listOf(12, 7), listOf(search.items.size, searchNext.items.size))
+            assertEquals(library, search.items + searchNext.items)
+            val blenderNext = service.search(plugin, "Blender", page = 2)
+            assertFalse(blenderNext.hasMore)
+            assertEquals(featured.drop(12), blenderNext.items)
             assertEquals("sintel", service.search(plugin, "SINTEL 2010").items.single().id)
             assertTrue(service.search(plugin, "不存在的片名").items.isEmpty())
 
@@ -93,6 +105,19 @@ class ExampleBundleTest {
             assertTrue(detail.episodes.all { (it.durationMs ?: 0) > 0 })
             assertTrue(assertNotNull(detail.backdrop?.aspect) > 1.0)
             assertTrue(detail.rows.single().items.none { it.id == detail.id })
+
+            val aliasEpisode = service.detail(plugin, frieren.id).episodes.single()
+            assertEquals(
+                DanmakuDescriptor(
+                    type = "dandanplay",
+                    match = DanmakuMatch(
+                        title = "葬送的芙莉莲（Plugscape 别名回退测试）",
+                        episode = 1,
+                        aliases = listOf("葬送のフリーレン", "葬送的芙莉莲", "Frieren: Beyond Journey's End"),
+                    ),
+                ),
+                aliasEpisode.danmaku,
+            )
 
             val bunny = service.detail(plugin, "demo-hls")
             assertEquals("big-buck-bunny", bunny.id)
