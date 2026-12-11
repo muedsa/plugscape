@@ -16,24 +16,7 @@ import kotlin.time.TimeSource
 internal actual fun rememberAppImageLoader(httpDebugLogging: Boolean): ImageLoader {
     val context = LocalPlatformContext.current.applicationContext
     val enabled by rememberUpdatedState(httpDebugLogging)
-    val client = remember(context) {
-        OkHttpClient.Builder().addNetworkInterceptor { chain ->
-            if (!enabled) return@addNetworkInterceptor chain.proceed(chain.request())
-            val request = chain.request()
-            val started = TimeSource.Monotonic.markNow()
-            // 网络拦截器读取每跳实际发送的请求头，直接取值以保留 Cookie 和 Authorization。
-            logHttpDebug("Image/HTTP", buildString {
-                append("${request.method} ${request.url}")
-                request.headers.forEach { (name, value) -> append("\n$name: $value") }
-            })
-            chain.proceed(request).also { response ->
-                if (enabled) logHttpDebug("Image/HTTP", buildString {
-                    append("HTTP ${response.code} ${response.request.url} 响应头用时 ${started.elapsedNow().inWholeMilliseconds} ms")
-                    response.headers.forEach { (name, value) -> append("\n$name: $value") }
-                })
-            }
-        }.build()
-    }
+    val client = remember(context) { createAndroidImageHttpClient { enabled } }
     val loader = remember(context, client) {
         ImageLoader.Builder(context)
             .components { add(OkHttpNetworkFetcherFactory(client)) }
@@ -50,3 +33,29 @@ internal actual fun rememberAppImageLoader(httpDebugLogging: Boolean): ImageLoad
     }
     return loader
 }
+
+internal fun createAndroidImageHttpClient(debugEnabled: () -> Boolean): OkHttpClient =
+    OkHttpClient.Builder().addNetworkInterceptor { chain ->
+        val original = chain.call().request().url
+        val current = chain.request()
+        val target = current.url
+        // 原始 Call 的 URL 在整个重定向过程中保持稳定。只修改本跳的头，回到原处时还可使用原 Cookie。
+        val request = if (current.header("Cookie") != null &&
+            (target.scheme != original.scheme || target.host != original.host || target.port != original.port)
+        ) {
+            current.newBuilder().removeHeader("Cookie").build()
+        } else current
+        if (!debugEnabled()) return@addNetworkInterceptor chain.proceed(request)
+
+        val started = TimeSource.Monotonic.markNow()
+        logHttpDebug("Image/HTTP", buildString {
+            append("${request.method} ${request.url}")
+            request.headers.forEach { (name, value) -> append("\n$name: $value") }
+        })
+        chain.proceed(request).also { response ->
+            if (debugEnabled()) logHttpDebug("Image/HTTP", buildString {
+                append("HTTP ${response.code} ${response.request.url} 响应头用时 ${started.elapsedNow().inWholeMilliseconds} ms")
+                response.headers.forEach { (name, value) -> append("\n$name: $value") }
+            })
+        }
+    }.build()

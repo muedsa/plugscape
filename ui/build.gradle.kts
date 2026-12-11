@@ -30,6 +30,8 @@ kotlin {
     sourceSets {
         androidMain { kotlin.srcDir("src/jvmAndroidShared/kotlin") }
         jvmMain { kotlin.srcDir("src/jvmAndroidShared/kotlin") }
+        named("androidHostTest") { kotlin.srcDir("src/jvmAndroidSharedTest/kotlin") }
+        jvmTest { kotlin.srcDir("src/jvmAndroidSharedTest/kotlin") }
 
         androidMain.dependencies {
             // 从 tdanmaku 0.2.2 源码按 API 24 构建，供 Android 手机和 TV 使用。
