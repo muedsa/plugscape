@@ -21,8 +21,8 @@ import androidx.media3.common.Timeline
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -263,8 +263,9 @@ class Media3PlayerController(
     }
 
     private fun mediaSource(mediaId: String, url: String, kind: StreamKind, headers: Map<String, String>): MediaSource {
-        // 每路流独立携带其请求头，媒体定位的 Range 由 Media3 的数据源添加。
-        val dataSourceFactory = DefaultHttpDataSource.Factory().setDefaultRequestProperties(headers)
+        // 主视频和外置音轨各自绑定入口与凭据，换源后由新工厂处理对应地址的子请求。
+        val http = PlaybackHttpClient(url, headers, httpDebugEnabled)
+        val dataSourceFactory = OkHttpDataSource.Factory(http).setDefaultRequestProperties(http.defaultHeaders)
         val mediaItem = MediaItem.Builder().setMediaId(mediaId).setUri(url).apply {
             // 签名链接可能没有文件扩展名，显式标明 HLS 和 DASH 清单类型。
             when (kind) {
@@ -273,7 +274,7 @@ class Media3PlayerController(
                 else -> Unit
             }
         }.build()
-        return DefaultMediaSourceFactory(Media3HttpDebugDataSource.factory(dataSourceFactory, headers, httpDebugEnabled))
+        return DefaultMediaSourceFactory(Media3HttpDebugDataSource.factory(dataSourceFactory, httpDebugEnabled))
             .createMediaSource(mediaItem)
     }
 

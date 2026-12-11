@@ -31,6 +31,7 @@ kotlin {
         compilerOptions {
             jvmTarget = JvmTarget.JVM_11
         }
+        withHostTest {}
     }
     sourceSets {
         commonMain.dependencies {
@@ -45,6 +46,7 @@ kotlin {
             implementation(libs.media3.exoplayer)
             implementation(libs.media3.exoplayer.hls)
             implementation(libs.media3.exoplayer.dash)
+            implementation(libs.media3.datasource.okhttp)
             implementation(libs.media3.ui)
         }
         jvmMain.dependencies {
