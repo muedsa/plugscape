@@ -58,7 +58,7 @@ export class MockSockets {
     const id = Number(args[0]);
     const state = this.sockets.get(id);
     if (method === "ws.close") {
-      if (!state) return;
+      if (!state) return null;
       // 与 NativeSockets.close 的参数规则一致，不替插件转换类型。
       const code = args[1] ?? 1000;
       if (typeof code !== "number") {
@@ -82,9 +82,13 @@ export class MockSockets {
       }
       await state.socket.close?.(code, reason);
       state.finish(code, reason);
-      return;
+      this.sockets.delete(id);
+      return state.closed;
     }
-    if (!state) throw new SourceError("INVALID_ARGUMENT", "WebSocket 已关闭");
+    if (!state) {
+      if (method === "ws.next") return { type: "close", code: 1006, reason: "" };
+      throw new SourceError("INVALID_ARGUMENT", "WebSocket 已关闭");
+    }
     if (method === "ws.send") return state.socket.send?.(args[1] as string | Uint8Array);
     if (method === "ws.next") {
       try {

@@ -21,6 +21,7 @@ import io.ktor.server.websocket.webSocket
 import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
+import kotlinx.coroutines.channels.consumeEach
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.withTimeout
@@ -356,6 +357,60 @@ class PluginNativeBridgeTest {
                 permissions = setOf(PluginPermission.NETWORK),
             )
             assertJson("""{"messages":["first","ff02"],"code":4001,"reason":"fixture done"}""", result)
+        } finally {
+            server.stop(gracePeriodMillis = 0, timeoutMillis = 2_000)
+        }
+    }
+
+    @Test
+    fun `WebSocket 消息回调抛错后归还连接额度 并交付主动关闭原因`() = runBlocking {
+        val server = embeddedServer(CIO, host = "127.0.0.1", port = 0) {
+            install(WebSockets)
+            routing {
+                webSocket("/stream") {
+                    send(Frame.Text("ready"))
+                    incoming.consumeEach { }
+                }
+            }
+        }.start(wait = false)
+        try {
+            val port = server.engine.resolvedConnectors().single().port
+            val result = withTimeout(15_000) {
+                invoke(
+                    """
+                    import { defineSource, ws } from "@plugscape/sdk";
+
+                    export default defineSource({
+                      async search(url) {
+                        let failures = 0;
+                        for (let i = 0; i < 10; i++) {
+                          const stream = await ws.connect(url);
+                          const message = await new Promise(resolve => {
+                            stream.onMessage(async () => { throw new Error("测试消息处理失败"); });
+                            stream.onError(resolve);
+                          });
+                          if (message !== "测试消息处理失败") throw new Error(message);
+                          failures++;
+                        }
+
+                        const stream = await ws.connect(url);
+                        let messageFinished = false;
+                        return new Promise((resolve, reject) => {
+                          stream.onMessage(async () => {
+                            await stream.close(4002, "client done");
+                            messageFinished = true;
+                          });
+                          stream.onError(message => reject(new Error(message)));
+                          stream.onClose((code, reason) => resolve({ failures, messageFinished, code, reason }));
+                        });
+                      },
+                    });
+                    """.trimIndent(),
+                    args = Json.encodeToString(listOf("ws://127.0.0.1:$port/stream")),
+                    permissions = setOf(PluginPermission.NETWORK),
+                )
+            }
+            assertJson("""{"failures":10,"messageFinished":true,"code":4002,"reason":"client done"}""", result)
         } finally {
             server.stop(gracePeriodMillis = 0, timeoutMillis = 2_000)
         }

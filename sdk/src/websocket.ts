@@ -18,9 +18,8 @@ export interface WebSocketHandle {
   onError(handler: (message: string) => void): () => void;
 }
 
-type SocketEvent =
-  | { type: "message"; data: string | Uint8Array }
-  | { type: "close"; code: number; reason: string };
+type SocketCloseEvent = { type: "close"; code: number; reason: string };
+type SocketEvent = { type: "message"; data: string | Uint8Array } | SocketCloseEvent;
 
 /** 需要 network 权限。连接随插件会话回收，接收队列满时通过 onError 通知插件。 */
 export const ws = {
@@ -29,17 +28,22 @@ export const ws = {
     let message: Parameters<WebSocketHandle["onMessage"]>[0] | undefined;
     let close: Parameters<WebSocketHandle["onClose"]>[0] | undefined;
     let error: Parameters<WebSocketHandle["onError"]>[0] | undefined;
-    let terminal: { code: number; reason: string } | undefined;
+    let terminal: SocketCloseEvent | undefined;
     let failure: string | undefined;
     let running = false;
-    let closing = false;
+    let closing: Promise<SocketCloseEvent | null> | undefined;
 
     async function pump(): Promise<void> {
       if (running || terminal || failure) return;
       running = true;
       try {
         while (true) {
-          const event = await callNative<SocketEvent>("ws.next", [id]);
+          let event: SocketEvent | null = closing ? await closing : null;
+          if (event == null) {
+            event = await callNative<SocketEvent>("ws.next", [id]);
+            // 读取期间发起的关闭可能先回收句柄，优先交付它确认的关闭原因。
+            if (closing) event = (await closing) ?? event;
+          }
           if (event.type === "close") {
             terminal = event;
             close?.(event.code, event.reason);
@@ -60,11 +64,13 @@ export const ws = {
       async send(data) { await callNative("ws.send", [id, data]); },
       async close(code, reason) {
         if (terminal || closing || failure) return;
-        closing = true;
+        const request = callNative<SocketCloseEvent | null>("ws.close", [id, code, reason]);
+        // 关闭参数错误由调用者处理。读取协程仍可继续处理这个连接的事件。
+        closing = request.catch(() => null);
         try {
-          await callNative("ws.close", [id, code, reason]);
+          await request;
         } catch (cause) {
-          closing = false;
+          closing = undefined;
           throw cause;
         }
         void pump();

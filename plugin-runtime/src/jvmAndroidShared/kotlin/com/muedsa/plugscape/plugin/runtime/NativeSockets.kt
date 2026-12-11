@@ -52,10 +52,7 @@ internal class NativeSockets(private val http: PluginHttpClient, private val sco
                 connection.socket.send(frame)
                 null
             }
-            "close" -> {
-                close(id, connection, args)
-                null
-            }
+            "close" -> close(id, connection, args)
             else -> throw NativeCallError("UNIMPLEMENTED", "未知的 WebSocket 方法")
         }
     }
@@ -130,17 +127,22 @@ internal class NativeSockets(private val http: PluginHttpClient, private val sco
         }
     }
 
-    private suspend fun close(id: Int, connection: Connection, args: List<Any?>) {
+    private suspend fun close(id: Int, connection: Connection, args: List<Any?>): NativeObject {
         val code = args.getOrNull(1)?.nativeInt("code", 1000..4999) ?: 1000
         if (code in 1004..1006 || code in 1015..2999) nativeArgument("WebSocket 关闭码为保留值")
         val reason = args.getOrNull(2)?.nativeString("reason").orEmpty()
         if (reason.encodeToByteArray().size > 123) nativeArgument("关闭原因超过 123 字节")
-        val confirmed = withTimeoutOrNull(CLOSE_WAIT_MS) {
-            connection.socket.close(CloseReason(code.toShort(), reason))
-            connection.socket.closeReason.await()
-            true
+        var confirmed = false
+        return try {
+            val closeReason = withTimeoutOrNull(CLOSE_WAIT_MS) {
+                connection.socket.close(CloseReason(code.toShort(), reason))
+                connection.socket.closeReason.await().also { confirmed = true }
+            }
+            closeEvent(closeReason)
+        } finally {
+            // 关闭原因随结果交付，SDK 因消息回调失败停止读取时也能归还额度。
+            finish(id, connection, abort = !confirmed)
         }
-        if (confirmed != true) finish(id, connection, abort = true)
     }
 
     private fun finish(id: Int, connection: Connection, abort: Boolean = false) {
