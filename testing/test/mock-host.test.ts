@@ -220,7 +220,14 @@ describe("mock host", () => {
         await expect(socket.close(code as number)).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
       }
       await expect(socket.close(1000, 123 as unknown as string)).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
-      await expect(socket.close(1000, "中".repeat(41) + "x")).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      for (const reason of [
+        "中".repeat(41) + "x",
+        "a".repeat(120) + "😀",
+        "a".repeat(121) + "\ufffd",
+        "a".repeat(123) + "\udc00",
+      ]) {
+        await expect(socket.close(1000, reason)).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      }
       expect(close).not.toHaveBeenCalled();
       expect(onClose).not.toHaveBeenCalled();
 
@@ -237,6 +244,8 @@ describe("mock host", () => {
   it.each([
     { code: undefined, reason: undefined, expectedCode: 1000 },
     { code: 3000, reason: "a".repeat(123), expectedCode: 3000 },
+    // 截断表情留下的单个代理项，按宿主编码只占 1 字节。
+    { code: 4000, reason: "a".repeat(122) + "\ud83d", expectedCode: 4000 },
     { code: 4999, reason: "", expectedCode: 4999 },
   ])("接受默认参数和合法边界（关闭码 $expectedCode）", async ({ code, reason, expectedCode }) => {
     const close = vi.fn<(code: number, reason: string) => void>();

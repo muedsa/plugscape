@@ -75,7 +75,9 @@ export class MockSockets {
       if (typeof reason !== "string") {
         throw new SourceError("INVALID_ARGUMENT", "reason 必须是字符串");
       }
-      if (Buffer.byteLength(reason, "utf8") > 123) {
+      // JVM 将孤立的 UTF-16 代理项编码为单字节问号。u 标志按码点匹配，只命中孤立代理项。
+      const reasonBytes = Buffer.byteLength(reason.replace(/[\ud800-\udfff]/gu, "?"), "utf8");
+      if (reasonBytes > 123) {
         throw new SourceError("INVALID_ARGUMENT", "关闭原因超过 123 字节");
       }
       await state.socket.close?.(code, reason);
