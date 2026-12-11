@@ -230,7 +230,7 @@ class PluginSession(
             }
     }
 
-    /** 订阅期间保留引擎，取消时等待插件清理，随后交由调用方释放会话。 */
+    /** 订阅期间保留引擎，取消订阅后在时限内等待插件清理，随后交由调用方释放会话。 */
     internal suspend fun runDanmakuStream(episodeJson: String, onBatch: suspend (String) -> Unit) {
         start()
         val current = checkNotNull(engine)
@@ -252,8 +252,18 @@ class PluginSession(
             batches.cancel()
             withContext(NonCancellable) {
                 if (interpreter.isCallable(cleanup)) {
-                    runCatchingCancellable {
-                        callJs("getDanmakuStream cleanup") { callFunction(cleanup, JSUndefined, emptyList()) }
+                    // 单次调用设为无限制时，清理仍采用默认时限，确保卸载可以继续关闭连接和引擎。
+                    val cleanupTimeout = callTimeout.takeIf { it.isFinite() } ?: PluginExecutionSettings.Default.timeout
+                    // 外层时限覆盖整个清理过程，包括等待执行锁和解析插件抛出的错误。
+                    val result = withPluginTimeoutOrNull(cleanupTimeout) {
+                        runCatchingCancellable {
+                            callJs("getDanmakuStream cleanup") { callFunction(cleanup, JSUndefined, emptyList()) }
+                        }
+                    }
+                    if (result == null) {
+                        logFailure("Plugin/$pluginId") {
+                            "实时弹幕清理超过 ${cleanupTimeout.inWholeMilliseconds} 毫秒，继续释放会话"
+                        }
                     }
                 }
             }

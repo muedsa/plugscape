@@ -1,16 +1,25 @@
 package com.muedsa.plugscape.plugin.runtime
 
 import com.muedsa.js.runtime.exception.ExecutionLimitException
+import com.muedsa.plugscape.core.PluginExecutionSettings
 import com.muedsa.plugscape.plugin.api.PluginError
 import com.muedsa.plugscape.plugin.api.PluginPageRef
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -98,6 +107,18 @@ class PluginErrorMappingTest {
     }
 
     @Test
+    fun boundsDanmakuCleanupWhenExecutionIsUnlimited() = assertDanmakuCleanupTimesOut(
+        executionTimeout = PluginExecutionSettings(timeoutSeconds = 0).timeout,
+        cleanupTimeout = PluginExecutionSettings.Default.timeout,
+    )
+
+    @Test
+    fun usesConfiguredExecutionTimeoutForDanmakuCleanup() = assertDanmakuCleanupTimesOut(
+        executionTimeout = PluginExecutionSettings(timeoutSeconds = 60).timeout,
+        cleanupTimeout = 60.seconds,
+    )
+
+    @Test
     fun appliesTimeoutWhileEvaluatingEntryModule() = runBlocking {
         val session = PluginSession(
             pluginId = "com.example.entry-timeout",
@@ -163,6 +184,56 @@ class PluginErrorMappingTest {
             assertEquals("search", error.method)
             assertIs<ExecutionLimitException>(error.cause)
         } finally {
+            session.close()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun assertDanmakuCleanupTimesOut(executionTimeout: Duration, cleanupTimeout: Duration) = runBlocking {
+        // 手动推进清理的时限。JS 引擎在真实线程执行，用宿主调用确认清理函数已进入等待。
+        val dispatcher = UnconfinedTestDispatcher()
+        val scheduler = dispatcher.scheduler
+        val receiving = CompletableDeferred<Unit>()
+        val cleanupStarted = CompletableDeferred<Unit>()
+        val releaseAssetRead = CompletableDeferred<Unit>()
+        val session = PluginSession(
+            pluginId = "com.example.danmaku-cleanup",
+            entrySource = """
+                import { assets, defineSource } from "@plugscape/sdk";
+
+                export default defineSource({
+                  getDanmakuStream(episode, emit) {
+                    emit([{ text: "订阅已就绪" }]);
+                    return () => assets.readBytes("cleanup.bin");
+                  },
+                });
+            """.trimIndent(),
+            callTimeout = executionTimeout,
+            readAsset = {
+                cleanupStarted.complete(Unit)
+                releaseAssetRead.await()
+                byteArrayOf()
+            },
+        )
+        try {
+            session.initialize()
+            val subscription = launch(dispatcher) {
+                session.runDanmakuStream("""{"id":"episode","title":"直播"}""") { receiving.complete(Unit) }
+            }
+            withTimeout(5.seconds) { receiving.await() }
+            subscription.cancel()
+            withTimeout(5.seconds) { cleanupStarted.await() }
+
+            scheduler.advanceTimeBy(cleanupTimeout.inWholeMilliseconds - 1)
+            scheduler.runCurrent()
+            assertFalse(subscription.isCompleted)
+            scheduler.advanceTimeBy(1)
+            scheduler.runCurrent()
+            withTimeout(5.seconds) { subscription.join() }
+            assertTrue(subscription.isCancelled)
+        } finally {
+            // 回归失败时也允许模拟读资源结束，避免测试自身卡在插件清理中。
+            releaseAssetRead.complete(Unit)
             session.close()
         }
     }
