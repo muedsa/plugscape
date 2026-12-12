@@ -2,6 +2,8 @@ package com.muedsa.plugscape.plugin.runtime
 
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentLength
 import io.ktor.utils.io.readAvailable
 import okio.Buffer
@@ -25,6 +27,9 @@ internal suspend fun HttpResponse.copyBoundedBodyTo(
     limit: Long,
     onBytesCopied: ((Long) -> Unit)? = null,
 ): Long {
+    // HEAD 和 304 没有正文，Content-Length 可以表示对应 GET 的资源大小（RFC 9110 §8.6）。
+    // 直接返回，交由 HttpStatement.execute 释放响应，避免 OkHttp 在持久连接上等待 304 的正文。
+    if (call.request.method == HttpMethod.Head || status == HttpStatusCode.NotModified) return 0L
     if (contentLength()?.let { it > limit } == true) throw ResponseBodyTooLarge(limit)
     val channel = bodyAsChannel()
     val buffer = ByteArray(8 * 1024)

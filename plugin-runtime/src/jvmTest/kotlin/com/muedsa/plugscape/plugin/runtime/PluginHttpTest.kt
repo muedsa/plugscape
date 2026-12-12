@@ -8,6 +8,7 @@ import com.muedsa.plugscape.plugin.api.PluginError
 import com.muedsa.plugscape.plugin.api.PluginPermission
 import com.muedsa.plugscape.plugin.runtime.storage.AesGcmPluginDataProtection
 import com.muedsa.plugscape.plugin.runtime.storage.PluginDataStores
+import com.sun.net.httpserver.HttpServer
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -19,6 +20,7 @@ import io.ktor.http.headersOf
 import io.ktor.utils.io.ByteChannel
 import io.ktor.utils.io.writeFully
 import java.io.IOException
+import java.net.InetSocketAddress
 import java.net.UnknownHostException
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
@@ -155,6 +157,70 @@ class PluginHttpTest {
         } finally {
             Logger.setLogWriters(originalWriters)
             session.close()
+            engine.close()
+        }
+    }
+
+    @Test
+    fun httpFetchKeepsLargeResourceLengthForHeadAndNotModified() = runBlocking {
+        // MockEngine 的空响应会立即结束。用 HTTP/1.1 持久连接才能复现 OkHttp 等待 304 正文的超时。
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val session = PluginSession(
+            pluginId = "http-resource-length",
+            entrySource = """
+                import { defineSource, http } from "@plugscape/sdk";
+
+                export default defineSource({
+                  async search(options) {
+                    const response = await http.fetch("http://127.0.0.1:${server.address.port}/video", {
+                      ...options, responseType: "bytes", timeoutMs: 5000,
+                    });
+                    return [response.status, response.headerValues["content-length"], response.bytes.length];
+                  },
+                });
+            """.trimIndent(),
+            permissions = setOf(PluginPermission.NETWORK),
+        )
+        try {
+            server.createContext("/video") { exchange ->
+                exchange.use {
+                    val status = when {
+                        exchange.requestMethod == "HEAD" -> 200
+                        exchange.requestMethod == "GET" &&
+                            exchange.requestHeaders.getFirst(HttpHeaders.IfNoneMatch) == "\"v1\"" -> 304
+                        else -> 400
+                    }
+                    exchange.responseHeaders.set(HttpHeaders.ContentLength, "99999999")
+                    exchange.sendResponseHeaders(status, -1)
+                }
+            }
+            server.start()
+            session.initialize()
+            // 插件探测大视频或复用缓存时仍需知道资源大小，这两种响应的实际正文均为空。
+            assertEquals("""[200,["99999999"],0]""", session.call("search", """[{"method":"HEAD"}]"""))
+            assertEquals(
+                """[304,["99999999"],0]""",
+                session.call("search", """[{"headers":{"If-None-Match":"\"v1\""}}]"""),
+            )
+        } finally {
+            server.stop(0)
+            session.close()
+        }
+    }
+
+    @Test
+    fun rejectsOversizedGetBeforeReceivingAnyBodyBytes(): Unit = runBlocking {
+        // 服务端只给出响应头，不发送正文也不结束响应。若预判失效，请求会等到超时。
+        val body = ByteChannel()
+        val engine = MockEngine { respond(body, headers = headersOf(HttpHeaders.ContentLength, "99999999")) }
+        val client = PluginHttpClient(HttpClient(engine))
+        try {
+            assertFailsWith<ResponseBodyTooLarge> {
+                withTimeout(5.seconds) { client.fetch("https://example.test/video", emptyMap()) { it } }
+            }
+        } finally {
+            body.cancel(null)
+            client.close()
             engine.close()
         }
     }
