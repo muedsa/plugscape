@@ -162,7 +162,9 @@ class MainActivity : ComponentActivity() {
                 mutableStateOf(coordinator.availableUpdates(inventory.installed, settingsState.value.allowBetaUpdates))
             }
             var checksInProgress by remember { mutableIntStateOf(0) }
-            var message by remember { mutableStateOf<String?>(null) }
+            // 自动检查恢复成功时只清除检查提示，保留删除插件或切换状态的操作反馈。
+            var checkMessage by remember { mutableStateOf<String?>(null) }
+            var managementMessage by remember { mutableStateOf<String?>(null) }
 
             fun refreshUpdates() {
                 updates = coordinator.availableUpdates(inventory.installed, settingsState.value.allowBetaUpdates)
@@ -187,12 +189,21 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            /** 手动检查结束或取消时归还忙碌计数。安装任务在共享界面中独立展示。 */
-            fun launchChecking(block: suspend () -> Unit) {
+            /** 手动检查始终反馈本轮结果，读取安装记录或刷新列表失败时也要结束忙碌状态。 */
+            fun checkPluginUpdates() {
                 scope.launch {
                     checksInProgress += 1
+                    managementMessage = null
+                    checkMessage = null
                     try {
-                        block()
+                        checkMessage = runCatchingCancellable {
+                            val summary = coordinator.check(allowBeta = settingsState.value.allowBetaUpdates)
+                            refresh()
+                            summary.message()
+                        }.getOrElse { failure ->
+                            logFailure("PluginUpdate", failure) { "手动检查插件更新失败" }
+                            "检查插件更新失败，请稍后重试"
+                        }
                     } finally {
                         checksInProgress -= 1
                     }
@@ -205,10 +216,13 @@ class MainActivity : ComponentActivity() {
                     scope = scope,
                     startupDelay = 60.seconds,
                     interval = 12.hours,
-                    onError = { error -> message = "自动检查失败：${error.message}" },
+                    onError = {
+                        if (checksInProgress == 0) checkMessage = "自动检查插件更新失败，请稍后重试"
+                    },
                     check = {
-                        coordinator.check(allowBeta = settings.allowBetaUpdates)
+                        val summary = coordinator.check(allowBeta = settings.allowBetaUpdates)
                         refresh()
+                        if (checksInProgress == 0) checkMessage = summary.automaticFailureMessage
                     },
                 )
             }
@@ -299,7 +313,7 @@ class MainActivity : ComponentActivity() {
                     update.releaseToSelect?.let { id to it }
                 }.toMap(),
                 checkingUpdates = checksInProgress > 0,
-                updateMessage = message,
+                updateMessage = managementMessage ?: checkMessage,
                 settings = settings,
                 appUpdater = appUpdater,
                 onRecoverSourceState = { pluginId ->
@@ -312,7 +326,7 @@ class MainActivity : ComponentActivity() {
                         withContext(Dispatchers.Main.immediate) { updateSettings { withoutHomePlugin(pluginId) } }
                     }
                     refresh()
-                    message = "已删除 ${source.name}"
+                    managementMessage = "已删除 ${source.name}"
                 },
                 onToggleSource = { pluginId, enabled ->
                     scope.launch {
@@ -322,7 +336,7 @@ class MainActivity : ComponentActivity() {
                             refresh()
                         }.onFailure { failure ->
                             logFailure("Plugin/$pluginId", failure) { "切换插件启用状态失败，目标状态 $enabled" }
-                            message = "保存插件状态失败：${failure.message}"
+                            managementMessage = "保存插件状态失败：${failure.message}"
                         }
                     }
                 },
@@ -355,14 +369,7 @@ class MainActivity : ComponentActivity() {
                     refreshAfterInstall { installer.installNpm(packageName, version, pluginId, progress) }
                 },
                 npmInstallRegistry = installer.resolveNpmInstallRegistry(),
-                onCheckUpdates = {
-                    launchChecking {
-                        message = null
-                        coordinator.check(allowBeta = settings.allowBetaUpdates)
-                        refresh()
-                        message = "检查完成：${updates.size} 个可更新"
-                    }
-                },
+                onCheckUpdates = ::checkPluginUpdates,
                 onUpdateSource = { pluginId, asset, progress ->
                     refreshAfterInstall {
                         // 按点击时的设置和安装来源重查，避免使用已过期的界面候选。

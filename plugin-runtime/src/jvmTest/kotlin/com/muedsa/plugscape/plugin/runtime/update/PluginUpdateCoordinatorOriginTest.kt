@@ -19,9 +19,11 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
@@ -66,7 +68,9 @@ class PluginUpdateCoordinatorOriginTest {
             releaseChecker = ReleaseUpdateChecker(catalog),
         )
 
-        coordinator.check()
+        val summary = coordinator.check()
+        assertEquals(PluginUpdateCheckSummary(succeeded = 1, failed = 0, available = 1, cached = 0), summary)
+        assertEquals("已检查 1 个插件，1 个可更新", summary.message())
 
         val state = assertNotNull(store.plugin(plugin.manifest.id))
         assertEquals("1.2.0", state.latestVersion)
@@ -112,9 +116,92 @@ class PluginUpdateCoordinatorOriginTest {
         assertEquals(next.ref, coordinator.availableUpdates(plugins)[plugin.manifest.id]?.releaseToSelect)
 
         catalog.pages = mapOf(null to ReleasePage(listOf(catalog.release("10", "v1.0.0"))))
-        coordinator.check()
+        val summary = coordinator.check()
+        assertEquals(PluginUpdateCheckSummary(succeeded = 1, failed = 0, available = 0, cached = 0), summary)
+        assertEquals("已检查 1 个插件，未发现更新", summary.message())
         assertEquals(emptyMap(), coordinator.availableUpdates(plugins))
         assertNull(store.plugin(plugin.manifest.id)?.releaseUpdate)
+    }
+
+    @Test
+    fun noCheckableSourcesDoNotReportSuccessfulChecks() = runBlocking {
+        val local = installed("file:///local.zip", "1.0.0")
+        val unversioned = releaseInstalled().copy(version = "nightly")
+        val catalog = TestReleaseCatalog()
+        for (plugins in listOf(emptyList(), listOf(local), listOf(unversioned))) {
+            val coordinator = PluginUpdateCoordinator(
+                manager = FakeManager(plugins),
+                store = InMemoryUpdateStore(),
+                releaseChecker = ReleaseUpdateChecker(catalog),
+            )
+            val summary = coordinator.check()
+            assertEquals(PluginUpdateCheckSummary(succeeded = 0, failed = 0, available = 0, cached = 0), summary)
+            assertEquals("暂无支持在线检查更新的插件", summary.message())
+        }
+        assertEquals(emptyList(), catalog.requestedPages)
+    }
+
+    @Test
+    fun releaseFailureDoesNotHideNpmResultsOrCountCachedVersionsAsConfirmed() = NpmFixture().use { fixture ->
+        runBlocking {
+            val release = releaseInstalled().let { it.copy(manifest = it.manifest.copy(id = "com.example.release")) }
+            val catalog = TestReleaseCatalog()
+            val next = catalog.release("11", "v1.1.0")
+            catalog.pages = mapOf(null to ReleasePage(listOf(next)))
+            catalog.attachments = mapOf("11" to listOf(asset(next.ref, "2", "my-plugin-1.1.0.zip")))
+            val plugins = listOf(release, fixture.plugin)
+            val coordinator = PluginUpdateCoordinator(
+                manager = FakeManager(plugins),
+                store = InMemoryUpdateStore(),
+                clock = { fixture.now },
+                releaseChecker = ReleaseUpdateChecker(catalog),
+                npmChecker = fixture.checker,
+            )
+            assertEquals(PluginUpdateCheckSummary(2, 0, 2, 0), coordinator.check())
+            val previous = assertNotNull(coordinator.availableUpdate(release))
+
+            fixture.now = 200L
+            catalog.failure = IllegalStateException("offline")
+            val partial = coordinator.check()
+            assertEquals(PluginUpdateCheckSummary(succeeded = 1, failed = 1, available = 1, cached = 1), partial)
+            assertEquals("1 个插件检查成功，1 个失败，本次发现 1 个更新。仍显示此前查到的 1 个更新", partial.message())
+            assertEquals(previous, coordinator.availableUpdate(release))
+            assertEquals(200L, coordinator.availableUpdate(fixture.plugin)?.lastCheckedAt)
+
+            fixture.status = HttpStatusCode.ServiceUnavailable
+            val failed = coordinator.check()
+            assertEquals(PluginUpdateCheckSummary(succeeded = 0, failed = 2, available = 0, cached = 2), failed)
+            assertEquals("2 个插件检查失败，请稍后重试。仍显示此前查到的 2 个更新", failed.message())
+            assertEquals("自动检查时，${failed.message()}", failed.automaticFailureMessage)
+            assertEquals(2, coordinator.availableUpdates(plugins).size)
+
+            // 网络恢复后清空已撤回的发行版候选，npm 仍有更新，自动检查无需再提示失败。
+            catalog.failure = null
+            catalog.pages = mapOf(null to ReleasePage(emptyList()))
+            fixture.status = HttpStatusCode.OK
+            val recovered = coordinator.check()
+            assertEquals(PluginUpdateCheckSummary(2, 0, 1, 0), recovered)
+            assertNull(recovered.automaticFailureMessage)
+            assertEquals(setOf(fixture.plugin.pluginId), coordinator.availableUpdates(plugins).keys)
+        }
+    }
+
+    @Test
+    fun cancellationAndReplacedInstallationsAreNotReportedAsFailures() = runBlocking {
+        val plugin = releaseInstalled()
+        val catalog = TestReleaseCatalog()
+        val store = InMemoryUpdateStore()
+        val manager = object : PluginManager by FakeManager(listOf(plugin)) {
+            override fun installed(pluginId: String) = plugin.copy(version = "2.0.0")
+        }
+        val coordinator = PluginUpdateCoordinator(manager, store, releaseChecker = ReleaseUpdateChecker(catalog))
+        catalog.failure = CancellationException("cancelled")
+        assertFailsWith<CancellationException> { coordinator.check() }
+
+        catalog.failure = null
+        catalog.pages = mapOf(null to ReleasePage(emptyList()))
+        assertEquals(PluginUpdateCheckSummary(0, 0, 0, 0), coordinator.check())
+        assertNull(store.plugin(plugin.pluginId))
     }
 
     @Test
@@ -173,11 +260,18 @@ class PluginUpdateCoordinatorOriginTest {
     @Test
     fun failedChecksPreserveCacheWithoutBypassingBetaSetting() = NpmFixture().use { fixture ->
         runBlocking {
+            fixture.status = HttpStatusCode.ServiceUnavailable
+            val failed = fixture.coordinator.check()
+            assertEquals(PluginUpdateCheckSummary(succeeded = 0, failed = 1, available = 0, cached = 0), failed)
+            assertEquals("1 个插件检查失败，请稍后重试", failed.message())
+            assertNull(fixture.cached())
+
+            fixture.status = HttpStatusCode.OK
             fixture.coordinator.check()
             val stable = assertNotNull(fixture.cached())
             fixture.status = HttpStatusCode.ServiceUnavailable
             fixture.now = 200L
-            fixture.coordinator.check()
+            assertEquals(PluginUpdateCheckSummary(0, 1, 0, 1), fixture.coordinator.check())
             assertEquals(stable, fixture.cached())
             assertEquals(stable, fixture.available())
 
@@ -186,7 +280,7 @@ class PluginUpdateCoordinatorOriginTest {
             val beta = assertNotNull(fixture.cached())
             fixture.status = HttpStatusCode.ServiceUnavailable
             fixture.now = 300L
-            fixture.coordinator.check()
+            assertEquals(PluginUpdateCheckSummary(0, 1, 0, 0), fixture.coordinator.check())
             assertEquals(beta, fixture.cached())
             assertNull(fixture.available())
             assertEquals(beta, fixture.available(allowBeta = true))
@@ -235,11 +329,12 @@ class PluginUpdateCoordinatorOriginTest {
                 status = status,
             )
         })
+        val checker = NpmUpdateChecker(NpmRegistryClient(client))
         val coordinator = PluginUpdateCoordinator(
             manager = FakeManager(listOf(plugin)),
             store = store,
             clock = { now },
-            npmChecker = NpmUpdateChecker(NpmRegistryClient(client)),
+            npmChecker = checker,
         )
 
         fun cached() = store.plugin(plugin.manifest.id)
@@ -291,6 +386,7 @@ class PluginUpdateCoordinatorOriginTest {
 
     private class TestReleaseCatalog : PluginReleaseCatalog {
         override val providers = listOf(ReleaseProviderInfo("github", "GitHub"))
+        var failure: Exception? = null
         var pages = emptyMap<String?, ReleasePage>()
         var attachments = emptyMap<String, List<ReleaseAsset>>()
         val requestedPages = mutableListOf<String?>()
@@ -307,6 +403,7 @@ class PluginUpdateCoordinatorOriginTest {
 
         override suspend fun listReleases(repository: ReleaseRepositoryRef, cursor: String?): ReleasePage {
             requestedPages += cursor
+            failure?.let { throw it }
             return pages.getValue(cursor)
         }
 
