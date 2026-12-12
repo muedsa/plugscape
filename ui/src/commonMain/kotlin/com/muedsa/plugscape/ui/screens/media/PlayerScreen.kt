@@ -249,9 +249,7 @@ fun PlayerScreen(
             playbackRequest = playbackRequest.atLiveEdge()
             return
         }
-        // TV 按确认时使用播放意图，缓冲期间也能暂停并取消自动续播。
-        val playing = if (isTv) latest.playWhenReady else latest.playing
-        if (playing) controller.pause() else controller.play()
+        if (latest.shouldPauseOnToggle(isTv)) controller.pause() else controller.play()
     }
 
     fun openAddressDialog() {
@@ -690,11 +688,10 @@ fun PlayerScreen(
                             onClick = ::performPlaybackAction,
                             enabled = playEnabled,
                         ) {
-                            val playing = if (isTv) state.playWhenReady else state.playing
                             Text(
                                 when {
                                     live -> "同步直播"
-                                    playing -> "暂停"
+                                    state.shouldPauseOnToggle(isTv) -> "暂停"
                                     else -> "播放"
                                 },
                             )
@@ -895,6 +892,10 @@ private const val MaxReconnectAttempts = 2
 
 private fun PlayerState.seekableDurationMs(): Long? = durationMs?.takeIf { seekable && error == null && it > 0L }
 
+/** 缓冲时画面可能还没开始播放。按钮文案和点击行为都要允许用户取消缓冲结束后的自动播放。 */
+internal fun PlayerState.shouldPauseOnToggle(isTv: Boolean): Boolean =
+    if (isTv || buffering) playWhenReady else playing
+
 private data class PlaybackCheckpoint(val positionMs: Long, val durationMs: Long?, val ended: Boolean)
 
 /** 每次载入固定本次地址和起点。attempt 区分同一地址的重试。 */
@@ -915,12 +916,9 @@ internal data class PlaybackLoadRequest(
             // 坏地址可能尚未起播，改用备用地址时仍从这一轮请求的续播位置开始。
             else -> startPositionMs
         },
-        playWhenReady = when {
-            previous.error != null || previous.ended -> true
-            previous.started -> previous.playing || previous.buffering
-            previous.seekable && !previous.buffering -> previous.playing
-            else -> playWhenReady
-        },
+        // 手动重试或播完后换地址会重新起播。正常换地址始终沿用最新播放意图，
+        // 首次加载和中途缓冲时，用户都可能已经改变了本次载入时的选择。
+        playWhenReady = previous.error != null || previous.ended || previous.playWhenReady,
         attempt = attempt + 1,
         // Media3 解析得到的直播状态随同一地址的重试保留，切换地址后由播放器重新识别。
         knownLive = index == addressIndex && (knownLive || previous.live),
