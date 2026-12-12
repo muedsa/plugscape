@@ -92,6 +92,38 @@ class PluginNativeBridgeTest {
     }
 
     @Test
+    fun `Big5 支持插件显式编解码和按 HTTP 响应头自动解码`() = runBlocking {
+        // 固定「測試」的 Big5 字节，避免编码和解码同时误用其他字符集时往返测试仍能通过。
+        val engine = MockEngine {
+            respond(
+                byteArrayOf(0xb4.toByte(), 0xfa.toByte(), 0xb8.toByte(), 0xd5.toByte()),
+                headers = headersOf(HttpHeaders.ContentType, "text/plain; charset=Big5"),
+            )
+        }
+        try {
+            val result = invoke(
+                """
+                import { codec, defineSource, http } from "@plugscape/sdk";
+
+                export default defineSource({
+                  async search() {
+                    const bytes = await codec.encodeText("測試", "big5", { fatal: true });
+                    const decoded = await codec.decodeText(bytes, "big5", { fatal: true });
+                    const response = await http.fetch("https://example.test/text", { charset: "auto" });
+                    return { encoded: bytes.toHex(), decoded, auto: response.text };
+                  },
+                });
+                """.trimIndent(),
+                httpClientFactory = { HttpClient(engine) },
+                permissions = setOf(PluginPermission.NETWORK),
+            )
+            assertJson("""{"encoded":"b4fab8d5","decoded":"測試","auto":"測試"}""", result)
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test
     fun `按最终地址和响应字符集提取嵌套 DOM 并释放文档句柄`() = runBlocking {
         val html = """
             <main>

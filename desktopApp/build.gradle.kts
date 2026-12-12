@@ -1,5 +1,7 @@
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+import org.jetbrains.compose.desktop.application.tasks.AbstractJLinkTask
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.kotlinJvm)
@@ -76,6 +78,20 @@ if (isWindows) {
     }
 }
 
+// Compose 会移除镜像中的 java 命令。直接检查 jlink 生成的模块清单，
+// 避免构建机完整 JDK 的字符集支持掩盖安装包缺少 Big5 的问题。
+tasks.withType<AbstractJLinkTask>().configureEach {
+    val releaseFile = destinationDir.file("release")
+    doLast {
+        val metadata = Properties()
+        releaseFile.get().asFile.inputStream().use { metadata.load(it) }
+        val imageModules = metadata.getProperty("MODULES").orEmpty().trim('"').split(' ')
+        check("jdk.charsets" in imageModules) {
+            "桌面运行镜像缺少 jdk.charsets，插件无法使用 Big5 编解码。"
+        }
+    }
+}
+
 compose.desktop {
     application {
         mainClass = "com.muedsa.plugscape.MainKt"
@@ -96,8 +112,8 @@ compose.desktop {
             packageVersion = appVersion
             vendor = "MUEDSA"
             if (isWindows) appResourcesRootDir.set(desktopResources)
-            // 运行镜像保留媒体转发、JDBC、本地日志和 JNA 所需的模块。
-            modules("jdk.httpserver", "java.net.http", "java.sql", "java.logging", "jdk.unsupported")
+            // Big5 由 jdk.charsets 提供。插件按名称动态选择编码，静态依赖分析无法推断此模块。
+            modules("jdk.httpserver", "java.net.http", "java.sql", "java.logging", "jdk.unsupported", "jdk.charsets")
 
             // Linux 安装包和 Compose 窗口共用 PNG，其他安装包使用平台的多尺寸图标。
             linux {
