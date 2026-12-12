@@ -2,8 +2,11 @@ package com.muedsa.plugscape.plugin.runtime
 
 import com.muedsa.plugscape.core.InstalledPlugin
 import com.muedsa.plugscape.core.PluginExecutionSettings
+import com.muedsa.plugscape.core.PluginInstallation
+import com.muedsa.plugscape.core.PluginInventory
 import com.muedsa.plugscape.core.PluginManager
 import com.muedsa.plugscape.core.SourceHealth
+import com.muedsa.plugscape.core.UnavailablePlugin
 import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.plugin.api.PluginError
@@ -21,6 +24,7 @@ import com.muedsa.plugscape.plugin.runtime.install.checkPackagePath
 import com.muedsa.plugscape.plugin.runtime.install.packageRelativePath
 import com.muedsa.plugscape.plugin.runtime.storage.FilePluginDataStore
 import io.ktor.client.HttpClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -60,18 +64,15 @@ class DefaultPluginManager(
         verify = { record -> verify(record) },
     )
 
-    override fun installed(): List<InstalledPlugin> = store.all()
-        .filter { it.status == VersionStatus.ACTIVE }
-        .mapNotNull(::readInstalled)
+    /** 只按激活记录列出一次。坏包不回退执行历史版本，也不因清单读取失败而丢失管理入口。 */
+    fun inventory(): PluginInventory = PluginInventory(
+        store.all().filter { it.status == VersionStatus.ACTIVE }.map(::readInstallation),
+    )
+
+    override fun installed(): List<InstalledPlugin> = inventory().installed
 
     override fun installed(pluginId: String): InstalledPlugin? =
-        activeRecord(pluginId)?.let(::readInstalled)
-
-    private fun readInstalled(record: PluginVersionRecord): InstalledPlugin? =
-        runCatching { toInstalled(record) }
-            .onFailure { failure ->
-                logFailure("Plugin/${record.pluginId}", failure) { "读取已安装版本 ${record.version} 的清单或状态失败" }
-            }.getOrNull()
+        activeRecord(pluginId)?.let(::readInstallation) as? InstalledPlugin
 
     suspend fun installFromDirectory(sourceDir: String): InstalledPlugin {
         val outcome = installer.installDirectory(sourceDir)
@@ -127,6 +128,14 @@ class DefaultPluginManager(
     override suspend fun setGlobalSearch(pluginId: String, enabled: Boolean) =
         setDisabledFlag(pluginId, GLOBAL_SEARCH_DISABLED_KEY, disabled = !enabled)
 
+    /** 无法确认用户先前的选择时默认关闭两个开关。保留插件配置、登录状态和媒体库。 */
+    suspend fun recoverPluginState(pluginId: String) = stateLock.withLock {
+        if (activeRecord(pluginId) == null) return@withLock
+        pluginState.recoverInvalidSnapshot(
+            pluginId, mapOf(DISABLED_KEY to "true", GLOBAL_SEARCH_DISABLED_KEY to "true"),
+        )
+    }
+
     /** 只记录用户关闭的状态。与卸载共用锁，避免删除后到达的写入重建插件状态。 */
     private suspend fun setDisabledFlag(pluginId: String, key: String, disabled: Boolean) {
         stateLock.withLock {
@@ -144,13 +153,33 @@ class DefaultPluginManager(
     private fun activeRecord(pluginId: String): PluginVersionRecord? = store.all()
         .firstOrNull { it.pluginId == pluginId && it.status == VersionStatus.ACTIVE }
 
-    private fun toInstalled(record: PluginVersionRecord): InstalledPlugin {
-        val directory = installer.installedDirectory(record.pluginId, record.installPath)
-        val manifest = readManifest(directory)
-        check(manifest.id == record.pluginId) { "安装记录与插件清单 ID 不一致" }
-        // 升级宿主后，版本仓库里可能还有早期 API 的记录。加载前再验证清单版本。
-        check(PluginApiVersion.supports(manifest.apiVersion)) { "不支持插件 API ${manifest.apiVersion}" }
-        val state = pluginState.readSnapshot(record.pluginId)
+    private fun readInstallation(record: PluginVersionRecord): PluginInstallation {
+        val directory: Path
+        val manifest: PluginManifest
+        var displayName = record.pluginId
+        try {
+            directory = installer.installedDirectory(record.pluginId, record.installPath)
+            manifest = readManifest(directory)
+            check(manifest.id == record.pluginId && manifest.version == record.version) { "安装记录与插件清单不一致" }
+            displayName = manifest.name.ifBlank { record.pluginId }
+            // 与安装阶段共用清单、API 及入口路径检查，不为列出插件执行 JS 或重新计算整包哈希。
+            PluginManifestValidator.validate(manifest, directory, fileSystem)
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            logFailure("Plugin/${record.pluginId}", error) { "无法加载已安装版本 ${record.version}" }
+            val reason = if (error is InstallException && error.code == InstallErrorCode.UNSUPPORTED_API) {
+                UnavailablePlugin.Reason.UNSUPPORTED_API
+            } else UnavailablePlugin.Reason.PACKAGE
+            // 损坏的清单可能指向另一个插件，管理操作只能信任仓库里的身份。
+            return UnavailablePlugin(record.pluginId, record.version, reason, displayName)
+        }
+        val state = try {
+            pluginState.readSnapshot(record.pluginId)
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            logFailure("Plugin/${record.pluginId}", error) { "无法读取插件启用和搜索状态" }
+            return UnavailablePlugin(record.pluginId, record.version, UnavailablePlugin.Reason.STATE, displayName)
+        }
         val enabled = state[DISABLED_KEY] != "true"
         return InstalledPlugin(
             manifest = manifest,
@@ -244,7 +273,15 @@ class DefaultPluginManager(
 
     /** 从本次安装返回的版本读取清单，避免把另一轮安装激活的版本显示为本次结果。 */
     internal fun installedFromOutcome(outcome: InstallOutcome): InstalledPlugin = when (outcome) {
-        is InstallOutcome.Success -> toInstalled(outcome.record)
+        is InstallOutcome.Success -> when (val entry = readInstallation(outcome.record)) {
+            is InstalledPlugin -> entry
+            is UnavailablePlugin -> throw InstallException(
+                InstallErrorCode.IO,
+                if (entry.reason == UnavailablePlugin.Reason.STATE) {
+                    "插件文件已安装，但无法读取开关状态。请在插件源中选择“重置开关”。"
+                } else "无法读取已安装的插件，请到插件源中查看并处理。",
+            )
+        }
         is InstallOutcome.Failure -> throw InstallException(outcome.code, outcome.message)
     }
 

@@ -84,6 +84,7 @@ class PluginInstaller(
         sourceRef: String? = null,
         expectedUpdate: PluginUpdateTarget? = null,
         npmOrigin: NpmOrigin? = null,
+        expectedPluginId: String? = null,
         onProgress: PluginInstallProgressListener = {},
     ): InstallOutcome = withStaging("目录", expectedUpdate) { staging ->
         onProgress(PluginInstallProgress.PreparingPackage)
@@ -96,7 +97,7 @@ class PluginInstaller(
         val root = findPackageRoot(raw)
         installFromRoot(
             root, expectedSha256, sourceUrl, sourceRef, expectedUpdate,
-            npmOrigin = npmOrigin, onProgress = onProgress,
+            expectedPluginId = expectedPluginId, npmOrigin = npmOrigin, onProgress = onProgress,
         )
     }
 
@@ -154,7 +155,7 @@ class PluginInstaller(
             )
         }
         if (expectedPluginId != null && manifest.id != expectedPluginId) {
-            throw InstallException(InstallErrorCode.UPDATE_TARGET_MISMATCH, "所选附件的插件 ID 与 $expectedPluginId 不一致")
+            throw InstallException(InstallErrorCode.UPDATE_TARGET_MISMATCH, "所选安装包的插件 ID 与 $expectedPluginId 不一致")
         }
 
         val bundleHash = hasher.hash(packageRoot)
@@ -222,17 +223,20 @@ class PluginInstaller(
             releaseOrigin = releaseOrigin ?: existing?.releaseOrigin?.takeIf { keepSource },
             npmOrigin = npmOrigin ?: existing?.npmOrigin?.takeIf { keepSource },
         )
+        // 只有激活记录、完整哈希和宿主推导的目录都匹配时，才允许用原包修复损坏的内容。
+        // 同名的未知目录、未激活的历史目录和路径链接仍按原规则拒绝覆盖。
+        val current = existing?.takeIf { it.status == VersionStatus.ACTIVE && it.installPath.toPath() == target }
         if (targetMetadata != null) {
             fileSystem.checkPackagePath(target)
-            // 进程可能在移动包后、写记录前退出。只接管与本次完整哈希相符的目录。
-            if (!targetMetadata.isDirectory || hasher.hash(target) != bundleHash) {
+            val intact = targetMetadata.isDirectory && hasher.hash(target) == bundleHash
+            if (!targetMetadata.isDirectory || (!intact && current == null)) {
                 throw InstallException(InstallErrorCode.VERSION_CONFLICT, "different bundle at install path: $target")
             }
-            if (existing?.status == VersionStatus.ACTIVE && existing.installPath.toPath() == target) {
-                if (releaseOrigin == null && npmOrigin == null) return InstallOutcome.Success(existing)
+            if (intact && current != null) {
+                if (releaseOrigin == null && npmOrigin == null) return InstallOutcome.Success(current)
                 // 相同包的入口已经校验过。仅提交新来源，沿用安装目录和安装时间。
-                val rebound = record.copy(installedAt = existing.installedAt)
-                if (rebound != existing) {
+                val rebound = record.copy(installedAt = current.installedAt)
+                if (rebound != current) {
                     currentCoroutineContext().ensureActive()
                     store.upsert(rebound)
                 }
@@ -244,21 +248,27 @@ class PluginInstaller(
         currentCoroutineContext().ensureActive()
         // 入口脚本可能耗时较长，解包与清单校验结束后单独报告这一步。
         onProgress(PluginInstallProgress.ActivatingPlugin)
-        val moved = targetMetadata == null
-        if (moved) fileSystem.atomicMove(packageRoot, target)
+        // 修复时数据库已经指向 target，先在独立目录验证，避免内容调用看到未通过校验的入口。
+        val candidate = if (current != null) temporaryInstallPath(versionsDir.toString(), "repair", "") else target
+        val moved = targetMetadata == null || current != null
+        if (moved) fileSystem.atomicMove(packageRoot, candidate)
 
         try {
-            if (verify != null && !verify(record)) {
+            if (verify != null && !verify(record.copy(installPath = candidate.toString()))) {
                 throw InstallException(
                     InstallErrorCode.VERIFY_FAILED,
                     "plugin entry failed validation",
                 )
             }
             currentCoroutineContext().ensureActive()
-            store.activate(record)
+            if (current != null) {
+                replaceActivePackage(record, candidate, target, targetMetadata != null)
+            } else {
+                store.activate(record)
+            }
         } catch (error: Throwable) {
             // 仓库事务失败会保留旧激活版本。已有目录可能仍在被使用，只清理本次移入的包。
-            if (moved) runCatching { fileSystem.deleteRecursively(target, mustExist = false) }
+            if (moved) runCatching { fileSystem.deleteRecursively(candidate, mustExist = false) }
             throw error
         }
 
@@ -266,6 +276,26 @@ class PluginInstaller(
         prune(record, versionsDir)
         Logger.i(tag = "Plugscape/PluginInstall") { "已安装插件 ${record.pluginId} ${record.version}" }
         return InstallOutcome.Success(record)
+    }
+
+    /** 仅替换已校验的包文件，用户数据在版本目录之外。提交失败时先撤回新包，再还原原目录。 */
+    private fun replaceActivePackage(record: PluginVersionRecord, candidate: Path, target: Path, hasOld: Boolean) {
+        val backup = if (hasOld) temporaryInstallPath(target.parent!!.toString(), "damaged", "") else null
+        if (backup != null) fileSystem.atomicMove(target, backup)
+        try {
+            fileSystem.atomicMove(candidate, target)
+            try {
+                store.activate(record)
+            } catch (error: Throwable) {
+                fileSystem.atomicMove(target, candidate)
+                throw error
+            }
+        } catch (error: Throwable) {
+            if (backup != null) fileSystem.atomicMove(backup, target)
+            throw error
+        }
+        if (backup != null) runCatching { fileSystem.deleteRecursively(backup) }
+            .onFailure { logFailure("PluginInstall", it) { "清理插件 ${record.pluginId} 的损坏目录失败" } }
     }
 
     private fun prune(active: PluginVersionRecord, versionsDir: Path) {

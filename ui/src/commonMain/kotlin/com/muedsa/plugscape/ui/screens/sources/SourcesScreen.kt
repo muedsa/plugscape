@@ -48,7 +48,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.muedsa.plugscape.core.InstalledPlugin
+import com.muedsa.plugscape.core.PluginInstallation
 import com.muedsa.plugscape.core.SourceHealth
+import com.muedsa.plugscape.core.UnavailablePlugin
 import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.ui.components.CompactPagePadding
@@ -63,7 +65,7 @@ private data class SourceManagementTarget(val pluginId: String, val fromMore: Bo
 /** 插件卡片用于进入插件，管理操作从独立弹层交给宿主。 */
 @Composable
 internal fun ColumnScope.SourcesScreen(
-    sources: List<InstalledPlugin>,
+    sources: List<PluginInstallation>,
     updateVersions: Map<String, String>,
     checkingUpdates: Boolean,
     updateMessage: String?,
@@ -71,7 +73,9 @@ internal fun ColumnScope.SourcesScreen(
     onToggleSource: (String, Boolean) -> Unit,
     onToggleSourceGlobalSearch: ((String, Boolean) -> Unit)?,
     onOpenSource: (String) -> Unit,
-    onRemoveSource: (suspend (InstalledPlugin) -> Unit)?,
+    onRemoveSource: (suspend (PluginInstallation) -> Unit)?,
+    onRecoverSourceState: (suspend (String) -> Unit)?,
+    onReinstall: ((String) -> Unit)?,
     onCheckUpdates: () -> Unit,
     onInstall: (() -> Unit)?,
     onUpdateSource: ((String) -> Unit)?,
@@ -84,7 +88,7 @@ internal fun ColumnScope.SourcesScreen(
     var restoreHeaderFocus by remember { mutableStateOf(false) }
     var managing by remember { mutableStateOf<SourceManagementTarget?>(null) }
     var restoreSourceFocus by remember { mutableStateOf<SourceManagementTarget?>(null) }
-    var removal by remember { mutableStateOf<InstalledPlugin?>(null) }
+    var removal by remember { mutableStateOf<PluginInstallation?>(null) }
     var removing by remember { mutableStateOf(false) }
     var removalFailed by remember { mutableStateOf(false) }
 
@@ -154,8 +158,8 @@ internal fun ColumnScope.SourcesScreen(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            items(sources, key = { it.manifest.id }) { source ->
-                val pluginId = source.manifest.id
+            items(sources, key = { it.pluginId }) { source ->
+                val pluginId = source.pluginId
                 val restoreTarget = restoreSourceFocus?.takeIf { it.pluginId == pluginId }
                 val restoreModifier = if (restoreTarget != null) {
                     val requester = remember { FocusRequester() }
@@ -164,13 +168,13 @@ internal fun ColumnScope.SourcesScreen(
 
                 SourceRow(
                     source = source,
-                    hasUpdate = updateVersions[pluginId] != null,
+                    hasUpdate = source is InstalledPlugin && updateVersions[pluginId] != null,
                     isTv = isTv,
                     compact = compact,
                     cardFocus = if (restoreTarget?.fromMore == false) restoreModifier else Modifier,
                     moreFocus = if (restoreTarget?.fromMore == true) restoreModifier else Modifier,
                     onOpen = {
-                        if (source.enabled) onOpenSource(pluginId)
+                        if (source is InstalledPlugin && source.enabled) onOpenSource(pluginId)
                         else openManagement(pluginId, fromMore = false)
                     },
                     onManage = { openManagement(pluginId, fromMore = true) },
@@ -189,9 +193,9 @@ internal fun ColumnScope.SourcesScreen(
     }
 
     // 只记住打开的是哪个插件，弹层随保存结果读取最新的启用状态和搜索偏好。
-    val managedSource = managing?.let { target -> sources.firstOrNull { it.manifest.id == target.pluginId } }
+    val managedSource = managing?.let { target -> sources.firstOrNull { it.pluginId == target.pluginId } }
     if (managedSource != null && removal == null) {
-        val pluginId = managedSource.manifest.id
+        val pluginId = managedSource.pluginId
         val updateVersion = updateVersions[pluginId]
         SourceManagementDialog(
             source = managedSource,
@@ -199,8 +203,15 @@ internal fun ColumnScope.SourcesScreen(
             isTv = isTv,
             onToggle = { enabled -> onToggleSource(pluginId, enabled) },
             onToggleGlobalSearch = onToggleSourceGlobalSearch
-                ?.takeIf { managedSource.manifest.capabilities.globalSearch }
+                ?.takeIf { managedSource is InstalledPlugin && managedSource.manifest.capabilities.globalSearch }
                 ?.let { toggle -> { enabled -> toggle(pluginId, enabled) } },
+            onRecoverState = onRecoverSourceState,
+            onReinstall = onReinstall?.let { reinstall ->
+                {
+                    closeManagement()
+                    reinstall(pluginId)
+                }
+            },
             onUpdate = onUpdateSource?.takeIf { updateVersion != null }?.let { update ->
                 {
                     closeManagement()
@@ -233,7 +244,7 @@ internal fun ColumnScope.SourcesScreen(
             title = { Text("删除插件？") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("将删除「${selected.manifest.name}」的所有版本，并清理插件设置、登录数据、收藏、观看记录和首页订阅。")
+                    Text("将删除「${selected.name}」的所有版本，并清理插件设置、登录数据、收藏、观看记录和首页订阅。")
                     if (removalFailed) Text("清理未完成，请重试。", color = MaterialTheme.colorScheme.error)
                 }
             },
@@ -254,7 +265,7 @@ internal fun ColumnScope.SourcesScreen(
                                         // 目标卡片已经移除，TV 将焦点交给页面顶部的可用操作。
                                         restoreHeaderFocus = isTv
                                     }.onFailure { error ->
-                                        logFailure("Plugin/${selected.manifest.id}", error) { "删除插件失败" }
+                                        logFailure("Plugin/${selected.pluginId}", error) { "删除插件失败" }
                                         removalFailed = true
                                         focusCancel = isTv
                                     }
@@ -280,7 +291,7 @@ internal fun ColumnScope.SourcesScreen(
 
 @Composable
 private fun SourceRow(
-    source: InstalledPlugin,
+    source: PluginInstallation,
     hasUpdate: Boolean,
     isTv: Boolean,
     compact: Boolean,
@@ -290,7 +301,10 @@ private fun SourceRow(
     onManage: () -> Unit,
 ) {
     val shape = MaterialTheme.shapes.medium
-    val health = if (source.enabled) source.health else SourceHealth.DISABLED
+    val health = when (source) {
+        is InstalledPlugin -> if (source.enabled) source.health else SourceHealth.DISABLED
+        is UnavailablePlugin -> SourceHealth.UNAVAILABLE
+    }
     Card(modifier = Modifier.fillMaxWidth(), shape = shape) {
         // 主体和管理入口是同一行的两个焦点，状态文字随主体一起阅读。
         Row(
@@ -311,7 +325,7 @@ private fun SourceRow(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = source.manifest.name,
+                        text = source.name,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -348,7 +362,7 @@ private fun SourceRow(
             }
             IconButton(onClick = onManage, modifier = Modifier.rememberTvFocus(isTv).then(moreFocus)) {
                 val color = LocalContentColor.current
-                Canvas(Modifier.size(24.dp).semantics { contentDescription = "管理 ${source.manifest.name}" }) {
+                Canvas(Modifier.size(24.dp).semantics { contentDescription = "管理 ${source.name}" }) {
                     for (dot in -1..1) {
                         drawCircle(color, radius = 1.6.dp.toPx(), center = center.copy(x = center.x + dot * 6.dp.toPx()))
                     }
@@ -360,64 +374,110 @@ private fun SourceRow(
 
 @Composable
 private fun SourceManagementDialog(
-    source: InstalledPlugin,
+    source: PluginInstallation,
     updateVersion: String?,
     isTv: Boolean,
     onToggle: (Boolean) -> Unit,
     onToggleGlobalSearch: ((Boolean) -> Unit)?,
+    onRecoverState: (suspend (String) -> Unit)?,
+    onReinstall: (() -> Unit)?,
     onUpdate: (() -> Unit)?,
     onRebind: (() -> Unit)?,
     onRemove: (() -> Unit)?,
     removeEnabled: Boolean,
     onDismiss: () -> Unit,
 ) {
-    val enabledRequester = remember { FocusRequester() }
-    var focusEnabled by remember(isTv) { mutableStateOf(isTv) }
+    val scope = rememberCoroutineScope()
+    var recovering by remember { mutableStateOf(false) }
+    var recoveryFailed by remember(source) { mutableStateOf(false) }
+    val primaryRequester = remember { FocusRequester() }
+    var focusPrimary by remember(isTv, source is UnavailablePlugin) { mutableStateOf(isTv) }
+    val primaryFocus = if (focusPrimary) {
+        Modifier.requestFocusOnPlacement(primaryRequester) { focusPrimary = false }
+    } else Modifier
+
+    fun recoverState() {
+        if (recovering || onRecoverState == null) return
+        recovering = true
+        recoveryFailed = false
+        scope.launch {
+            try {
+                runCatchingCancellable { onRecoverState(source.pluginId) }.onFailure { error ->
+                    logFailure("Plugin/${source.pluginId}", error) { "重置插件开关失败" }
+                    recoveryFailed = true
+                    focusPrimary = isTv
+                }
+            } finally {
+                recovering = false
+            }
+        }
+    }
+
     AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(source.manifest.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        onDismissRequest = { if (!recovering) onDismiss() },
+        title = {
+            val title = if (source is UnavailablePlugin && source.name == source.pluginId) "插件不可用" else source.name
+            Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        },
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = "${source.manifest.id} · v${source.version}",
+                    text = "${source.pluginId} · v${source.version}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                ManagementSwitch(
-                    label = "启用插件",
-                    checked = source.enabled,
-                    onCheckedChange = onToggle,
-                    modifier = if (focusEnabled) {
-                        Modifier.requestFocusOnPlacement(enabledRequester) { focusEnabled = false }
-                    } else Modifier,
-                )
-                if (onToggleGlobalSearch != null) {
-                    ManagementSwitch("参与聚合搜索", source.globalSearch, onToggleGlobalSearch)
-                }
-                if (onUpdate != null) {
-                    OutlinedButton(onClick = onUpdate, modifier = Modifier.fillMaxWidth()) {
-                        Text(updateVersion?.takeIf(String::isNotBlank)?.let { "更新至 $it" } ?: "更新插件")
+                if (source is InstalledPlugin) {
+                    ManagementSwitch("启用插件", source.enabled, onToggle, primaryFocus)
+                    if (onToggleGlobalSearch != null) {
+                        ManagementSwitch("参与聚合搜索", source.globalSearch, onToggleGlobalSearch)
                     }
-                }
-                if (onRebind != null) {
-                    OutlinedButton(onClick = onRebind, modifier = Modifier.fillMaxWidth()) {
-                        Text("绑定发布来源")
+                    if (onUpdate != null) {
+                        OutlinedButton(onClick = onUpdate, modifier = Modifier.fillMaxWidth()) {
+                            Text(updateVersion?.takeIf(String::isNotBlank)?.let { "更新至 $it" } ?: "更新插件")
+                        }
+                    }
+                    if (onRebind != null) {
+                        OutlinedButton(onClick = onRebind, modifier = Modifier.fillMaxWidth()) {
+                            Text("绑定发布来源")
+                        }
+                    }
+                } else if (source is UnavailablePlugin) {
+                    // 异常记录不提供运行、启用或更新入口。TV 默认落在非破坏性操作上。
+                    Text(
+                        when (source.reason) {
+                            UnavailablePlugin.Reason.PACKAGE -> "插件文件缺失或损坏，请重新安装。"
+                            UnavailablePlugin.Reason.UNSUPPORTED_API -> "此版本与当前应用不兼容，请安装兼容版本。"
+                            UnavailablePlugin.Reason.STATE -> "无法读取插件开关。重置后插件和聚合搜索均关闭，其他数据保留。"
+                        },
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    if (source.reason == UnavailablePlugin.Reason.STATE && onRecoverState != null) {
+                        OutlinedButton(
+                            onClick = ::recoverState,
+                            enabled = !recovering,
+                            modifier = Modifier.fillMaxWidth().then(primaryFocus),
+                        ) { Text(if (recovering) "重置中…" else "重置开关") }
+                        if (recoveryFailed) Text("重置失败，请重试。", color = MaterialTheme.colorScheme.error)
+                    } else if (onReinstall != null) {
+                        OutlinedButton(onClick = onReinstall, modifier = Modifier.fillMaxWidth().then(primaryFocus)) {
+                            Text("重新安装")
+                        }
                     }
                 }
                 if (onRemove != null) {
                     TextButton(
                         onClick = onRemove,
-                        enabled = removeEnabled,
+                        enabled = removeEnabled && !recovering,
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     ) { Text("删除插件") }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        confirmButton = { TextButton(onClick = onDismiss, enabled = !recovering) { Text("关闭") } },
     )
 }
 

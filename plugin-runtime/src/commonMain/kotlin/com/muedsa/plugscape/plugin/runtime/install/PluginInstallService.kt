@@ -27,11 +27,20 @@ class PluginInstallService(
 ) {
     private val installer = manager.installer()
 
-    suspend fun installZip(path: String, onProgress: PluginInstallProgressListener): InstalledPlugin = install {
-        installer.installZip(path, onProgress = onProgress)
+    /** 从异常卡片发起的重装必须在激活前核对 ID。普通安装及外部打开 ZIP 不绑定目标。 */
+    suspend fun installZip(
+        path: String,
+        expectedPluginId: String? = null,
+        onProgress: PluginInstallProgressListener,
+    ): InstalledPlugin = install {
+        installer.installZip(path, expectedPluginId = expectedPluginId, onProgress = onProgress)
     }
 
-    suspend fun installUrl(rawUrl: String, onProgress: PluginInstallProgressListener): InstalledPlugin = install {
+    suspend fun installUrl(
+        rawUrl: String,
+        expectedPluginId: String? = null,
+        onProgress: PluginInstallProgressListener,
+    ): InstalledPlugin = install {
         val url = rawUrl.trim()
         if (!url.startsWith("https://")) {
             throw InstallException(InstallErrorCode.IO, "仅支持 HTTPS 的插件 ZIP URL")
@@ -45,7 +54,8 @@ class PluginInstallService(
         val zip = temporaryInstallPath(cacheDir, "url", ".zip")
         try {
             when (val download = downloader.download(url, zip.toString(), onProgress)) {
-                is PackageDownloadResult.Success -> installer.installZip(download.path, onProgress = onProgress)
+                is PackageDownloadResult.Success ->
+                    installer.installZip(download.path, expectedPluginId = expectedPluginId, onProgress = onProgress)
                 is PackageDownloadResult.Failure -> InstallOutcome.Failure(download.code, "下载失败：${download.message}")
             }
         } finally {
@@ -69,10 +79,13 @@ class PluginInstallService(
     suspend fun installNpm(
         packageName: String,
         version: String?,
+        expectedPluginId: String? = null,
         onProgress: PluginInstallProgressListener,
     ): InstalledPlugin = install {
         // 直接下载所选 registry 返回的 tarball，避免把 npm 安装请求交给 GitHub 代理。
-        npmInstaller(PluginPackageDownloader(client)).install(packageName, resolveNpmInstallRegistry(), version, onProgress)
+        npmInstaller(PluginPackageDownloader(client)).install(
+            packageName, resolveNpmInstallRegistry(), version, expectedPluginId, onProgress,
+        )
     }
 
     suspend fun installUpdate(

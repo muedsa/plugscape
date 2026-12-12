@@ -157,22 +157,25 @@ class MainActivity : ComponentActivity() {
             }
             val scope = rememberCoroutineScope()
             val settings by settingsState.collectAsState()
-            var sources by remember { mutableStateOf(manager.installed()) }
-            var updates by remember { mutableStateOf(coordinator.availableUpdates(sources, settingsState.value.allowBetaUpdates)) }
+            var inventory by remember { mutableStateOf(manager.inventory()) }
+            var updates by remember {
+                mutableStateOf(coordinator.availableUpdates(inventory.installed, settingsState.value.allowBetaUpdates))
+            }
             var checksInProgress by remember { mutableIntStateOf(0) }
             var message by remember { mutableStateOf<String?>(null) }
 
             fun refreshUpdates() {
-                updates = coordinator.availableUpdates(sources, settingsState.value.allowBetaUpdates)
+                updates = coordinator.availableUpdates(inventory.installed, settingsState.value.allowBetaUpdates)
             }
 
             fun refresh() {
-                sources = manager.installed()
+                inventory = manager.inventory()
                 refreshUpdates()
             }
 
             suspend fun refreshAfterInstall(install: suspend () -> InstalledPlugin): InstalledPlugin =
-                install().also { refresh() }
+                // 重装可能已恢复包文件，但开关快照仍损坏。失败时也刷新管理页，显示剩余的修复操作。
+                runCatchingCancellable { install() }.also { refresh() }.getOrThrow()
 
             fun updateSettings(update: AppSettings.() -> AppSettings) {
                 val current = settingsState.value
@@ -234,7 +237,7 @@ class MainActivity : ComponentActivity() {
             val searchCoordinator = remember(contentService) {
                 SearchCoordinator(manager, contentService, timeout = execution.timeout)
             }
-            LaunchedEffect(contentService, sources) { contentService.releaseInactiveSessions() }
+            LaunchedEffect(contentService, inventory) { contentService.releaseInactiveSessions() }
             LaunchedEffect(contentService) {
                 try {
                     awaitCancellation()
@@ -249,12 +252,16 @@ class MainActivity : ComponentActivity() {
             }
 
             /** 文件选择与外部打开共用同一个 URI 读取过程。每次重试使用新的临时文件。 */
-            suspend fun installPluginZip(uri: Uri, onProgress: PluginInstallProgressListener): InstalledPlugin =
+            suspend fun installPluginZip(
+                uri: Uri,
+                expectedPluginId: String?,
+                onProgress: PluginInstallProgressListener,
+            ): InstalledPlugin =
                 runCatchingCancellable {
                     refreshAfterInstall {
                         contentResolver.withPluginZip(uri, cacheDir) { file ->
                             onProgress(PluginInstallProgress.PreparingPackage)
-                            installer.installZip(file.absolutePath, onProgress)
+                            installer.installZip(file.absolutePath, expectedPluginId, onProgress)
                         }
                     }
                 }.onFailure { error ->
@@ -266,7 +273,7 @@ class MainActivity : ComponentActivity() {
                 ActivityResultContracts.OpenDocument(),
             ) { uri ->
                 if (uri != null) pickedZip = PluginZipImport(
-                    install = { progress -> installPluginZip(uri, progress) },
+                    install = { pluginId, progress -> installPluginZip(uri, pluginId, progress) },
                     onHandled = { pickedZip = null },
                 )
             }
@@ -274,7 +281,7 @@ class MainActivity : ComponentActivity() {
             val openedZip = remember(openedUri) {
                 openedUri?.let { uri ->
                     PluginZipImport(
-                        install = { progress -> installPluginZip(uri, progress) },
+                        install = { pluginId, progress -> installPluginZip(uri, pluginId, progress) },
                         onHandled = { if (pendingPluginZip == uri) pendingPluginZip = null },
                         requiresConfirmation = true,
                     )
@@ -286,7 +293,7 @@ class MainActivity : ComponentActivity() {
                 favoriteStore = favoriteStore,
                 isTv = isTv,
                 phoneTextInput = if (isTv) rememberPhoneTextInput(this@MainActivity) else null,
-                sources = sources,
+                inventory = inventory,
                 updateVersions = updates.mapValues { it.value.latestVersion.orEmpty() },
                 releaseUpdatesNeedingAsset = updates.mapNotNull { (id, update) ->
                     update.releaseToSelect?.let { id to it }
@@ -295,13 +302,17 @@ class MainActivity : ComponentActivity() {
                 updateMessage = message,
                 settings = settings,
                 appUpdater = appUpdater,
+                onRecoverSourceState = { pluginId ->
+                    manager.recoverPluginState(pluginId)
+                    refresh()
+                },
                 onRemoveSource = { source ->
-                    val pluginId = source.manifest.id
+                    val pluginId = source.pluginId
                     uninstaller.uninstall(pluginId, contentService) {
                         withContext(Dispatchers.Main.immediate) { updateSettings { withoutHomePlugin(pluginId) } }
                     }
                     refresh()
-                    message = "已删除 ${source.manifest.name}"
+                    message = "已删除 ${source.name}"
                 },
                 onToggleSource = { pluginId, enabled ->
                     scope.launch {
@@ -333,15 +344,15 @@ class MainActivity : ComponentActivity() {
                     null
                 },
                 pendingPluginZip = pickedZip ?: openedZip,
-                onInstallFromUrl = { url, progress ->
-                    refreshAfterInstall { installer.installUrl(url, progress) }
+                onInstallFromUrl = { url, pluginId, progress ->
+                    refreshAfterInstall { installer.installUrl(url, pluginId, progress) }
                 },
                 releaseCatalog = releases,
                 onInstallRelease = { asset, pluginId, progress ->
                     refreshAfterInstall { installer.installRelease(asset, pluginId, progress) }
                 },
-                onInstallNpm = { packageName, version, progress ->
-                    refreshAfterInstall { installer.installNpm(packageName, version, progress) }
+                onInstallNpm = { packageName, version, pluginId, progress ->
+                    refreshAfterInstall { installer.installNpm(packageName, version, pluginId, progress) }
                 },
                 npmInstallRegistry = installer.resolveNpmInstallRegistry(),
                 onCheckUpdates = {

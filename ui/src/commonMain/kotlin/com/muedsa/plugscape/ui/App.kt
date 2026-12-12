@@ -20,6 +20,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,6 +34,8 @@ import com.muedsa.plugscape.core.FavoriteStore
 import com.muedsa.plugscape.core.InstalledPlugin
 import com.muedsa.plugscape.core.PluginInstallProgress
 import com.muedsa.plugscape.core.PluginInstallProgressListener
+import com.muedsa.plugscape.core.PluginInstallation
+import com.muedsa.plugscape.core.PluginInventory
 import com.muedsa.plugscape.core.PluginReleaseCatalog
 import com.muedsa.plugscape.core.ReleaseAssetRef
 import com.muedsa.plugscape.core.ReleaseRef
@@ -89,7 +93,7 @@ import kotlin.time.Duration.Companion.seconds
 @Composable
 fun App(
     status: String = "准备就绪",
-    sources: List<InstalledPlugin> = emptyList(),
+    inventory: PluginInventory = PluginInventory(),
     updateVersions: Map<String, String> = emptyMap(),
     releaseUpdatesNeedingAsset: Map<String, ReleaseRef> = emptyMap(),
     checkingUpdates: Boolean = false,
@@ -100,10 +104,14 @@ fun App(
     onCheckUpdates: () -> Unit = {},
     onPickPluginZip: (() -> Unit)? = null,
     pendingPluginZip: PluginZipImport? = null,
-    onInstallFromUrl: (suspend (String, PluginInstallProgressListener) -> InstalledPlugin)? = null,
+    onInstallFromUrl: (suspend (
+        url: String, expectedPluginId: String?, progress: PluginInstallProgressListener,
+    ) -> InstalledPlugin)? = null,
     releaseCatalog: PluginReleaseCatalog? = null,
     onInstallRelease: (suspend (ReleaseAssetRef, String?, PluginInstallProgressListener) -> InstalledPlugin)? = null,
-    onInstallNpm: (suspend (String, String?, PluginInstallProgressListener) -> InstalledPlugin)? = null,
+    onInstallNpm: (suspend (
+        packageName: String, version: String?, expectedPluginId: String?, progress: PluginInstallProgressListener,
+    ) -> InstalledPlugin)? = null,
     onUpdateSource: (suspend (String, ReleaseAssetRef?, PluginInstallProgressListener) -> InstalledPlugin)? = null,
     onUpdateSettings: (AppSettings.() -> AppSettings) -> Unit = {},
     sourceGateway: SourceGateway? = null,
@@ -115,11 +123,13 @@ fun App(
     phoneTextInput: PhoneTextInput? = null,
     dandanplayGateway: DandanplayGateway? = null,
     desktopPlaybackConfig: DesktopPlaybackConfig? = null,
-    onRemoveSource: (suspend (InstalledPlugin) -> Unit)? = null,
+    onRemoveSource: (suspend (PluginInstallation) -> Unit)? = null,
+    onRecoverSourceState: (suspend (String) -> Unit)? = null,
     onSetSourceGlobalSearch: (suspend (String, Boolean) -> Unit)? = null,
     npmInstallRegistry: String? = null,
 ) {
     val scope = rememberCoroutineScope()
+    val sources = inventory.installed
     LaunchedEffect(appUpdater, settings.autoCheckAppUpdates) {
         if (appUpdater == null || !settings.autoCheckAppUpdates) return@LaunchedEffect
         // 应用更新与插件调度独立，后台只检查可用版本，随当前宿主生命周期停止。
@@ -144,7 +154,7 @@ fun App(
             }
         }
     }
-    var installRequest by remember { mutableStateOf<InstallRequest?>(null) }
+    var installRequest by rememberSaveable(stateSaver = RepairRequestSaver) { mutableStateOf<InstallRequest?>(null) }
     var installAttempt by remember { mutableStateOf<PluginInstallAttempt?>(null) }
     var stack by remember { mutableStateOf<List<BackStackEntry>>(emptyList()) }
     var tab by remember { mutableStateOf(AppTab.HOME) }
@@ -154,7 +164,7 @@ fun App(
         onPickPluginZip != null || onInstallFromUrl != null || onInstallNpm != null ||
         (releaseCatalog != null && onInstallRelease != null)
     ) {
-        { if (installRequest == null) installRequest = InstallRequest.New }
+        { if (installRequest == null) installRequest = InstallRequest.New() }
     } else {
         null
     }
@@ -204,9 +214,10 @@ fun App(
         if (installAttempt != null) return@LaunchedEffect
         if (zip.requiresConfirmation) {
             if (installRequest == null) installRequest = InstallRequest.OpenedZip(zip)
-        } else if (installRequest == null || installRequest == InstallRequest.New) {
-            installRequest = InstallRequest.New
-            startInstall(PluginInstallProgress.ReadingZip, zip.install)
+        } else if (installRequest == null || installRequest is InstallRequest.New) {
+            val request = installRequest as? InstallRequest.New ?: InstallRequest.New()
+            installRequest = request
+            startInstall(PluginInstallProgress.ReadingZip) { zip.install(request.expectedPluginId, it) }
             zip.onHandled()
         }
     }
@@ -289,7 +300,7 @@ fun App(
                     val content: @Composable ColumnScope.() -> Unit = {
                         when (tab) {
                             AppTab.HOME -> HomeScreen(
-                                sources = sources,
+                                inventory = inventory,
                                 pluginOrder = settings.homePluginOrder,
                                 channelSubscriptions = settings.homeChannelSubscriptions,
                                 watchStore = watchStore.takeIf { sourceGateway != null },
@@ -309,7 +320,7 @@ fun App(
                             )
 
                             AppTab.SOURCES -> SourcesScreen(
-                                sources = sources,
+                                sources = inventory.entries,
                                 updateVersions = updateVersions,
                                 checkingUpdates = checkingUpdates,
                                 updateMessage = updateMessage,
@@ -318,6 +329,10 @@ fun App(
                                 onToggleSourceGlobalSearch = toggleSourceGlobalSearch,
                                 onOpenSource = ::openSource,
                                 onRemoveSource = onRemoveSource,
+                                onRecoverSourceState = onRecoverSourceState,
+                                onReinstall = openInstall?.let {
+                                    { pluginId -> installRequest = InstallRequest.New(pluginId) }
+                                },
                                 onCheckUpdates = onCheckUpdates,
                                 onInstall = openInstall,
                                 onUpdateSource = onUpdateSource?.let { update ->
@@ -475,7 +490,7 @@ fun App(
                         onOpenPlugin = openInstalled,
                         onDismiss = ::dismissInstall,
                         onInstall = {
-                            startInstall(PluginInstallProgress.ReadingZip, request.zip.install)
+                            startInstall(PluginInstallProgress.ReadingZip) { request.zip.install(null, it) }
                             request.zip.onHandled()
                         },
                     )
@@ -493,16 +508,18 @@ fun App(
                     }
 
                     else -> {
-                        val newInstall = request == InstallRequest.New
+                        val newInstall = request as? InstallRequest.New
+                        val repairId = newInstall?.expectedPluginId
                         val rebind = request as? InstallRequest.Rebind
                         val update = request as? InstallRequest.Update
                         InstallPluginDialog(
-                            canPickFile = newInstall && onPickPluginZip != null,
+                            canPickFile = newInstall != null && onPickPluginZip != null,
+                            repairId = repairId,
                             npmRegistry = npmInstallRegistry,
                             isTv = isTv,
                             onPickFile = { onPickPluginZip?.invoke() },
-                            onInstallUrl = onInstallFromUrl?.takeIf { newInstall }?.let { install ->
-                                { url -> startInstall(PluginInstallProgress.Downloading()) { install(url, it) } }
+                            onInstallUrl = onInstallFromUrl?.takeIf { newInstall != null }?.let { install ->
+                                { url -> startInstall(PluginInstallProgress.Downloading()) { install(url, repairId, it) } }
                             },
                             releaseCatalog = releaseCatalog,
                             onInstallRelease = if (update != null) {
@@ -514,13 +531,15 @@ fun App(
                             } else {
                                 onInstallRelease?.let { install ->
                                     { asset ->
-                                        startInstall(PluginInstallProgress.ResolvingPackage) { install(asset, rebind?.pluginId, it) }
+                                        startInstall(PluginInstallProgress.ResolvingPackage) {
+                                            install(asset, rebind?.pluginId ?: repairId, it)
+                                        }
                                     }
                                 }
                             },
-                            onInstallNpm = onInstallNpm?.takeIf { newInstall }?.let { install ->
+                            onInstallNpm = onInstallNpm?.takeIf { newInstall != null }?.let { install ->
                                 { pkg, version ->
-                                    startInstall(PluginInstallProgress.ResolvingPackage) { install(pkg, version, it) }
+                                    startInstall(PluginInstallProgress.ResolvingPackage) { install(pkg, version, repairId, it) }
                                 }
                             },
                             initialRepository = rebind?.repository,
@@ -549,11 +568,18 @@ fun App(
 }
 
 private sealed interface InstallRequest {
-    data object New : InstallRequest
+    /** 从异常记录进入时锁定插件 ID，切换安装来源、返回修改和重试都保留同一目标。 */
+    data class New(val expectedPluginId: String? = null) : InstallRequest
     data class Rebind(val pluginId: String, val repository: ReleaseRepositoryRef) : InstallRequest
     data class Update(val pluginId: String, val release: ReleaseRef?) : InstallRequest
     data class OpenedZip(val zip: PluginZipImport) : InstallRequest
 }
+
+/** Android 可能在文件选择期间重建 Activity。只还原重装目标，不能把选中的包当成普通新装。 */
+private val RepairRequestSaver = Saver<InstallRequest?, String>(
+    save = { (it as? InstallRequest.New)?.expectedPluginId },
+    restore = { InstallRequest.New(it) },
+)
 
 private sealed interface AppRoute {
     data class Browse(val pluginId: String) : AppRoute

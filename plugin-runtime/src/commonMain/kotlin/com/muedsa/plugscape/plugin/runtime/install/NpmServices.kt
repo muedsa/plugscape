@@ -187,6 +187,7 @@ class NpmPluginInstallService(
         packageName: String,
         registryUrl: String = "https://registry.npmjs.org",
         version: String? = null,
+        expectedPluginId: String? = null,
         onProgress: PluginInstallProgressListener = {},
     ): InstallOutcome {
         onProgress(PluginInstallProgress.ResolvingPackage)
@@ -205,6 +206,7 @@ class NpmPluginInstallService(
             integrity = resolved.integrity,
             version = resolved.version,
             npmOrigin = origin,
+            expectedPluginId = expectedPluginId,
             onProgress = onProgress,
         )
     }
@@ -216,6 +218,7 @@ class NpmPluginInstallService(
         version: String?,
         npmOrigin: NpmOrigin,
         expectedUpdate: PluginUpdateTarget? = null,
+        expectedPluginId: String? = null,
         onProgress: PluginInstallProgressListener = {},
     ): InstallOutcome {
         val tgz = temporaryInstallPath(cacheDir, "npm", ".tgz")
@@ -243,6 +246,7 @@ class NpmPluginInstallService(
                             sourceRef = version,
                             expectedUpdate = expectedUpdate,
                             npmOrigin = npmOrigin,
+                            expectedPluginId = expectedPluginId,
                             onProgress = onProgress,
                         )
                     }

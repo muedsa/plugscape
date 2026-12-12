@@ -17,6 +17,28 @@ enum class SourceHealth {
 @Serializable
 data class NpmOrigin(val registryUrl: String, val packageName: String)
 
+/** 管理页只需要安装身份。清单损坏时也能凭版本仓库中的 ID 定位、重装和删除插件。 */
+sealed interface PluginInstallation {
+    val pluginId: String
+    val name: String
+    val version: String
+}
+
+/** 不为异常记录伪造清单，防止它被当成内容源、搜索源或更新候选。 */
+data class UnavailablePlugin(
+    override val pluginId: String,
+    override val version: String,
+    val reason: Reason,
+    override val name: String = pluginId,
+) : PluginInstallation {
+    enum class Reason { PACKAGE, UNSUPPORTED_API, STATE }
+}
+
+/** 一次读取生成管理列表和可加载清单的列表。后者仍包含用户主动禁用的插件。 */
+data class PluginInventory(val entries: List<PluginInstallation> = emptyList()) {
+    val installed = entries.filterIsInstance<InstalledPlugin>()
+}
+
 /**
  * 宿主看到的已安装版本及其运行状态，清单保留插件发布时的声明。
  *
@@ -31,13 +53,16 @@ data class InstalledPlugin(
     val enabled: Boolean = true,
     val globalSearch: Boolean = true,
     val health: SourceHealth = SourceHealth.OK,
-    val version: String = manifest.version,
+    override val version: String = manifest.version,
     val installPath: String = "",
     val sourceUrl: String? = null,
     val sourceRef: String? = null,
     val releaseOrigin: ReleaseOrigin? = null,
     val npmOrigin: NpmOrigin? = null,
-)
+) : PluginInstallation {
+    override val pluginId: String get() = manifest.id
+    override val name: String get() = manifest.name
+}
 
 /** 插件安装状态、源启停和入口源码的宿主接口。 */
 interface PluginManager {

@@ -280,6 +280,17 @@ class NpmInstallServiceTest {
                 assertEquals(tarballUrl, installed.sourceUrl)
                 assertEquals("1.0.0", installed.version)
                 assertEquals(NpmOrigin(expectedRegistry, "pkg"), installed.npmOrigin)
+
+                // 重装目标来自管理页，不能用用户输入的 npm 包名代替清单中的插件 ID。
+                File(installed.installPath, installed.manifest.entry).delete()
+                val mismatch = assertFailsWith<InstallException> {
+                    service.installNpm("pkg", null, expectedPluginId = "com.test.other", onProgress = {})
+                }
+                assertEquals(InstallErrorCode.UPDATE_TARGET_MISMATCH, mismatch.code)
+                assertNull(manager.installed(installed.pluginId))
+                val repaired = service.installNpm("pkg", null, expectedPluginId = installed.pluginId, onProgress = {})
+                assertEquals(installed, repaired)
+                assertEquals(listOf(installed), manager.inventory().entries)
             }
         } finally {
             root.deleteRecursively()

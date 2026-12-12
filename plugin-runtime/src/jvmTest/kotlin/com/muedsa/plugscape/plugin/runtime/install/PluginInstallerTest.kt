@@ -19,6 +19,59 @@ import kotlin.test.assertTrue
 class PluginInstallerTest {
 
     @Test
+    fun repairVerifiesInIsolationAndRollsBackFailedActivations() = runBlocking {
+        val root = Files.createTempDirectory("plugscape-repair-rollback").toFile()
+        try {
+            val data = root.resolve("data")
+            val store = FilePluginVersionStore(data.resolve("plugin-versions.json").absolutePath.toPath())
+            val zip = createZip(root, mapOf(
+                "plugin.json" to manifest("1.0.0").toByteArray(),
+                "main.js" to "export default {};".toByteArray(),
+            ))
+            val original = assertIs<InstallOutcome.Success>(
+                PluginInstaller(data.absolutePath, store).installZip(zip.absolutePath),
+            ).record
+            val target = File(original.installPath)
+            val damaged = target.resolve("plugin.json").apply { writeText("{") }
+            var verified = false
+            var writeAttempted = false
+            val brokenStore = object : PluginVersionStore by store {
+                override fun activate(record: PluginVersionRecord) {
+                    writeAttempted = true
+                    error("模拟数据库写入失败")
+                }
+            }
+            val installer = PluginInstaller(data.absolutePath, brokenStore, verify = { candidate ->
+                verified = candidate.installPath != original.installPath && damaged.readText() == "{" &&
+                    File(candidate.installPath, "plugin.json").readText() == manifest("1.0.0")
+                true
+            })
+            val wrongId = installer.installZip(zip.absolutePath, expectedPluginId = "com.example.other")
+            assertEquals(InstallErrorCode.UPDATE_TARGET_MISMATCH, assertIs<InstallOutcome.Failure>(wrongId).code)
+            assertFalse(writeAttempted)
+
+            val rejected = PluginInstaller(data.absolutePath, store, verify = { false }).installZip(zip.absolutePath)
+            assertEquals(InstallErrorCode.VERIFY_FAILED, assertIs<InstallOutcome.Failure>(rejected).code)
+            assertEquals("{", damaged.readText())
+            val failed = installer.installZip(zip.absolutePath, expectedPluginId = original.pluginId)
+            assertEquals(InstallErrorCode.IO, assertIs<InstallOutcome.Failure>(failed).code)
+            assertTrue(verified)
+            assertTrue(writeAttempted)
+            assertEquals("{", damaged.readText())
+            assertEquals(listOf(original), store.all())
+            assertEquals(listOf(target), target.parentFile.listFiles()?.toList())
+
+            // 没有激活记录的同名目录绝不能走修复覆盖路径。
+            store.removePlugin(original.pluginId)
+            val conflict = installer.installZip(zip.absolutePath)
+            assertEquals(InstallErrorCode.VERSION_CONFLICT, assertIs<InstallOutcome.Failure>(conflict).code)
+            assertEquals("{", damaged.readText())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun rejectsVersionsThatAreNotPortableDirectoryNames() = runBlocking {
         val root = Files.createTempDirectory("plugscape-version-path").toFile()
         try {

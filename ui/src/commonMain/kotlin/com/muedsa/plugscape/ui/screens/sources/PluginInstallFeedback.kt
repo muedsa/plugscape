@@ -38,7 +38,7 @@ typealias PluginInstallOperation = suspend (PluginInstallProgressListener) -> In
 
 /** 宿主选出的本地 ZIP。外部应用打开的 ZIP 需要在界面中确认，消费后仍可用同一操作重试。 */
 class PluginZipImport(
-    val install: PluginInstallOperation,
+    val install: suspend (expectedPluginId: String?, onProgress: PluginInstallProgressListener) -> InstalledPlugin,
     val onHandled: () -> Unit,
     val requiresConfirmation: Boolean = false,
 )

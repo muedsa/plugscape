@@ -6,11 +6,13 @@ import com.muedsa.plugscape.core.DandanplayBindingKey
 import com.muedsa.plugscape.core.EpisodeProgress
 import com.muedsa.plugscape.core.FavoriteMedia
 import com.muedsa.plugscape.core.RecentMedia
+import com.muedsa.plugscape.core.UnavailablePlugin
 import com.muedsa.plugscape.plugin.api.ChannelRef
 import com.muedsa.plugscape.plugin.api.DanmakuDescriptor
 import com.muedsa.plugscape.plugin.api.Episode
 import com.muedsa.plugscape.plugin.runtime.content.DandanplayService
 import com.muedsa.plugscape.plugin.runtime.content.PluginContentService
+import com.muedsa.plugscape.plugin.runtime.content.SearchCoordinator
 import com.muedsa.plugscape.plugin.runtime.db.PluginDatabase
 import com.muedsa.plugscape.plugin.runtime.db.SqlFavoriteStore
 import com.muedsa.plugscape.plugin.runtime.db.SqlWatchStore
@@ -27,6 +29,7 @@ import java.nio.file.Files
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -39,6 +42,133 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class PluginUninstallerTest {
+    @Test
+    fun damagedActiveVersionRemainsManageableWithoutLoadingItOrItsPreviousVersion() = runBlocking {
+        val root = Files.createTempDirectory("plugscape-unavailable").toFile()
+        val dataDir = root.resolve("data")
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        try {
+            PluginDatabase.Schema.create(driver).value
+            val database = PluginDatabase(driver)
+            val versions = SqlPluginVersionStore(database)
+            val manager = DefaultPluginManager(dataDir.absolutePath, store = versions)
+            val data = PluginDataStores()
+            val content = PluginContentService(manager, data = data)
+            try {
+                val id = "com.test.unavailable"
+                val other = manager.installFromDirectory(sourcePackage(root, "com.test.other", "1.0.0").absolutePath)
+                manager.installFromDirectory(sourcePackage(root, id, "1.0.0").absolutePath)
+                val active = manager.installFromDirectory(sourcePackage(root, id, "1.1.0").absolutePath)
+                val directory = File(active.installPath)
+                val manifest = directory.resolve("plugin.json")
+                val original = manifest.readText()
+                data.settings.update(id) { mapOf("mode" to "list") }
+
+                fun assertUnavailable(reason: UnavailablePlugin.Reason) {
+                    val inventory = manager.inventory()
+                    assertEquals(2, inventory.entries.size)
+                    val broken = assertIs<UnavailablePlugin>(inventory.entries.single { it.pluginId == id })
+                    assertEquals("1.1.0", broken.version)
+                    assertEquals(reason, broken.reason)
+                    assertEquals(listOf(other), inventory.installed)
+                    assertNull(manager.installed(id))
+                }
+
+                manifest.writeText("{")
+                assertUnavailable(UnavailablePlugin.Reason.PACKAGE)
+                assertFailsWith<IllegalStateException> { content.home(id) }
+                assertEquals(listOf(other.pluginId), SearchCoordinator(manager, content).search("测试").toList().map { it.sourceId })
+                manifest.writeText(original.replace("\"apiVersion\": \"1.0\"", "\"apiVersion\": \"2.0\""))
+                assertUnavailable(UnavailablePlugin.Reason.UNSUPPORTED_API)
+                manifest.writeText(original)
+                directory.resolve("main.js").delete()
+                assertUnavailable(UnavailablePlugin.Reason.PACKAGE)
+                directory.deleteRecursively()
+                assertUnavailable(UnavailablePlugin.Reason.PACKAGE)
+                // 清单损坏或目录丢失不会触发自动清理，仍由用户确认后按原 ID 删除全部版本。
+                assertEquals(2, versions.all().count { it.pluginId == id })
+                assertEquals("list", data.settings.read(id)["mode"])
+                val coordinator = PluginUpdateCoordinator(manager, SqlPluginUpdateStore(database))
+                PluginUninstaller(manager, data, coordinator, null).uninstall(id, content) {}
+                assertEquals(listOf(other), manager.inventory().entries)
+                assertTrue(versions.all().none { it.pluginId == id })
+                assertFalse(dataDir.resolve("plugins/$id").exists())
+                assertTrue(data.settings.read(id).isEmpty())
+            } finally {
+                content.close()
+            }
+        } finally {
+            driver.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun reinstallsTheOriginalPackageWithoutLosingPreferencesOrTrustingTheDamagedManifest() = runBlocking {
+        val root = Files.createTempDirectory("plugscape-reinstall").toFile()
+        try {
+            val id = "com.test.repair"
+            val source = sourcePackage(root, id, "1.0.0")
+            val dataDir = root.resolve("data").absolutePath
+            val manager = DefaultPluginManager(dataDir)
+            val installed = manager.installFromDirectory(source.absolutePath)
+            manager.setGlobalSearch(id, false)
+            val manifest = File(installed.installPath, "plugin.json")
+            manifest.writeText(manifest.readText().replace(id, "com.test.other"))
+
+            val reopened = DefaultPluginManager(dataDir)
+            val broken = assertIs<UnavailablePlugin>(reopened.inventory().entries.single())
+            assertEquals(id, broken.pluginId)
+            assertEquals(id, broken.name)
+            val result = reopened.installer().installDirectory(source.absolutePath, expectedPluginId = broken.pluginId)
+            val repaired = reopened.installedFromOutcome(result)
+            assertEquals(installed.copy(globalSearch = false), repaired)
+            assertEquals(listOf(repaired), reopened.inventory().entries)
+            assertEquals(source.resolve("plugin.json").readText(), manifest.readText())
+            assertEquals(listOf(File(installed.installPath)), manifest.parentFile.parentFile.listFiles()?.toList())
+
+            // 版本目录已完全丢失时也允许重装同一制品，不能要求先删除关联的插件数据。
+            manifest.parentFile.deleteRecursively()
+            assertNull(reopened.installed(id))
+            assertEquals(repaired, reopened.installFromDirectory(source.absolutePath))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun corruptSwitchesRequireExplicitRecoveryAndNeverEnableSearchAutomatically() = runBlocking {
+        val root = Files.createTempDirectory("plugscape-state-recovery").toFile()
+        try {
+            val id = "com.test.state"
+            val dataDir = root.resolve("data")
+            val manager = DefaultPluginManager(dataDir.absolutePath)
+            val installed = manager.installFromDirectory(sourcePackage(root, id, "1.0.0").absolutePath)
+            manager.setGlobalSearch(id, false)
+            val snapshot = dataDir.resolve("plugin-state").listFiles()!!.single()
+            snapshot.writeText("{")
+            val broken = assertIs<UnavailablePlugin>(manager.inventory().entries.single())
+            assertEquals(UnavailablePlugin.Reason.STATE, broken.reason)
+            assertEquals(installed.name, broken.name)
+            assertNull(manager.installed(id))
+            assertEquals("{", snapshot.readText())
+
+            manager.recoverPluginState(id)
+            val recovered = DefaultPluginManager(dataDir.absolutePath).installed().single()
+            assertFalse(recovered.enabled)
+            assertFalse(recovered.globalSearch)
+            manager.setEnabled(id, true)
+            // 重复操作不能覆盖用户刚保存的选择，也不能在删除后重新创建快照。
+            manager.recoverPluginState(id)
+            assertEquals(installed.copy(globalSearch = false), manager.installed(id))
+            manager.uninstall(id) {}
+            manager.recoverPluginState(id)
+            assertFalse(snapshot.exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     @Test
     fun deletesOwnedFilesAndRecordsAfterClosingTheActiveStream() = runBlocking {
         val root = Files.createTempDirectory("plugscape-plugin-removal").toFile()

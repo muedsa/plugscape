@@ -36,6 +36,7 @@ import com.muedsa.plugscape.ui.components.rememberTvFocus
 @Composable
 internal fun InstallPluginDialog(
     canPickFile: Boolean,
+    repairId: String?,
     npmRegistry: String?,
     isTv: Boolean,
     onPickFile: () -> Unit,
@@ -78,6 +79,7 @@ internal fun InstallPluginDialog(
         onEdit = onEdit,
         onDismiss = onDismiss,
         formTitle = when {
+            repairId != null -> "重新安装插件"
             lockedRelease != null -> "为更新选择附件"
             initialRepository != null -> "绑定发布来源"
             else -> "安装插件"
@@ -87,6 +89,9 @@ internal fun InstallPluginDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                if (repairId != null) {
+                    Text("请选择 $repairId 的安装包。重新安装会保留插件数据、收藏和观看记录。")
+                }
                 if (modes.size > 1) {
                     PrimaryTabRow(selectedTabIndex = modes.indexOf(current)) {
                         modes.forEach { option ->

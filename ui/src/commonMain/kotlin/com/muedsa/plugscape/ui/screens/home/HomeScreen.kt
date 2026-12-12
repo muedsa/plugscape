@@ -31,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.muedsa.plugscape.core.InstalledPlugin
+import com.muedsa.plugscape.core.PluginInventory
 import com.muedsa.plugscape.core.RecentMedia
 import com.muedsa.plugscape.core.WatchStore
 import com.muedsa.plugscape.core.logFailure
@@ -58,7 +59,7 @@ import kotlinx.coroutines.flow.map
 /** 展示最近播放、已启用插件的快捷入口和用户订阅的渠道。 */
 @Composable
 fun HomeScreen(
-    sources: List<InstalledPlugin>,
+    inventory: PluginInventory,
     pluginOrder: List<String>,
     channelSubscriptions: List<ChannelRef>,
     modifier: Modifier = Modifier,
@@ -78,11 +79,15 @@ fun HomeScreen(
 ) {
     var editingChannels by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
-    val orderedPlugins = remember(sources, pluginOrder) {
+    val sources = inventory.installed
+    val needsRepair = sources.isEmpty() && inventory.entries.isNotEmpty()
+    val orderedPlugins = remember(inventory, pluginOrder) {
         val positions = pluginOrder.withIndex().associate { (index, id) -> id to index }
-        sources.sortedBy { positions[it.manifest.id] ?: Int.MAX_VALUE }
+        inventory.entries.sortedBy { positions[it.pluginId] ?: Int.MAX_VALUE }
     }
-    val enabledPlugins = orderedPlugins.filter { it.enabled }
+    val enabledPlugins = remember(orderedPlugins) {
+        orderedPlugins.filterIsInstance<InstalledPlugin>().filter { it.enabled }
+    }
     val available = remember(sources) { availableHomeChannels(sources) }
     val subscribed = remember(available, channelSubscriptions) { subscribedHomeChannels(available, channelSubscriptions) }
     val channelLoads = if (gateway == null) emptyList() else rememberHomeChannelLoads(subscribed, gateway)
@@ -150,10 +155,10 @@ fun HomeScreen(
                                 isTv = isTv,
                                 onOpenSource = onOpenSource,
                                 onSaveOrder = { order ->
-                                    // 只重排可见入口，暂时禁用的插件保留原来的排序位置。
+                                    // 只重排可见入口，禁用及暂时损坏的插件恢复后仍保留原来的位置。
                                     val reordered = order.iterator()
                                     onSavePluginOrder(orderedPlugins.map { plugin ->
-                                        if (plugin.enabled) reordered.next() else plugin.manifest.id
+                                        if (plugin is InstalledPlugin && plugin.enabled) reordered.next() else plugin.pluginId
                                     })
                                 },
                             )
@@ -164,11 +169,17 @@ fun HomeScreen(
 
             if (sources.isEmpty()) {
                 item(key = "no-sources") {
-                    EmptyHome(isTv = isTv, compact = compactWindow, onInstall = onInstall, modifier = sectionModifier)
+                    EmptyHome(
+                        isTv = isTv,
+                        compact = compactWindow,
+                        needsRepair = needsRepair,
+                        onAction = if (needsRepair) onManageSources else onInstall,
+                        modifier = sectionModifier,
+                    )
                 }
             }
 
-            if (sources.isNotEmpty() || channelSubscriptions.isNotEmpty()) {
+            if (!needsRepair && (sources.isNotEmpty() || channelSubscriptions.isNotEmpty())) {
                 item(key = "channel-settings") {
                     Column(modifier = sectionModifier) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -281,7 +292,13 @@ private fun HomeChannelFeedback(
 }
 
 @Composable
-private fun EmptyHome(isTv: Boolean, compact: Boolean, onInstall: (() -> Unit)?, modifier: Modifier = Modifier) {
+private fun EmptyHome(
+    isTv: Boolean,
+    compact: Boolean,
+    needsRepair: Boolean,
+    onAction: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -289,19 +306,19 @@ private fun EmptyHome(isTv: Boolean, compact: Boolean, onInstall: (() -> Unit)?,
             .padding(if (compact) CompactPagePadding else 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("还没有插件源", style = MaterialTheme.typography.titleLarge)
+        Text(if (needsRepair) "暂无可用插件" else "还没有插件源", style = MaterialTheme.typography.titleLarge)
         Spacer(Modifier.height(6.dp))
         Text(
-            "安装一个插件，开始你的媒体库。",
+            if (needsRepair) "已安装的插件无法加载，请前往插件源查看原因。" else "安装一个插件，开始你的媒体库。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        if (onInstall != null) {
+        if (onAction != null) {
             Spacer(Modifier.height(16.dp))
             TextButton(
-                onClick = onInstall,
+                onClick = onAction,
                 modifier = Modifier.rememberTvFocus(isTv),
-            ) { Text("去安装插件") }
+            ) { Text(if (needsRepair) "管理插件" else "去安装插件") }
         }
     }
 }

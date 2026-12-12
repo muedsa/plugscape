@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import okio.FileSystem
 import okio.Path
@@ -92,17 +93,34 @@ internal class FilePluginDataStore(
                 val values = load(path, pluginId)
                 val updated = transform(values)
                 if (updated == values) return@withLock
-                val bytes = Json.encodeToString(updated).encodeToByteArray()
-                val encoded = protection?.protect(pluginId, bytes) ?: bytes
-                fileSystem.createDirectories(directory)
-                val temporary = directory / "${path.name}.${Random.nextLong().toULong().toString(16)}.tmp"
+                save(path, pluginId, updated)
+            }
+        }
+    }
+
+    /** 用户选择恢复开关时重新读一次，只替换确实无法解析的快照。普通 I/O 错误继续上报。 */
+    internal suspend fun recoverInvalidSnapshot(pluginId: String, replacement: Map<String, String>): Unit =
+        withContext(Dispatchers.IO) {
+            lock.withLock {
+                val path = pathFor(pluginId)
                 try {
-                    fileSystem.write(temporary) { write(encoded) }
-                    fileSystem.atomicMove(temporary, path)
-                } finally {
-                    fileSystem.delete(temporary, mustExist = false)
+                    load(path, pluginId)
+                } catch (_: SerializationException) {
+                    save(path, pluginId, replacement)
                 }
             }
+        }
+
+    private fun save(path: Path, pluginId: String, values: Map<String, String>) {
+        val bytes = Json.encodeToString(values).encodeToByteArray()
+        val encoded = protection?.protect(pluginId, bytes) ?: bytes
+        fileSystem.createDirectories(directory)
+        val temporary = directory / "${path.name}.${Random.nextLong().toULong().toString(16)}.tmp"
+        try {
+            fileSystem.write(temporary) { write(encoded) }
+            fileSystem.atomicMove(temporary, path)
+        } finally {
+            fileSystem.delete(temporary, mustExist = false)
         }
     }
 
