@@ -140,6 +140,111 @@ class PlaybackHttpRelayTest {
     }
 
     @Test
+    fun keepsEncodedPlaylistPathWhenHlsKeysAndSegmentsOnlyReplaceTheQuery() {
+        val path = "/media%2Fhd/play%20list"
+        val keyQuery = "key=a%2Bb%2Fc%3D"
+        val partQuery = "part=1&sig=a%2Fb+c&sig=%252F%23"
+        TestOrigin { exchange ->
+            if (exchange.requestURI.rawQuery == "playlist=1") {
+                exchange.respond(
+                    "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"?$keyQuery\"\n#EXTINF:5,\n?$partQuery#local\n",
+                )
+            } else {
+                // 回显上游实际收到的请求目标，连同重复参数和百分号编码一起核对。
+                exchange.respond(exchange.requestURI.toASCIIString())
+            }
+        }.use { origin ->
+            PlaybackHttpRelay(PlaybackDescriptor("${origin.url}$path?playlist=1", kind = StreamKind.HLS)).use { relay ->
+                val playlist = request(relay.url).body
+                val keyUrl = playlist.substringAfter("URI=\"").substringBefore('"')
+                val partUrl = playlist.lineSequence().first { it.startsWith("http://") }
+                assertEquals("$path?$keyQuery", request(keyUrl).body)
+                assertEquals("$path?$partQuery", request(partUrl).body)
+            }
+        }
+    }
+
+    @Test
+    fun queryOnlyRedirectKeepsTheResourcePathAndPlaylistType() {
+        TestOrigin { exchange ->
+            when (exchange.requestURI.toASCIIString()) {
+                "/media/play?entry=1" -> exchange.redirectTo("?playlist=a%2Fb#local")
+                "/media/play?playlist=a%2Fb" -> exchange.respond("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000\n?variant=1\n")
+                "/media/play?variant=1" -> exchange.respond("#EXTM3U\n#EXTINF:5,\n?part=1\n")
+                "/media/play?part=1" -> exchange.respond("segment")
+                else -> exchange.sendResponseHeaders(404, -1)
+            }
+        }.use { origin ->
+            val descriptor = PlaybackDescriptor("${origin.url}/media/play?entry=1#local", kind = StreamKind.HLS)
+            PlaybackHttpRelay(descriptor).use { relay ->
+                val master = request(relay.url)
+                assertEquals(200, master.status)
+                assertEquals("application/vnd.apple.mpegurl", master.header("Content-Type"))
+                val playlist = request(master.body.lineSequence().first { it.startsWith("http://") })
+                assertEquals("application/vnd.apple.mpegurl", playlist.header("Content-Type"))
+                val partUrl = playlist.body.lineSequence().first { it.startsWith("http://") }
+                assertEquals("segment", request(partUrl).body)
+            }
+        }
+    }
+
+    @Test
+    fun queryOnlySegmentSharingThePlaylistExtensionStillAcceptsRangeRequests() {
+        TestOrigin { exchange ->
+            when (exchange.requestURI.toASCIIString()) {
+                "/media/video.m3u8?playlist=1" -> exchange.respond("#EXTM3U\n#EXTINF:5,\n?part=1\n")
+                "/media/video.m3u8?part=1" -> exchange.redirectTo("?part=1&signed=yes")
+                "/media/video.m3u8?part=1&signed=yes" -> {
+                    if (exchange.requestHeaders.getFirst("Range") == "bytes=0-2") {
+                        exchange.responseHeaders.set("Content-Range", "bytes 0-2/6")
+                        exchange.respond("abc", status = 206)
+                    } else {
+                        exchange.respond("abcdef")
+                    }
+                }
+                else -> exchange.sendResponseHeaders(404, -1)
+            }
+        }.use { origin ->
+            PlaybackHttpRelay(PlaybackDescriptor("${origin.url}/media/video.m3u8?playlist=1")).use { relay ->
+                val segment = request(relay.url).body.lineSequence().first { it.startsWith("http://") }
+                val response = request(segment, headers = mapOf("Range" to "bytes=0-2"))
+                assertEquals(206, response.status)
+                assertEquals("bytes 0-2/6", response.header("Content-Range"))
+                assertEquals("abc", response.body)
+            }
+        }
+    }
+
+    @Test
+    fun keepsDashQueryTemplatesOnTheOriginalFileAndPreservesPlaceholders() {
+        TestOrigin { exchange ->
+            if (exchange.requestURI.rawQuery == "playlist=1") {
+                exchange.respond(
+                    """
+                    <MPD xmlns="urn:mpeg:dash:schema:mpd:2011">
+                      <Period><AdaptationSet><Representation id="a">
+                        <BaseURL>?track=video</BaseURL>
+                        <SegmentTemplate media="?part=${'$'}Number${'$'}&amp;sig=a%2Fb" initialization="?init=1"/>
+                      </Representation></AdaptationSet></Period>
+                    </MPD>
+                    """.trimIndent(),
+                )
+            } else {
+                exchange.respond(exchange.requestURI.toASCIIString())
+            }
+        }.use { origin ->
+            PlaybackHttpRelay(PlaybackDescriptor("${origin.url}/adaptive/stream.mpd?playlist=1")).use { relay ->
+                val document = DocumentBuilderFactory.newInstance().newDocumentBuilder()
+                    .parse(request(relay.url).body.byteInputStream())
+                val template = document.getElementsByTagName("SegmentTemplate").item(0) as Element
+                val media = template.getAttribute("media").replace("\$Number\$", "4")
+                assertEquals("/adaptive/stream.mpd?part=4&sig=a%2Fb", request(media).body)
+                assertEquals("/adaptive/stream.mpd?init=1", request(template.getAttribute("initialization")).body)
+            }
+        }
+    }
+
+    @Test
     fun resolvesDashTemplatesAgainstTheFinalManifestDirectory() {
         val requestedSegments = ConcurrentLinkedQueue<URI>()
         TestOrigin { exchange ->

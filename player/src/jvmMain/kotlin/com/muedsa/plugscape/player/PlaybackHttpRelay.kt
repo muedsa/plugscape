@@ -41,6 +41,9 @@ internal class PlaybackHttpRelay(
     }
     private val rootOrigin = root.origin()
     private val prefix = "/${UUID.randomUUID()}/"
+    // 仅替换查询串的分片和密钥会继承 .m3u8 等后缀。用本地路径标明它们是媒体资源，
+    // 避免按后缀改写二进制内容，也无需为直播中不断出现的新分片保存逐条记录。
+    private val mediaPrefix = "${prefix}media/"
     private val origins = mutableListOf<URI>()
     private val hints = ConcurrentHashMap<URI, StreamKind>()
     private val openBodies = ConcurrentHashMap.newKeySet<InputStream>()
@@ -75,7 +78,7 @@ internal class PlaybackHttpRelay(
             }
             target = upstream
             val first = fetch(exchange, upstream)
-            val manifest = manifestKind(upstream, first.header("Content-Type").orEmpty())
+            val manifest = exchange.manifestKind(upstream, first.header("Content-Type").orEmpty())
             if (manifest != null) hints[upstream] = manifest
             val response = if (first.statusCode() == 206 && manifest != null) {
                 // 无后缀地址可能要收到响应后才知道是清单，丢弃局部内容并重新读取完整正文。
@@ -114,7 +117,7 @@ internal class PlaybackHttpRelay(
             .timeout(Duration.ofSeconds(20))
             .method(exchange.requestMethod, HttpRequest.BodyPublishers.noBody())
         val sameOrigin = upstream.origin() == rootOrigin
-        val isManifest = manifestKind(upstream) != null
+        val isManifest = exchange.manifestKind(upstream) != null
         headers.forEach { (name, value) ->
             // 跨域重定向和 CDN 子资源不继承原站登录凭据。
             if (name !in managedHeaders && (sameOrigin || name !in credentials) &&
@@ -156,9 +159,9 @@ internal class PlaybackHttpRelay(
         val status = response.statusCode()
         val location = response.header("Location")
         if (status in redirectStatuses && location != null) {
-            val destination = upstream.resolve(location)
+            val destination = upstream.resolveResource(location)
             require(destination.isHttp())
-            exchange.responseHeaders.set("Location", relayUrl(destination, manifest))
+            exchange.responseHeaders.set("Location", relayUrl(destination, manifest, exchange.requestURI.isMediaRequest()))
             exchange.sendResponseHeaders(status, -1)
             return null
         }
@@ -212,7 +215,10 @@ internal class PlaybackHttpRelay(
         for ((name, values) in headers) for (value in values) append("\n$name: $value")
     }
 
-    private fun manifestKind(uri: URI, contentType: String = ""): StreamKind? {
+    private fun URI.isMediaRequest(): Boolean = rawPath.startsWith(mediaPrefix)
+
+    private fun HttpExchange.manifestKind(uri: URI, contentType: String = ""): StreamKind? {
+        if (requestURI.isMediaRequest()) return null
         hints[uri]?.let { return it }
         val mime = contentType.substringBefore(';').trim().lowercase()
         return when {
@@ -228,7 +234,8 @@ internal class PlaybackHttpRelay(
             when {
                 line.startsWith('#') -> {
                     if (line.startsWith("#EXT-X-STREAM-INF:")) nextIsPlaylist = true
-                    val playlist = line.startsWith("#EXT-X-MEDIA:") || line.startsWith("#EXT-X-I-FRAME-STREAM-INF:")
+                    val playlist = line.startsWith("#EXT-X-MEDIA:") || line.startsWith("#EXT-X-I-FRAME-STREAM-INF:") ||
+                        line.startsWith("#EXT-X-RENDITION-REPORT:")
                     hlsUri.replace(line) { match ->
                         val url = rewriteUrl(base, match.groupValues[1], StreamKind.HLS.takeIf { playlist })
                         "URI=\"$url\""
@@ -254,12 +261,14 @@ internal class PlaybackHttpRelay(
         fun rewrite(element: Element, parentBase: URI) {
             val children = (0 until element.childNodes.length).mapNotNull { element.childNodes.item(it) as? Element }
             val baseUrls = children.filter { it.localName == "BaseURL" }
-            val base = baseUrls.firstOrNull()?.textContent?.trim()?.let(parentBase::resolve) ?: parentBase
+            val base = baseUrls.firstOrNull()?.let { parentBase.resolveResource(it.textContent.trim()) } ?: parentBase
             baseUrls.forEach { it.textContent = rewriteUrl(parentBase, it.textContent.trim()) }
             for (name in dashUrlAttributes) {
                 val value = element.getAttribute(name)
-                // 播放器按改写后的 BaseURL 解析相对模板，保留 $Number$ 等占位符。
-                if (value.startsWith('/') || value.startsWith("http:", true) || value.startsWith("https:", true)) {
+                // 常规相对模板由播放器按 BaseURL 解析。纯查询模板需在补入清单目录前继承文件名。
+                if (value.startsWith('/') || value.startsWith('?') ||
+                    value.startsWith("http:", true) || value.startsWith("https:", true)
+                ) {
                     element.setAttribute(name, rewriteUrl(base, value))
                 }
             }
@@ -277,7 +286,7 @@ internal class PlaybackHttpRelay(
         if ((0 until root.childNodes.length).none { root.childNodes.item(it).localName == "BaseURL" }) {
             // 播放器可能沿用重定向前的地址解析相对模板。显式指定有效清单的目录。
             val base = document.createElementNS(root.namespaceURI, "BaseURL")
-            base.textContent = relayUrl(upstream.resolve("."), null)
+            base.textContent = relayUrl(upstream.resolveResource("."), null)
             root.insertBefore(base, root.firstChild)
         }
         return ByteArrayOutputStream().use {
@@ -286,24 +295,41 @@ internal class PlaybackHttpRelay(
         }
     }
 
+    /**
+     * RFC 3986 §5.2.2 要求空路径继承当前文件名，只有显式提供查询串才替换原查询串。
+     * JDK 的 URI.resolve("?part=1") 会丢掉文件名。直接拼接原始编码，避免对签名中的 % 再次转义。
+     * 片段标识不随 HTTP 请求发送，也不参与中继查找清单类型。
+     */
+    private fun URI.resolveResource(reference: String): URI {
+        val target = reference.substringBefore('#')
+        return when {
+            target.isEmpty() -> this
+            target.startsWith('?') -> URI(toString().substringBefore('?') + target)
+            else -> resolve(target)
+        }
+    }
+
     private fun rewriteUrl(base: URI, reference: String, kind: StreamKind? = null): String {
-        val resolved = runCatching { base.resolve(reference) }.getOrNull() ?: return reference
-        return if (resolved.isHttp()) relayUrl(resolved, kind) else reference
+        val resolved = runCatching { base.resolveResource(reference) }.getOrNull() ?: return reference
+        if (!resolved.isHttp()) return reference
+        return relayUrl(resolved, kind, media = kind == null && reference.startsWith('?'))
     }
 
     @Synchronized
-    private fun relayUrl(uri: URI, kind: StreamKind?): String {
+    private fun relayUrl(uri: URI, kind: StreamKind?, media: Boolean = false): String {
         // 按来源保留原 URL 的层级和模板，播放器可以继续按相对路径解析 DASH 分片。
         val origin = uri.origin()
         val index = origins.indexOf(origin).takeIf { it >= 0 } ?: origins.size.also { origins += origin }
-        if (kind == StreamKind.HLS || kind == StreamKind.DASH) hints[uri] = kind
-        val path = uri.rawPath.ifEmpty { "/" }
-        return "$local$prefix$index$path" + (uri.rawQuery?.let { "?$it" } ?: "")
+        val target = uri.rawPath.ifEmpty { "/" } + (uri.rawQuery?.let { "?$it" } ?: "")
+        // 用与 upstreamUrl 一致的地址保存清单类型，避免入口的 #片段、默认端口或空路径导致查找失败。
+        if (kind == StreamKind.HLS || kind == StreamKind.DASH) hints[URI("$origin$target")] = kind
+        val route = if (media) mediaPrefix else prefix
+        return "$local$route$index$target"
     }
 
     @Synchronized
     private fun upstreamUrl(request: URI): URI? {
-        val path = request.rawPath.removePrefix(prefix)
+        val path = request.rawPath.removePrefix(if (request.isMediaRequest()) mediaPrefix else prefix)
         val index = path.substringBefore('/').toIntOrNull() ?: return null
         val origin = origins.getOrNull(index) ?: return null
         return URI("$origin/${path.substringAfter('/', "")}" + (request.rawQuery?.let { "?$it" } ?: ""))
