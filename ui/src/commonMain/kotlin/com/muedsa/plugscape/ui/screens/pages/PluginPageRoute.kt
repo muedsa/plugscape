@@ -254,7 +254,12 @@ internal fun PageField.selectedValues(value: String): Set<String> {
     return options.mapNotNull { option -> option.value.takeIf(values::contains) }.toSet()
 }
 
+/** 渲染和校验共用可见性规则。隐藏字段仍随按钮事件回传，用户无法编辑它来纠正错误。 */
+internal val PageField.isVisible: Boolean
+    get() = type != "hidden"
+
 internal fun PageField.validationError(value: String): String? = when {
+    !isVisible -> null
     required && type == "checkbox" && !value.toBoolean() -> "请勾选$label"
     required && type == "multiselect" && selectedValues(value).isEmpty() -> "请在${label}中至少选择一项"
     required && value.isBlank() -> "请填写$label"

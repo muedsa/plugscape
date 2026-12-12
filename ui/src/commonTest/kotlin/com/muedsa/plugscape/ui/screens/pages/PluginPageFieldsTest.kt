@@ -12,6 +12,34 @@ import kotlin.test.assertNull
 
 class PluginPageFieldsTest {
     @Test
+    fun requiredHiddenFieldDoesNotBlockSubmissionButVisibleFieldStillDoes() {
+        val hidden = PageField("origin", "表单来源", "hidden", required = true)
+        val account = PageField("account", "账号", required = true)
+        val page = PageSpec("login", "form", fields = listOf(hidden, account))
+        val values = assertNotNull(page.inputValuesFor(null, emptyMap(), keepInput = false))
+
+        assertEquals("", values.getValue(hidden.key))
+        assertNull(hidden.validationError(values.getValue(hidden.key)))
+        assertEquals("请填写账号", account.validationError(values.getValue(account.key)))
+        assertNull(account.validationError("typed"))
+    }
+
+    @Test
+    fun pageUpdateReplacesHiddenValueAndPreservesUserInput() {
+        val hidden = PageField("origin", "表单版本", "hidden", required = true, default = "v1")
+        val account = PageField("account", "账号")
+        val page = PageSpec("login", "form", fields = listOf(hidden, account))
+        val values = assertNotNull(page.inputValuesFor(null, emptyMap(), keepInput = false))
+        assertEquals("v1", values.getValue(hidden.key))
+
+        val updated = page.copy(fields = listOf(hidden.copy(default = "v2"), account))
+        assertEquals(
+            mapOf("origin" to "v2", "account" to "typed"),
+            updated.inputValuesFor(page, values + ("account" to "typed"), keepInput = true),
+        )
+    }
+
+    @Test
     fun duplicateHiddenAndVisibleFieldsRejectAnInitialPageOrAnUpdate() {
         val visible = PageField("account", "Account")
         val page = PageSpec("login", "form", fields = listOf(visible))

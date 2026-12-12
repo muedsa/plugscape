@@ -154,7 +154,7 @@ internal fun PluginPageScreen(
                             if (page.type == "webview") {
                                 item { Text("此页面需要浏览器支持。") }
                             }
-                            items(page.fields.filter { it.type != "hidden" }, key = { "field:${it.key}" }) { field ->
+                            items(page.fields.filter { it.isVisible }, key = { "field:${it.key}" }) { field ->
                                 PageFieldInput(
                                     field = field,
                                     value = values[field.key].orEmpty(),
