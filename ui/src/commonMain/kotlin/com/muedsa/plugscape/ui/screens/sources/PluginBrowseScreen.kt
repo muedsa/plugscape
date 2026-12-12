@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -54,7 +55,7 @@ import com.muedsa.plugscape.core.InstalledPlugin
 import com.muedsa.plugscape.core.SourceSearchGateway
 import com.muedsa.plugscape.core.WatchStore
 import com.muedsa.plugscape.core.runCatchingCancellable
-import com.muedsa.plugscape.plugin.api.CatalogConfig
+import com.muedsa.plugscape.plugin.api.CatalogGroup
 import com.muedsa.plugscape.plugin.api.HomeResult
 import com.muedsa.plugscape.plugin.api.MediaRow
 import com.muedsa.plugscape.plugin.api.MediaSummary
@@ -133,22 +134,21 @@ internal fun PluginBrowseScreen(
     val tab = selectedTab.takeIf { it in tabs } ?: BrowseTab.HOME
     val tabRequester = remember { FocusRequester() }
     var home by remember { mutableStateOf<HomeResult?>(null) }
-    var catalogConfig by remember { mutableStateOf<CatalogConfig?>(null) }
-    var selection by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
-    var catalogItems by remember { mutableStateOf<List<MediaSummary>>(emptyList()) }
-    var catalogNext by remember { mutableStateOf<String?>(null) }
-    val consumedCatalogCursors = remember { mutableSetOf<String>() }
-    var resultSelection by remember { mutableStateOf<Map<String, List<String>>?>(null) }
-    val catalogListState = rememberLazyListState()
-    var focusFirstCatalogResult by remember { mutableStateOf(false) }
     var homeLoading by remember { mutableStateOf(capabilities.home) }
-    var catalogConfigLoading by remember { mutableStateOf(false) }
-    var catalogRequest by remember { mutableStateOf<CatalogRequest?>(null) }
     var homeError by remember { mutableStateOf<String?>(null) }
-    var catalogFailure by remember { mutableStateOf<CatalogFailure?>(null) }
     var homeAuth by remember { mutableStateOf<PluginAuthenticationRequest?>(null) }
     var homeRetry by remember { mutableIntStateOf(0) }
-    var catalogRetry by remember { mutableIntStateOf(0) }
+
+    // 插件更新可能改变筛选组和游标，两者与旧查询结果一起失效。
+    val catalogFilters = remember(sourceId, plugin.version) { CatalogFilters() }
+    var catalogItems by remember(catalogFilters) { mutableStateOf<List<MediaSummary>>(emptyList()) }
+    var catalogNext by remember(catalogFilters) { mutableStateOf<String?>(null) }
+    val consumedCatalogCursors = remember(catalogFilters) { mutableSetOf<String>() }
+    var resultSelection by remember(catalogFilters) { mutableStateOf<Map<String, List<String>>?>(null) }
+    val catalogListState = key(sourceId, plugin.version) { rememberLazyListState() }
+    var focusFirstCatalogResult by remember(catalogFilters) { mutableStateOf(false) }
+    var catalogRequest by remember(catalogFilters) { mutableStateOf<CatalogRequest?>(null) }
+    var catalogFailure by remember(catalogFilters) { mutableStateOf<CatalogFailure?>(null) }
 
     LaunchedEffect(sourceId, plugin.version, capabilities.home, homeRetry) {
         homeError = null
@@ -174,8 +174,10 @@ internal fun PluginBrowseScreen(
 
     /** 新查询可以打断正在进行的预取，同一查询同时只请求一页。 */
     fun loadCatalog(reset: Boolean) {
+        // 首次自动查询、手动查询、认证后重试及分页共用这道检查。
+        val selection = catalogFilters.querySelection ?: return
         val pending = catalogRequest
-        if (catalogConfigLoading || (pending != null && (!reset || pending.cursor == null))) return
+        if (pending != null && (!reset || pending.cursor == null)) return
         val cursor = if (reset) null else {
             catalogNext?.takeIf { resultSelection == selection } ?: return
         }
@@ -189,29 +191,11 @@ internal fun PluginBrowseScreen(
         catalogRequest = CatalogRequest(selection, cursor)
     }
 
-    LaunchedEffect(tab, catalogRetry) {
-        if (tab != BrowseTab.CATALOG || catalogConfig != null) return@LaunchedEffect
-        catalogConfigLoading = true
-        catalogFailure = null
-        val config = try {
-            runCatchingCancellable { gateway.catalogConfig(sourceId) }
-                .onFailure { failure ->
-                    val auth = (failure as? PluginError.AuthRequired)?.page?.let {
-                        PluginAuthenticationRequest(it) { catalogRetry++ }
-                    }
-                    catalogFailure = CatalogFailure(failure.message ?: "目录配置加载失败", auth = auth)
-                }
-                .getOrNull()
-        } finally {
-            catalogConfigLoading = false
-        } ?: return@LaunchedEffect
-
-        // 首次取得配置后按插件的默认选项查询。切回目录页时直接复用当前筛选与结果。
-        selection = config.groups.associate { group ->
-            group.key to group.options.filter { it.selected }.map { it.value }
+    LaunchedEffect(tab, catalogFilters, catalogFilters.attempt) {
+        if (tab != BrowseTab.CATALOG) return@LaunchedEffect
+        if (catalogFilters.loadConfig { gateway.catalogConfig(sourceId) }) {
+            loadCatalog(reset = true)
         }
-        catalogConfig = config
-        loadCatalog(reset = true)
     }
 
     val request = catalogRequest
@@ -221,7 +205,7 @@ internal fun PluginBrowseScreen(
         try {
             val page = gateway.catalog(sourceId, request.selection, cursor)
             // 筛选改动或新查询会取消旧协程。再核对请求身份，避免迟到的响应回写界面。
-            if (catalogRequest !== request || selection != request.selection) return@LaunchedEffect
+            if (catalogRequest !== request || catalogFilters.selection != request.selection) return@LaunchedEffect
             if (cursor == null) {
                 catalogItems = page.items
                 consumedCatalogCursors.clear()
@@ -236,10 +220,10 @@ internal fun PluginBrowseScreen(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            if (catalogRequest !== request || selection != request.selection) return@LaunchedEffect
+            if (catalogRequest !== request || catalogFilters.selection != request.selection) return@LaunchedEffect
             val auth = (failure as? PluginError.AuthRequired)?.page?.let {
                 PluginAuthenticationRequest(it) {
-                    if (selection == request.selection && (cursor == null || catalogNext == cursor)) {
+                    if (catalogFilters.selection == request.selection && (cursor == null || catalogNext == cursor)) {
                         loadCatalog(reset = cursor == null)
                     }
                 }
@@ -302,7 +286,7 @@ internal fun PluginBrowseScreen(
 
             val auth = when (tab) {
                 BrowseTab.HOME -> homeAuth
-                BrowseTab.CATALOG -> catalogFailure?.auth
+                BrowseTab.CATALOG -> catalogFilters.auth ?: catalogFailure?.auth
                 else -> null
             }
             // 分页可能在惯性滚动中返回，先让列表完成当前滚动再切换页面。
@@ -315,14 +299,27 @@ internal fun PluginBrowseScreen(
                 ) { Text("登录此来源") }
             }
 
+            val configError = catalogFilters.error
             val showLoading = when (tab) {
                 BrowseTab.HOME -> homeLoading && home == null
-                BrowseTab.CATALOG -> catalogConfigLoading && catalogConfig == null && catalogItems.isEmpty()
+                BrowseTab.CATALOG -> catalogFilters.config == null && configError == null
                 else -> false
             }
             if (showLoading) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()
+                }
+            } else if (tab == BrowseTab.CATALOG && configError != null) {
+                // 配置缺失时不展示筛选和查询按钮，认证完成后也由同一个入口重试配置。
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(configError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    Button(
+                        onClick = catalogFilters::retryConfig,
+                        modifier = Modifier.rememberTvFocus(isTv),
+                    ) { Text("重新加载目录配置") }
                 }
             } else {
                 key(tab) {
@@ -357,24 +354,16 @@ internal fun PluginBrowseScreen(
                         )
 
                         BrowseTab.CATALOG -> CatalogContent(
-                            config = catalogConfig,
-                            selection = selection,
+                            catalogFilters = catalogFilters,
                             items = catalogItems,
-                            next = catalogNext.takeIf { resultSelection == selection },
+                            next = catalogNext.takeIf { resultSelection == catalogFilters.selection },
                             failure = catalogFailure,
-                            querying = catalogConfigLoading || (request != null && request.cursor == null),
+                            querying = request != null && request.cursor == null,
                             appending = request?.cursor != null,
                             listState = catalogListState,
                             active = active,
-                            onSelectionChange = { key, value, multiple ->
-                                val current = selection[key].orEmpty()
-                                val updated = if (multiple) {
-                                    if (value in current) current - value else current + value
-                                } else {
-                                    listOf(value)
-                                }
-                                if (updated != current) {
-                                    selection = selection + (key to updated)
+                            onSelectionChange = { group, value ->
+                                if (catalogFilters.select(group, value)) {
                                     catalogRequest = null
                                     catalogFailure = null
                                     focusFirstCatalogResult = false
@@ -444,8 +433,7 @@ private fun HomeContent(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CatalogContent(
-    config: CatalogConfig?,
-    selection: Map<String, List<String>>,
+    catalogFilters: CatalogFilters,
     items: List<MediaSummary>,
     next: String?,
     failure: CatalogFailure?,
@@ -453,7 +441,7 @@ private fun CatalogContent(
     appending: Boolean,
     listState: LazyListState,
     active: Boolean,
-    onSelectionChange: (key: String, value: String, multiple: Boolean) -> Unit,
+    onSelectionChange: (group: CatalogGroup, value: String) -> Unit,
     onQuery: () -> Unit,
     onLoadNext: () -> Unit,
     onAuthenticate: ((PluginPageRef, () -> Unit) -> Boolean)?,
@@ -464,13 +452,16 @@ private fun CatalogContent(
     onFocusTab: () -> Unit,
     onOpen: (MediaSummary) -> Unit,
 ) {
+    val config = catalogFilters.config ?: return
     val queryRequester = remember { FocusRequester() }
     val appendFailure = failure?.takeIf { it.append }
+    val missing = catalogFilters.missingRequired
+    val queryEnabled = !querying && missing == null
     val filters: @Composable () -> Unit = {
         Column {
-            config?.groups?.forEach { group ->
+            config.groups.forEach { group ->
                 Text(
-                    text = group.title,
+                    text = if (group.required) "${group.title}（必选）" else group.title,
                     style = MaterialTheme.typography.labelLarge,
                     modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
                 )
@@ -482,11 +473,9 @@ private fun CatalogContent(
                 ) {
                     group.options.forEach { option ->
                         FilterChip(
-                            selected = selection[group.key].orEmpty().contains(option.value),
+                            selected = catalogFilters.selection[group.key].orEmpty().contains(option.value),
                             modifier = Modifier.rememberTvFocus(isTv),
-                            onClick = {
-                                onSelectionChange(group.key, option.value, group.multiple)
-                            },
+                            onClick = { onSelectionChange(group, option.value) },
                             label = { Text(option.label) },
                         )
                     }
@@ -499,12 +488,18 @@ private fun CatalogContent(
             ) {
                 Button(
                     onClick = onQuery,
-                    enabled = !querying,
+                    enabled = queryEnabled,
                     modifier = (if (isTv) Modifier.focusRequester(queryRequester) else Modifier)
                         .rememberTvFocus(isTv),
-                ) { Text("查询") }
+                ) { Text(if (failure != null && !failure.append) "重新查询" else "查询") }
                 if (querying) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp))
+                } else if (missing != null) {
+                    Text(
+                        text = "请在「${missing.title}」中至少选择一项",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
             }
             failure?.takeUnless { it.append }?.let {
@@ -576,7 +571,7 @@ private fun CatalogContent(
 
             fun focusQueryOrTab() {
                 // 筛选区高于首屏或查询暂不可用时，页签仍是顶部可达的焦点。
-                val queryVisible = !querying && listState.layoutInfo.isFullyVisible(CATALOG_FILTERS_KEY)
+                val queryVisible = queryEnabled && listState.layoutInfo.isFullyVisible(CATALOG_FILTERS_KEY)
                 if (!queryVisible || !queryRequester.requestFocus()) onFocusTab()
             }
 
