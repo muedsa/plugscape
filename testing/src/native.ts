@@ -1,13 +1,13 @@
 import {
   constants, createCipheriv, createDecipheriv, createHash, createHmac, createPrivateKey,
-  createPublicKey, privateDecrypt, publicEncrypt, randomBytes, type CipherGCMTypes,
+  createPublicKey, privateDecrypt, publicEncrypt, randomBytes, sign, verify, type CipherGCMTypes, type KeyObject,
 } from "node:crypto";
 import {
   brotliDecompressSync, deflateRawSync, deflateSync, gunzipSync, gzipSync,
   inflateRawSync, inflateSync,
 } from "node:zlib";
 import {
-  SourceError, type CipherOptions, type CookieInput, type PluginCookie, type RsaOaep,
+  SourceError, type CipherOptions, type CookieInput, type PluginCookie, type Padding,
   type TextEncoding, type WebSocketOptions,
 } from "@plugscape/sdk";
 
@@ -247,13 +247,25 @@ export function decodeText(data: Uint8Array, encoding: string, fatal = false, st
   }
 }
 
+/** Node 接受的算法别名多于 App。测试时也只允许插件协议中的算法名。 */
+function hashName(value: unknown, allowMd5: boolean): string {
+  if (allowMd5 && value === "MD5") return value;
+  if (value === "SHA-1" || value === "SHA-256" || value === "SHA-384" || value === "SHA-512") return value;
+  throw new SourceError("INVALID_ARGUMENT", "不支持的摘要算法");
+}
+
 function crypto(method: string, args: readonly unknown[]): unknown {
   try {
-    if (method === "crypto.digest") return new Uint8Array(createHash(String(args[0])).update(bytes(args[1])).digest());
+    if (method === "crypto.digest") return new Uint8Array(createHash(hashName(args[0], true)).update(bytes(args[1])).digest());
     if (method === "crypto.digestBatch") {
-      return (args[1] as unknown[]).map((input) => new Uint8Array(createHash(String(args[0])).update(bytes(input)).digest()));
+      const hash = hashName(args[0], true);
+      return (args[1] as unknown[]).map((input) => new Uint8Array(createHash(hash).update(bytes(input)).digest()));
     }
-    if (method === "crypto.hmac") return new Uint8Array(createHmac(String(args[0]), bytes(args[1])).update(bytes(args[2])).digest());
+    if (method === "crypto.hmac") {
+      const key = bytes(args[1]);
+      if (key.length === 0) throw new SourceError("INVALID_ARGUMENT", "HMAC 密钥不能为空");
+      return new Uint8Array(createHmac(hashName(args[0], true), key).update(bytes(args[2])).digest());
+    }
     if (method === "crypto.randomBytes") {
       const length = Number(args[0]);
       if (!Number.isInteger(length) || length < 0 || length > 65_536) throw new SourceError("INVALID_ARGUMENT", "随机字节长度无效");
@@ -263,16 +275,10 @@ function crypto(method: string, args: readonly unknown[]): unknown {
       return aes(method === "crypto.encrypt", args[0] as CipherOptions, bytes(args[1]), bytes(args[2]));
     }
     if (method === "crypto.rsaEncrypt" || method === "crypto.rsaDecrypt") {
-      const { hash, mgf1Hash, label } = args[0] as RsaOaep;
-      if (mgf1Hash && mgf1Hash !== hash) throw missing(`${method} (MGF1)`);
-      const options = { padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: hash, oaepLabel: label };
-      const key = args[1];
-      if (method === "crypto.rsaEncrypt") {
-        const publicKey = createPublicKey(typeof key === "string" ? key : { key: Buffer.from(bytes(key)), format: "der", type: "spki" });
-        return new Uint8Array(publicEncrypt({ ...options, key: publicKey }, bytes(args[2])));
-      }
-      const privateKey = createPrivateKey(typeof key === "string" ? key : { key: Buffer.from(bytes(key)), format: "der", type: "pkcs8" });
-      return new Uint8Array(privateDecrypt({ ...options, key: privateKey }, bytes(args[2])));
+      return rsaCipher(method, args);
+    }
+    if (method === "crypto.rsaSign" || method === "crypto.rsaVerify") {
+      return rsaSignature(method === "crypto.rsaVerify", args);
     }
   } catch (cause) {
     if (cause instanceof SourceError) throw cause;
@@ -282,7 +288,11 @@ function crypto(method: string, args: readonly unknown[]): unknown {
 }
 
 function aes(encrypt: boolean, options: CipherOptions, key: Uint8Array, data: Uint8Array): Uint8Array {
+  if ("padding" in options && options.padding != null && options.name !== "AES-CBC" && options.name !== "AES-ECB") {
+    throw new SourceError("INVALID_ARGUMENT", "只有 AES-CBC 和 AES-ECB 支持 padding");
+  }
   if (options.name === "RC4") throw missing("crypto.encrypt/decrypt (RC4)");
+  if (![16, 24, 32].includes(key.length)) throw new SourceError("INVALID_ARGUMENT", "AES 密钥长度应为 16、24 或 32 字节");
   const algorithm = `aes-${key.length * 8}-${options.name.slice(4).toLowerCase()}`;
   if (options.name === "AES-GCM") {
     const authTagLength = (options.tagBits ?? 128) / 8;
@@ -298,9 +308,132 @@ function aes(encrypt: boolean, options: CipherOptions, key: Uint8Array, data: Ui
     return new Uint8Array(Buffer.concat([decipher.update(data.subarray(0, -authTagLength)), decipher.final()]));
   }
   const iv = options.name === "AES-ECB" ? null : options.name === "AES-CTR" ? options.counter : options.iv;
+  const padding = options.name === "AES-CTR" ? "none" : options.padding ?? "pkcs7";
+  if (!["pkcs7", "none", "zero", "ansi-x923", "iso97971"].includes(padding)) {
+    throw new SourceError("INVALID_ARGUMENT", "不支持的 AES 填充方式");
+  }
   const cipher = encrypt ? createCipheriv(algorithm, key, iv) : createDecipheriv(algorithm, key, iv);
-  cipher.setAutoPadding("padding" in options ? options.padding !== "none" : options.name !== "AES-CTR");
-  return new Uint8Array(Buffer.concat([cipher.update(data), cipher.final()]));
+  cipher.setAutoPadding(padding === "pkcs7");
+  const input = encrypt ? padBlocks(data, padding) : data;
+  const output = new Uint8Array(Buffer.concat([cipher.update(input), cipher.final()]));
+  return encrypt ? output : unpadBlocks(output, padding);
+}
+
+/** OpenSSL 负责 PKCS#7 和块对齐检查。只在兼容协议需要时复制并填充明文。 */
+function padBlocks(data: Uint8Array, padding: Padding): Uint8Array {
+  const count = 16 - data.length % 16;
+  if (padding === "none" || padding === "pkcs7" || (padding === "zero" && count === 16)) return data;
+  const result = new Uint8Array(data.length + count);
+  result.set(data);
+  if (padding === "ansi-x923") result[result.length - 1] = count;
+  if (padding === "iso97971") result[data.length] = 0x80;
+  return result;
+}
+
+function unpadBlocks(data: Uint8Array, padding: Padding): Uint8Array {
+  if (padding === "pkcs7" || padding === "none") return data;
+  if (padding === "ansi-x923") {
+    const count = data[data.length - 1];
+    if (count >= 1 && count <= 16 && data.subarray(-count, -1).every((byte) => byte === 0)) {
+      return data.slice(0, -count);
+    }
+  } else {
+    let end = data.length;
+    const start = padding === "zero" ? 0 : data.length - 16;
+    while (end > start && data[end - 1] === 0) end--;
+    if (padding === "zero") return data.slice(0, end);
+    if (end > start && data[end - 1] === 0x80) return data.slice(0, end - 1);
+  }
+  throw new SourceError("CRYPTO_FAILED", "加解密失败，请检查密钥、参数和数据");
+}
+
+/** createPublicKey 也能从私钥导出公钥。显式验证容器方向，避免测试通过后 App 拒绝相同输入。 */
+function rsaKey(input: unknown, isPublic: boolean): KeyObject {
+  let key: KeyObject;
+  if (typeof input === "string") {
+    const text = input.trim();
+    const label = isPublic ? "PUBLIC KEY" : "PRIVATE KEY";
+    const type = text.startsWith(`-----BEGIN RSA ${label}-----`) ? `RSA ${label}` : label;
+    const start = `-----BEGIN ${type}-----`;
+    const end = `-----END ${type}-----`;
+    if (!text.startsWith(start) || !text.endsWith(end)) {
+      throw new SourceError("INVALID_ARGUMENT", `需要 ${label} 或 RSA ${label} 格式的 PEM`);
+    }
+    const body = text.slice(start.length, -end.length).replace(/\s/g, "");
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(body) || body.length % 4 === 1) {
+      throw new SourceError("INVALID_ARGUMENT", "PEM 字节编码无效");
+    }
+    const pem = [start, body, end].join("\n");
+    key = isPublic ? createPublicKey(pem) : createPrivateKey(pem);
+  } else {
+    const der = Buffer.from(bytes(input));
+    try {
+      key = isPublic ? createPublicKey({ key: der, format: "der", type: "spki" })
+        : createPrivateKey({ key: der, format: "der", type: "pkcs8" });
+    } catch {
+      const options = { key: der, format: "der", type: "pkcs1" } as const;
+      key = isPublic ? createPublicKey(options) : createPrivateKey(options);
+      // Node 即使收到 type: "pkcs1" 也能读取私钥并提取公钥。合法 PKCS#1 公钥的 DER 应与导出结果完全相同。
+      if (isPublic && !key.export({ format: "der", type: "pkcs1" }).equals(der)) {
+        throw new SourceError("CRYPTO_FAILED", "需要 RSA 公钥");
+      }
+    }
+  }
+  if (key.asymmetricKeyType !== "rsa") throw new SourceError("CRYPTO_FAILED", "需要 RSA 密钥");
+  return key;
+}
+
+function rsaCipher(method: string, args: readonly unknown[]): Uint8Array {
+  const options = args[0] as Record<string, unknown>;
+  const encrypt = method === "crypto.rsaEncrypt";
+  const data = bytes(args[2]);
+  if (options.saltLength != null) throw new SourceError("INVALID_ARGUMENT", "RSA 加解密不接受签名盐长度");
+  if (options.padding === "pkcs1-v1_5") {
+    if (!encrypt) throw new SourceError("INVALID_ARGUMENT", "RSA 私钥解密仅支持 OAEP");
+    if (options.hash != null || options.mgf1Hash != null || options.label != null) {
+      throw new SourceError("INVALID_ARGUMENT", "PKCS#1 v1.5 加密不接受 OAEP 参数");
+    }
+    return new Uint8Array(publicEncrypt({ key: rsaKey(args[1], true), padding: constants.RSA_PKCS1_PADDING }, data));
+  }
+  if (options.padding != null && options.padding !== "oaep") {
+    throw new SourceError("INVALID_ARGUMENT", "不支持的 RSA 加密填充方式");
+  }
+  const hash = hashName(options.hash, false);
+  // Node 只提供 oaepHash。显式报错便于注入 fixture，避免悄悄忽略插件指定的独立摘要。
+  if (options.mgf1Hash != null && hashName(options.mgf1Hash, false) !== hash) throw missing(`${method} (MGF1)`);
+  const params = {
+    key: rsaKey(args[1], encrypt), padding: constants.RSA_PKCS1_OAEP_PADDING,
+    oaepHash: hash, oaepLabel: options.label == null ? undefined : bytes(options.label),
+  };
+  return new Uint8Array(encrypt ? publicEncrypt(params, data) : privateDecrypt(params, data));
+}
+
+function rsaSignature(check: boolean, args: readonly unknown[]): Uint8Array | boolean {
+  const options = args[0] as Record<string, unknown>;
+  if (options.mgf1Hash != null || options.label != null) throw new SourceError("INVALID_ARGUMENT", "RSA 签名不接受 OAEP 参数");
+  const hash = hashName(options.hash, false);
+  const data = bytes(args[2]);
+  const key = rsaKey(args[1], check);
+  const bits = key.asymmetricKeyDetails!.modulusLength!;
+  let params;
+  if (options.padding === "pss") {
+    // Node 默认使用最大盐长签名，并在验签时自动探测。两处都要明确指定 SDK 的盐长。
+    const digestBytes = createHash(hash).digest().length;
+    const saltLength = options.saltLength ?? digestBytes;
+    const maxSalt = Math.ceil((bits - 1) / 8) - digestBytes - 2;
+    if (typeof saltLength !== "number" || !Number.isInteger(saltLength) || saltLength < 0 || saltLength > maxSalt) {
+      throw new SourceError("INVALID_ARGUMENT", "saltLength 超出范围");
+    }
+    params = { key, padding: constants.RSA_PKCS1_PSS_PADDING, saltLength };
+  } else if (options.padding === "pkcs1-v1_5") {
+    if (options.saltLength != null) throw new SourceError("INVALID_ARGUMENT", "只有 PSS 支持 saltLength");
+    params = { key, padding: constants.RSA_PKCS1_PADDING };
+  } else {
+    throw new SourceError("INVALID_ARGUMENT", "不支持的 RSA 签名填充方式");
+  }
+  if (!check) return new Uint8Array(sign(hash, data, params));
+  const signature = bytes(args[3]);
+  return signature.length === Math.ceil(bits / 8) && verify(hash, data, params, signature);
 }
 
 function compression(method: string, args: readonly unknown[]): Uint8Array {

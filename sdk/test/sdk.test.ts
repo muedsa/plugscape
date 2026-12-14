@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { SourceError, http, storage } from "../src/index";
+import { SourceError, crypto, http, storage } from "../src/index";
 
 const globals = globalThis as Record<string, unknown>;
 
@@ -8,6 +8,23 @@ afterEach(() => {
 });
 
 describe("sdk bridge", () => {
+  it("RSA 按原始字节和参数顺序调用宿主，并保留验签返回的 false", async () => {
+    const options = { padding: "pss", hash: "SHA-256", saltLength: 0 } as const;
+    const data = Uint8Array.of(0, 1, 2).subarray(1);
+    const signature = Uint8Array.of(3, 4);
+    const calls: unknown[] = [];
+    globals.__plugscape_call = (method: string, args: unknown[]) => {
+      calls.push([method, args]);
+      return { value: method === "crypto.rsaSign" ? signature : false };
+    };
+    expect(await crypto.rsaSign(options, "private", data)).toBe(signature);
+    expect(await crypto.rsaVerify(options, "public", data, signature)).toBe(false);
+    expect(calls).toEqual([
+      ["crypto.rsaSign", [options, "private", data]],
+      ["crypto.rsaVerify", [options, "public", data, signature]],
+    ]);
+  });
+
   it("calls the host with typed arguments and returns its JSON value", async () => {
     globals.__plugscape_call = async (method: string, payload: [string, { responseType?: string }]) => {
       expect(method).toBe("http.fetch");

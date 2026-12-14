@@ -192,10 +192,13 @@ export async function readBrotliFile(url: string): Promise<string> {
 | --- | --- |
 | `crypto.digest(algorithm, data)` | 支持 `MD5`、`SHA-1`、`SHA-256`、`SHA-384`、`SHA-512`，返回摘要字节 |
 | `crypto.digestBatch(algorithm, inputs)` | 输入字节数组列表，按顺序返回摘要列表，单批最多 4096 项 |
-| `crypto.hmac(algorithm, key, data)` | 选择 SHA 算法，密钥和正文均为字节，返回 HMAC 字节 |
+| `crypto.hmac(algorithm, key, data)` | 与 `digest` 使用相同的算法名。密钥为非空字节，返回 HMAC 字节 |
 | `crypto.randomBytes(length)` | 生成 0–65536 个随机字节 |
 | `crypto.encrypt(options, key, data)`、`crypto.decrypt(options, key, data)` | 对称加解密，选项见下表 |
-| `crypto.rsaEncrypt(options, publicKey, data)`、`crypto.rsaDecrypt(options, privateKey, data)` | RSA-OAEP。公钥 SPKI，私钥 PKCS#8，可传 DER 字节或对应的 PEM 文本 |
+| `crypto.rsaEncrypt(options, publicKey, data)` | 公钥加密短消息，可选 OAEP 或 PKCS#1 v1.5 |
+| `crypto.rsaDecrypt(options, privateKey, data)` | 私钥解密，仅支持 OAEP |
+| `crypto.rsaSign(options, privateKey, data)` | 对原始消息签名，可选 PSS 或 PKCS#1 v1.5，返回签名字节 |
+| `crypto.rsaVerify(options, publicKey, data, signature)` | 用公钥验签，签名不匹配时返回 `false` |
 
 摘要以 `Uint8Array` 返回，站点协议需要字符串时显式转换十六进制等格式。已有协议要求 MD5、SHA-1、ECB 或 RC4 时使用对应算法。新加密数据可使用 AES-GCM，密钥、nonce、认证数据和标签应按双方协议传递。
 
@@ -214,6 +217,11 @@ export async function buildSignedPayload(payload: string, secretKey: Uint8Array)
   return { sha256, bodyHash, labelHash, signature };
 }
 
+// 仅在已有协议要求 HMAC-MD5 时使用，密钥和消息都按协议约定的编码传入。
+export async function legacyMac(key: Uint8Array, message: string) {
+  return hex(await crypto.hmac("MD5", key, await codec.encodeText(message)));
+}
+
 export async function encryptAndRead(note: string, key: Uint8Array) {
   const iv = await crypto.randomBytes(12);
   const additionalData = await codec.encodeText("plugscape-note-v1");
@@ -229,35 +237,64 @@ AES 密钥使用 16、24 或 32 字节。`encryptAndRead(note, await crypto.rand
 | `CipherOptions.name` | 配置 |
 | --- | --- |
 | `AES-GCM` | `iv` 为 12 字节。可选 `additionalData` 和 `tagBits`，标签位数为 96、104、112、120 或 128，默认 128 |
-| `AES-CBC` | `iv` 为 16 字节，`padding` 为 `"pkcs7"` 或 `"none"`，默认 PKCS#7 |
-| `AES-ECB` | 指定 `padding`，默认 PKCS#7 |
+| `AES-CBC` | `iv` 为 16 字节，可选 `padding`，默认 PKCS#7 |
+| `AES-ECB` | 不使用 IV，可选 `padding`，默认 PKCS#7 |
 | `AES-CTR` | `counter` 为 16 字节 |
 | `RC4` | 无额外选项，密钥 1–256 字节 |
 
-调用相同的 `encrypt`、`decrypt` 方法就可以切换协议参数。
+### AES 块填充
+
+只有 CBC 和 ECB 接受 `padding`。加密和解密两端必须约定同一种规则，宿主不会猜测填充方式。对接 CryptoJS 时可以按下表选择。
+
+| `padding` | CryptoJS 对应名称 | 明文已对齐时 | 末块规则 |
+| --- | --- | --- | --- |
+| `"pkcs7"` | `Pkcs7` | 追加一块 | 补 N 个值为 N 的字节，N 为 1–16 |
+| `"none"` | `NoPadding` | 保持原长 | 输入必须是 16 字节的整数倍 |
+| `"zero"` | `ZeroPadding` | 保持原长 | 不足一块补零，解密移除所有末尾零字节 |
+| `"ansi-x923"` | `AnsiX923` | 追加一块 | 先补 N−1 个零，最后一个字节记录 N |
+| `"iso97971"` | `Iso97971` | 追加一块 | ISO 9797-1 方法 2，先补 `0x80`，再补零至块边界 |
+
+**ZeroPadding 会丢失明文末尾的零字节。** 例如原文 `[65, 0]` 会解成 `[65]`。需要保留这些字节时，按协议选择带长度或结束标记的填充。CBC 和 ECB 的填充检查不能验证消息完整性。
 
 ~~~ts
-import { crypto, type CipherOptions } from "@plugscape/sdk";
+import { crypto, type CipherOptions, type Padding } from "@plugscape/sdk";
 
 export async function decodeExistingCipher(
   mode: "cbc" | "ecb" | "ctr" | "rc4",
   bytes: Uint8Array,
   key: Uint8Array,
   ivOrCounter: Uint8Array,
+  padding: Padding = "pkcs7",
 ) {
   const options: Record<typeof mode, CipherOptions> = {
-    cbc: { name: "AES-CBC", iv: ivOrCounter, padding: "pkcs7" },
-    ecb: { name: "AES-ECB", padding: "pkcs7" },
+    cbc: { name: "AES-CBC", iv: ivOrCounter, padding },
+    ecb: { name: "AES-ECB", padding },
     ctr: { name: "AES-CTR", counter: ivOrCounter },
     rc4: { name: "RC4" },
   };
   return crypto.decrypt(options[mode], key, bytes);
 }
+
+// 旧协议使用 AES-CBC 和 ZeroPadding，iv 由服务端随密文提供。
+export function readLegacyPayload(bytes: Uint8Array, key: Uint8Array, iv: Uint8Array) {
+  return decodeExistingCipher("cbc", bytes, key, iv, "zero");
+}
 ~~~
+
+### RSA 密钥格式
+
+四个 RSA 方法都接受 PEM 文本或 DER 格式的 `Uint8Array`。密钥容器与运算填充独立，例如 `RSA PRIVATE KEY` 可以用于 OAEP 解密或 PSS 签名。私钥必须未加密，请勿把生产私钥写入插件包、日志或测试代码。
+
+| 传入密钥 | 容器 | PEM 头 |
+| --- | --- | --- |
+| 公钥 | SPKI | `-----BEGIN PUBLIC KEY-----` |
+| 公钥 | PKCS#1 | `-----BEGIN RSA PUBLIC KEY-----` |
+| 私钥 | PKCS#8 | `-----BEGIN PRIVATE KEY-----` |
+| 私钥 | PKCS#1 | `-----BEGIN RSA PRIVATE KEY-----` |
 
 ### RSA-OAEP
 
-`hash` 是 OAEP 的摘要算法。`mgf1Hash` 缺省与 `hash` 相同，`label` 缺省为空。公钥的 PEM 头是 `BEGIN PUBLIC KEY`，私钥是 `BEGIN PRIVATE KEY`。下面的函数用一对已生成的测试密钥校验参数，可以在 Node 测试中生成临时密钥，也可从协议提供方获得公钥。
+省略 `padding` 与指定 `padding: "oaep"` 等效。`hash` 必填，可用 `SHA-1`、`SHA-256`、`SHA-384`、`SHA-512`。`mgf1Hash` 缺省与 `hash` 相同，`label` 缺省为空，双方必须一致。下面的函数用一对临时测试密钥校验参数。
 
 ~~~ts
 import { codec, crypto, type RsaOaep } from "@plugscape/sdk";
@@ -275,7 +312,41 @@ export async function rsaRoundTrip(publicPem: string, privatePem: string): Promi
 }
 ~~~
 
-RSA-OAEP 适合短数据，输入长度受密钥大小和摘要算法限制。加解密失败可以检查 SDK 的 `CRYPTO_FAILED`，并核对参数、密钥格式和站点协议。 [加解密类型](../sdk/src/crypto.ts)
+### RSA 旧协议公钥加密
+
+如果服务端要求 JSEncrypt 的 PKCS#1 v1.5 加密格式，显式传入 `{ padding: "pkcs1-v1_5" }`，不要传入 `hash`、`mgf1Hash` 或 `label`。SDK 返回二进制密文，按服务端协议决定是否编码为 Base64。宿主不提供 v1.5 私钥解密，也不会在 OAEP 失败后尝试其他填充。
+
+~~~ts
+import { codec, crypto } from "@plugscape/sdk";
+
+export async function encryptForLegacyServer(publicPem: string, value: string) {
+  const data = await codec.encodeText(value, "utf-8");
+  return crypto.rsaEncrypt({ padding: "pkcs1-v1_5" }, publicPem, data);
+}
+~~~
+
+对 2048 位密钥，OAEP 配合 SHA-256 最多加密 190 字节，PKCS#1 v1.5 最多加密 245 字节。长度按编码后的字节计算。新协议优先使用 OAEP 封装短密钥，再用 AES-GCM 加密正文。
+
+### RSA 签名与验签
+
+传入双方约定的**原始消息字节**，宿主计算摘要。签名要求显式选择填充和摘要，摘要范围与 OAEP 相同。PSS 的 MGF1 与签名使用相同摘要，`saltLength` 默认等于摘要的字节数，SHA-256 对应 32。双方需要约定相同盐长，既有协议可以显式指定 0。PKCS#1 v1.5 签名不接受盐长度。
+
+~~~ts
+import { crypto, type RsaSignatureOptions } from "@plugscape/sdk";
+
+export async function signAndCheck(privatePem: string, publicPem: string, message: Uint8Array) {
+  const options: RsaSignatureOptions = { padding: "pss", hash: "SHA-256", saltLength: 32 };
+  const signature = await crypto.rsaSign(options, privatePem, message);
+  return crypto.rsaVerify(options, publicPem, message, signature);
+}
+
+// 服务端使用 SHA256withRSA 签名时，插件只需要公钥和收到的原始正文、签名字节。
+export function verifyResponse(publicPem: string, body: Uint8Array, signature: Uint8Array) {
+  return crypto.rsaVerify({ padding: "pkcs1-v1_5", hash: "SHA-256" }, publicPem, body, signature);
+}
+~~~
+
+签名不匹配、长度错误或消息被修改时，`rsaVerify` 返回 `false`。选项冲突、盐长度越界或 PEM 标签方向错误时抛出 `INVALID_ARGUMENT`。密钥解析、密文解密或填充校验失败通常抛出 `CRYPTO_FAILED`。插件应按错误码处理，避免记录密钥和原始数据。 [加解密类型](../sdk/src/crypto.ts) · [测试示例](../testing/README.md#rsa-签名与验签)
 
 ## 随包资源
 

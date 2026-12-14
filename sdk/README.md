@@ -73,6 +73,7 @@ pnpm exec esbuild src/index.ts --bundle --platform=browser --format=esm --target
 | `home`、`getChannel`、`search`、`catalog`、详情与取流、弹幕 | [内容与播放](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_CONTENT.md) |
 | `getPage`、`onPageEvent`、自动设置、认证与详情动作 | [设置与交互页面](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_PAGES.md) |
 | `http`、`cookies`、`ws`、`settings`、`storage`、`secrets`、`log` 和 `SourceError` | [宿主 API](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_HOST_API.md) |
-| `dom`、`codec`、`compression`、`crypto`、`assets`、`protobuf` | [原生数据 API](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_NATIVE_API.md) |
+| `dom`、`codec`、`compression`、`assets`、`protobuf` | [原生数据 API](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_NATIVE_API.md) |
+| `crypto` 摘要、HMAC、AES 填充、RSA 密钥格式与签名验签 | [摘要、签名与加解密](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_NATIVE_API.md#摘要签名与加解密) |
 | `createMockHost`、请求 fixture、页面测试 | [测试工具](https://github.com/muedsa/plugscape/tree/main/testing) |
 | 完整的 TypeScript 示例 | [Simple 示例](https://github.com/muedsa/plugscape/tree/main/examples/simple) |

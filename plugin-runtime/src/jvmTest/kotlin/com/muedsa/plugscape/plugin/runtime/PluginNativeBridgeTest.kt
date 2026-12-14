@@ -92,6 +92,51 @@ class PluginNativeBridgeTest {
     }
 
     @Test
+    fun `RSA 签名验签通过 SDK 传递布尔结果并拒绝不允许的填充组合`() = runBlocking {
+        val keys = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+        val publicKey = "-----BEGIN PUBLIC KEY-----\n${Base64.encode(keys.public.encoded)}\n-----END PUBLIC KEY-----"
+        val privateKey = "-----BEGIN PRIVATE KEY-----\n${Base64.encode(keys.private.encoded)}\n-----END PRIVATE KEY-----"
+        val result = invoke(
+            """
+            import { crypto, defineSource } from "@plugscape/sdk";
+
+            export default defineSource({
+              async search(publicKey, privateKey) {
+                const data = Uint8Array.of(1, 2, 3);
+                const legacy = { padding: "pkcs1-v1_5" };
+                const cipher = await crypto.rsaEncrypt(legacy, publicKey, data);
+                const results = [cipher.length];
+                for (const padding of ["pkcs1-v1_5", "pss"]) {
+                  const options = { padding, hash: "SHA-256" };
+                  const signature = await crypto.rsaSign(options, privateKey, data);
+                  results.push(await crypto.rsaVerify(options, publicKey, data, signature));
+                  signature[0] ^= 1;
+                  results.push(await crypto.rsaVerify(options, publicKey, data, signature));
+                }
+                // 普通 JS 插件可以跳过类型检查，这些组合必须在宿主内被拒绝。
+                for (const call of [
+                  () => crypto.rsaDecrypt(legacy, privateKey, cipher),
+                  () => crypto.rsaEncrypt({ ...legacy, hash: "SHA-256" }, publicKey, data),
+                  () => crypto.rsaSign({ ...legacy, hash: "MD5" }, privateKey, data),
+                  () => crypto.rsaSign({ padding: "pss", hash: "SHA-256", saltLength: -1 }, privateKey, data),
+                ]) {
+                  try { await call(); } catch (error) { results.push(error.code); }
+                }
+                return results;
+              },
+            });
+            """.trimIndent(),
+            args = Json.encodeToString(listOf(publicKey, privateKey)),
+        )
+        assertJson(
+            """
+            [256,true,false,true,false,"INVALID_ARGUMENT","INVALID_ARGUMENT","INVALID_ARGUMENT","INVALID_ARGUMENT"]
+            """.trimIndent(),
+            result,
+        )
+    }
+
+    @Test
     fun `Big5 支持插件显式编解码和按 HTTP 响应头自动解码`() = runBlocking {
         // 固定「測試」的 Big5 字节，避免编码和解码同时误用其他字符集时往返测试仍能通过。
         val engine = MockEngine {

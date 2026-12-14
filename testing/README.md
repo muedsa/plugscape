@@ -216,6 +216,39 @@ it("读取包内资源，并使用 gzip 和 SHA-256", async () => {
 });
 ~~~
 
+### RSA 签名与验签
+
+`createMockHost()` 默认使用 Node 的 `crypto`，支持 HMAC-MD5、AES-CBC / ECB 的五种填充、RSA-OAEP、PKCS#1 v1.5 公钥加密，以及 PSS 和 PKCS#1 v1.5 签名验签。无需手写桩函数。建议在测试中临时生成密钥，用独立的验签调用核对摘要和盐长度。
+
+~~~ts
+import { constants, generateKeyPairSync, verify } from "node:crypto";
+import { crypto } from "@plugscape/sdk";
+import { createMockHost } from "@plugscape/testing";
+import { expect, it } from "vitest";
+
+it("使用 PKCS#1 密钥签名，验证 PSS 默认盐长与篡改处理", async () => {
+  const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const privatePem = privateKey.export({ format: "pem", type: "pkcs1" }).toString();
+  const publicDer = publicKey.export({ format: "der", type: "pkcs1" });
+  const body = new TextEncoder().encode("episode=3");
+  const options = { padding: "pss", hash: "SHA-256" } as const;
+  const host = createMockHost();
+  try {
+    const signature = await crypto.rsaSign(options, privatePem, body);
+    expect(verify("sha256", body, {
+      key: publicKey, padding: constants.RSA_PKCS1_PSS_PADDING, saltLength: 32,
+    }, signature)).toBe(true);
+    expect(await crypto.rsaVerify(options, publicDer, body, signature)).toBe(true);
+    body[0] ^= 1;
+    expect(await crypto.rsaVerify(options, publicDer, body, signature)).toBe(false);
+  } finally {
+    host.restore();
+  }
+});
+~~~
+
+RSA-OAEP 的 `mgf1Hash` 与 `hash` 不同时，App 支持分别指定，Node 的内置接口只接受一种摘要。此时测试宿主返回 `CAPABILITY_MISSING`，可以通过 `native` 提供对应的测试数据。更多边界用例见 [加密测试](https://github.com/muedsa/plugscape/blob/main/testing/test/crypto.test.ts)。
+
 ### DOM 和 Protobuf fixture
 
 `native` 的键是 SDK 发送给宿主的方法名，值接收参数数组。模拟 DOM 结果可以检查 HTML 与查询。模拟 Protobuf 句柄可以检查描述集、消息名、字节和 `close()` 调用。
@@ -273,7 +306,7 @@ it("用固定结果验证 DOM 查询与 Protobuf 描述集调用", async () => {
 });
 ~~~
 
-示例字节由 fixture 解释。实际 DOM 或 Protobuf 的解析结果可以在 App 或 Kotlin 宿主测试中验证。Node 默认的编解码器、RC4 和 RSA 的独立 MGF1 等平台差异可用 `native` 覆盖，再在目标宿主验证。 [原生实现测试](../plugin-runtime/src/jvmTest/kotlin/com/muedsa/plugscape/plugin/runtime/PluginNativeBridgeTest.kt)
+示例字节由 fixture 解释。实际 DOM 或 Protobuf 的解析结果可以在 App 或 Kotlin 宿主测试中验证。Node 默认的编解码器和 RC4 等平台差异可用 `native` 覆盖，再在目标宿主验证。 [原生实现测试](../plugin-runtime/src/jvmTest/kotlin/com/muedsa/plugscape/plugin/runtime/PluginNativeBridgeTest.kt)
 
 ### WebSocket
 
