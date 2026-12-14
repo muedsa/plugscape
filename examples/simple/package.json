@@ -9,17 +9,17 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@noble/ciphers": "2.4.0",
-    "@noble/hashes": "2.4.0",
+    "@noble/ciphers": "2.5.0",
+    "@noble/hashes": "2.5.0",
     "@plugscape/sdk": "workspace:*",
-    "node-html-parser": "9.0.10"
+    "node-html-parser": "9.0.17"
   },
   "devDependencies": {
     "@plugscape/testing": "workspace:*",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "ajv": "^8.20.0",
     "esbuild": "0.28.2",
-    "fflate": "0.8.3",
+    "fflate": "0.8.4",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   }
