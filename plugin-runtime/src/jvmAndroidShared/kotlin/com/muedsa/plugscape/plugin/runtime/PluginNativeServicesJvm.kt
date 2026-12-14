@@ -51,7 +51,7 @@ private class NativeServices(
         val operation = method.substringAfter('.')
         when (method.substringBefore('.')) {
             "crypto" -> NativeCrypto.call(operation, args)
-            "codec", "compression" -> NativeBinary.call(method, args)
+            "bytes", "codec", "compression" -> NativeBinary.call(method, args)
             "dom" -> dom.call(operation, args)
             "protobuf" -> protobuf.call(operation, args)
             "ws" -> sockets.call(operation, args)

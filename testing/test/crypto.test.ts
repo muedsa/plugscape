@@ -98,17 +98,21 @@ describe("RSA 密钥容器与运算填充", () => {
       .rejects.toMatchObject({ code: "CAPABILITY_MISSING" });
   });
 
-  it("v1.5 只开放公钥加密，2048 位密钥最多加密 245 字节", async () => {
+  it("v1.5 使用独立解密入口，2048 位密钥最多加密 245 字节", async () => {
     const encrypted = await crypto.rsaEncrypt(legacy, publicPem, new Uint8Array(245));
     expect(encrypted).toHaveLength(256);
     await expect(crypto.rsaEncrypt(legacy, publicPem, new Uint8Array(246))).rejects.toMatchObject(failed);
-    // @ts-expect-error 不对脚本提供 v1.5 私钥解密。
+    expect(await crypto.rsaDecryptPkcs1v15(privatePem, encrypted)).toEqual(new Uint8Array(245));
+    await expect(crypto.rsaDecryptPkcs1v15(privatePem, encrypted.subarray(1))).rejects.toMatchObject(failed);
+    await expect(crypto.rsaDecryptPkcs1v15(publicPem, encrypted)).rejects.toMatchObject(invalid);
+    // @ts-expect-error rsaDecrypt 始终只允许 OAEP。
     await expect(crypto.rsaDecrypt(legacy, privatePem, encrypted)).rejects.toMatchObject(invalid);
     // @ts-expect-error 不混用 OAEP 参数。
     await expect(crypto.rsaEncrypt({ ...legacy, hash: "SHA-256" }, publicPem, data)).rejects.toMatchObject(invalid);
     await expect(crypto.rsaEncrypt(legacy, privatePem, data)).rejects.toMatchObject(invalid);
     for (const type of ["pkcs1", "pkcs8"] as const) {
       const privateDer = privateKey.export({ format: "der", type });
+      expect(await crypto.rsaDecryptPkcs1v15(privateDer, encrypted)).toEqual(new Uint8Array(245));
       await expect(crypto.rsaEncrypt(legacy, privateDer, data)).rejects.toMatchObject(failed);
     }
     await expect(crypto.rsaSign(pss, publicPem, data)).rejects.toMatchObject(invalid);

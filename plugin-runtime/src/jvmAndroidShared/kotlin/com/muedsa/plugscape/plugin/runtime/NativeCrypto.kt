@@ -37,7 +37,10 @@ internal object NativeCrypto {
                     .doFinal(args.getOrNull(2).nativeBytes("data"))
             }
             "randomBytes" -> ByteArray(args.getOrNull(0).nativeInt("length", 0..65_536)).also(randomness::nextBytes)
+            "generateEcdhKeyPair", "ecdh" -> NativeKeyAgreement.ecdh(operation == "generateEcdhKeyPair", args)
+            "hkdf" -> NativeKeyAgreement.hkdf(args)
             "encrypt", "decrypt" -> cipher(operation == "encrypt", args)
+            "rsaDecryptPkcs1v15" -> NativeRsa.decryptLegacy(args)
             "rsaEncrypt", "rsaDecrypt", "rsaSign", "rsaVerify" -> NativeRsa.call(operation, args)
             else -> throw NativeCallError("UNIMPLEMENTED", "未知的加解密方法")
         }
@@ -61,6 +64,17 @@ internal object NativeCrypto {
             nativeArgument("只有 AES-CBC 和 AES-ECB 支持 padding")
         }
         if (name == "RC4") return rc4(key, data)
+        if (name == "ChaCha20-Poly1305") {
+            if (key.size != 32) nativeArgument("ChaCha20-Poly1305 密钥应为 32 字节")
+            if (options["tagBits"] != null) nativeArgument("ChaCha20-Poly1305 使用固定的 16 字节标签")
+            val nonce = fixedBytes(options, "nonce", 12)
+            if (!encrypt && data.size < 16) throw BadPaddingException()
+            // 与 AES-GCM 一样使用密文拼接认证标签。doFinal 验证通过前不会向插件交付任何明文。
+            return createChaCha20Poly1305().apply {
+                init(if (encrypt) Cipher.ENCRYPT_MODE else Cipher.DECRYPT_MODE, SecretKeySpec(key, "ChaCha20"), IvParameterSpec(nonce))
+                options["additionalData"]?.let { updateAAD(it.nativeBytes("additionalData")) }
+            }.doFinal(data)
+        }
         if (key.size !in setOf(16, 24, 32)) nativeArgument("AES 密钥长度应为 16、24 或 32 字节")
 
         val secret = SecretKeySpec(key, "AES")

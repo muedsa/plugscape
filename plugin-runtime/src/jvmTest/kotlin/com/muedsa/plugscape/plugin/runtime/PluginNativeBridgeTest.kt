@@ -105,7 +105,7 @@ class PluginNativeBridgeTest {
                 const data = Uint8Array.of(1, 2, 3);
                 const legacy = { padding: "pkcs1-v1_5" };
                 const cipher = await crypto.rsaEncrypt(legacy, publicKey, data);
-                const results = [cipher.length];
+                const results = [cipher.length, (await crypto.rsaDecryptPkcs1v15(privateKey, cipher)).toHex()];
                 for (const padding of ["pkcs1-v1_5", "pss"]) {
                   const options = { padding, hash: "SHA-256" };
                   const signature = await crypto.rsaSign(options, privateKey, data);
@@ -130,7 +130,7 @@ class PluginNativeBridgeTest {
         )
         assertJson(
             """
-            [256,true,false,true,false,"INVALID_ARGUMENT","INVALID_ARGUMENT","INVALID_ARGUMENT","INVALID_ARGUMENT"]
+            [256,"010203",true,false,true,false,"INVALID_ARGUMENT","INVALID_ARGUMENT","INVALID_ARGUMENT","INVALID_ARGUMENT"]
             """.trimIndent(),
             result,
         )

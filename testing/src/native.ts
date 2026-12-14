@@ -1,19 +1,21 @@
 import {
-  constants, createCipheriv, createDecipheriv, createHash, createHmac, createPrivateKey,
-  createPublicKey, privateDecrypt, publicEncrypt, randomBytes, sign, verify, type CipherGCMTypes, type KeyObject,
+  constants, createCipheriv, createDecipheriv, createECDH, createHash, createHmac, createPrivateKey,
+  createPublicKey, hkdfSync, privateDecrypt, publicEncrypt, randomBytes, sign, verify, type CipherGCMTypes, type KeyObject,
 } from "node:crypto";
 import {
   brotliDecompressSync, deflateRawSync, deflateSync, gunzipSync, gzipSync,
   inflateRawSync, inflateSync,
 } from "node:zlib";
 import {
-  SourceError, type CipherOptions, type CookieInput, type PluginCookie, type Padding,
-  type TextEncoding, type WebSocketOptions,
+  Base64, SourceError, type Base64Options, type CipherOptions, type CookieInput, type PluginCookie, type Padding,
+  type HkdfOptions, type TextEncoding, type WebSocketOptions,
 } from "@plugscape/sdk";
 
-export const MAX_BYTES = 8 * 1024 * 1024;
+import { MAX_BYTES, binaryOperation, bytes, checkBridgeBudget } from "./binary.js";
 
-/** Node 无同等实现的能力可用固定输入输出替换，例如 DOM 查询和 Protobuf。 */
+export { MAX_BYTES };
+
+/** Node 无同等实现的能力可用固定输入输出替换，例如 DOM 查询和带描述集的 Protobuf。 */
 export type MockNativeHandlers = Record<string, (args: readonly unknown[]) => unknown>;
 
 export type MockWebSocketEvent =
@@ -202,20 +204,27 @@ export function missing(method: string): SourceError {
   return new SourceError("CAPABILITY_MISSING", `mock host requires a fixture for ${method}`);
 }
 
-function bytes(value: unknown): Uint8Array {
-  if (!(value instanceof Uint8Array)) throw new SourceError("INVALID_ARGUMENT", "需要 Uint8Array");
-  if (value.byteLength > MAX_BYTES) throw new SourceError("LIMIT_EXCEEDED", "输入超过 8 MiB");
-  return value;
-}
-
 function textEncoding(value: unknown): TextEncoding {
   return (value ?? "utf-8") as TextEncoding;
 }
 
 /** 这些运算用 Node 的实现，使测试能断言实际字节。平台差异可用同名 fixture 注入。 */
 export function builtinNative(method: string, args: readonly unknown[]): unknown {
+  checkBridgeBudget(args);
+  const value = computeNative(method, args);
+  checkBridgeBudget({ value });
+  return value;
+}
+
+function computeNative(method: string, args: readonly unknown[]): unknown {
+  if (method === "protobuf.encodeRaw" || method === "protobuf.decodeRaw" || method.startsWith("bytes.")) {
+    return binaryOperation(method, args);
+  }
   if (method.startsWith("crypto.")) return crypto(method, args);
   if (method.startsWith("compression.")) return compression(method, args);
+  if (method === "codec.encodeBase64" || method === "codec.decodeBase64") {
+    return base64(method === "codec.encodeBase64", args);
+  }
   const encoding = textEncoding(args[1]);
   const fatal = (args[2] as { fatal?: boolean } | null | undefined)?.fatal ?? false;
   if (method === "codec.decodeText") return decodeText(bytes(args[0]), encoding, fatal);
@@ -247,6 +256,58 @@ export function decodeText(data: Uint8Array, encoding: string, fatal = false, st
   }
 }
 
+/** Node 的 Base64 解码默认跳过非法字符，并混用 URL 安全表。先按插件表转换，再核对规范编码。 */
+function base64(encode: boolean, args: readonly unknown[]): string | Uint8Array {
+  const alphabet = args[1] ?? Base64.STANDARD_ALPHABET;
+  const options = (args[2] ?? {}) as Base64Options;
+  const { padding, ignoreWhitespace } = options;
+  if (typeof options !== "object" || Array.isArray(options) ||
+      (padding != null && typeof padding !== "boolean") ||
+      (ignoreWhitespace != null && typeof ignoreWhitespace !== "boolean")) {
+    throw new SourceError("INVALID_ARGUMENT", "Base64 选项无效");
+  }
+  if (typeof alphabet !== "string" || alphabet.length < 64 || alphabet.length > 128) {
+    throw new SourceError("INVALID_ARGUMENT", "Base64 字符表必须恰好包含 64 个字符");
+  }
+  const table = Array.from(alphabet);
+  const whitespace = " \t\r\n\f";
+  if (table.length !== 64 || new Set(table).size !== 64 || /[\ud800-\udfff]/u.test(alphabet) ||
+      (padding !== false && alphabet.includes("=")) || (ignoreWhitespace && table.some(c => whitespace.includes(c)))) {
+    throw new SourceError("INVALID_ARGUMENT", "Base64 字符表含有重复、无效或与选项冲突的字符");
+  }
+  const standard = Base64.STANDARD_ALPHABET;
+  if (encode) {
+    const data = bytes(args[0]);
+    if (data.length > MAX_BYTES / 4 * 3) throw new SourceError("LIMIT_EXCEEDED", "Base64 编码结果超过 8 MiB");
+    const encoded = Buffer.from(data.buffer, data.byteOffset, data.length).toString("base64");
+    const text = padding === false ? encoded.replace(/=+$/, "") : encoded;
+    if (alphabet === standard) return text;
+    const result = text.replace(/[^=]/g, symbol => table[standard.indexOf(symbol)]);
+    if (result.length > MAX_BYTES) throw new SourceError("LIMIT_EXCEEDED", "Base64 编码结果超过 8 MiB");
+    return result;
+  }
+  const text = args[0];
+  if (typeof text !== "string") throw new SourceError("INVALID_ARGUMENT", "text 必须是字符串");
+  const reverse = new Map(table.map((symbol, index) => [symbol, standard.charCodeAt(index)]));
+  if (padding !== false) reverse.set("=", 61);
+  const normalized = Buffer.alloc(text.length);
+  let count = 0;
+  for (const symbol of text) {
+    if (ignoreWhitespace && whitespace.includes(symbol)) continue;
+    const ascii = reverse.get(symbol);
+    if (ascii == null) throw new SourceError("PARSE", "Base64 数据包含表外字符");
+    normalized[count++] = ascii;
+  }
+  const raw = normalized.toString("ascii", 0, count);
+  const data = Buffer.from(raw, "base64");
+  const canonical = data.toString("base64");
+  // 回编码也能检查最后 1–2 字节未用的低位，避免把不同的非法字符串解成相同字节。
+  if (raw !== canonical && (padding === true || raw !== canonical.replace(/=+$/, ""))) {
+    throw new SourceError("PARSE", "Base64 数据与填充规则不匹配");
+  }
+  return new Uint8Array(data);
+}
+
 /** Node 接受的算法别名多于 App。测试时也只允许插件协议中的算法名。 */
 function hashName(value: unknown, allowMd5: boolean): string {
   if (allowMd5 && value === "MD5") return value;
@@ -271,8 +332,46 @@ function crypto(method: string, args: readonly unknown[]): unknown {
       if (!Number.isInteger(length) || length < 0 || length > 65_536) throw new SourceError("INVALID_ARGUMENT", "随机字节长度无效");
       return new Uint8Array(randomBytes(length));
     }
+    if (method === "crypto.generateEcdhKeyPair" || method === "crypto.ecdh") {
+      return ecdh(method === "crypto.generateEcdhKeyPair", args);
+    }
+    if (method === "crypto.hkdf") {
+      const options = args[2] as HkdfOptions;
+      if (args[0] !== "SHA-256" || !Number.isInteger(options?.length) || options.length < 0 || options.length > 8160) {
+        throw new SourceError("INVALID_ARGUMENT", "HKDF 要求 SHA-256，长度应为 0 到 8160 字节");
+      }
+      const salt = bytes(options.salt ?? new Uint8Array());
+      const info = bytes(options.info ?? new Uint8Array());
+      if (info.length > 1024) throw new SourceError("INVALID_ARGUMENT", "HKDF info 不能超过 1024 字节");
+      const ikm = bytes(args[1]);
+      // OpenSSL 会拒绝派生零字节，宿主在完成参数校验后允许空结果。
+      if (options.length === 0) return new Uint8Array();
+      return new Uint8Array(hkdfSync("sha256", ikm, salt, info, options.length));
+    }
     if (method === "crypto.encrypt" || method === "crypto.decrypt") {
-      return aes(method === "crypto.encrypt", args[0] as CipherOptions, bytes(args[1]), bytes(args[2]));
+      const options = args[0] as CipherOptions;
+      const encrypt = method === "crypto.encrypt";
+      const key = bytes(args[1]);
+      const data = bytes(args[2]);
+      if ("padding" in options && options.padding != null && options.name !== "AES-CBC" && options.name !== "AES-ECB") {
+        throw new SourceError("INVALID_ARGUMENT", "只有 AES-CBC 和 AES-ECB 支持 padding");
+      }
+      if (options.name === "ChaCha20-Poly1305") return chacha(encrypt, options, key, data);
+      return aes(encrypt, options, key, data);
+    }
+    if (method === "crypto.rsaDecryptPkcs1v15") {
+      const key = rsaKey(args[0], false);
+      const data = bytes(args[1]);
+      if (data.length !== Math.ceil(key.asymmetricKeyDetails!.modulusLength! / 8)) {
+        throw new SourceError("CRYPTO_FAILED", "加解密失败，请检查密钥、参数和数据");
+      }
+      try {
+        return new Uint8Array(privateDecrypt({ key, padding: constants.RSA_PKCS1_PADDING }, data));
+      } catch (error) {
+        // 缺少隐式拒绝保护的 Node/OpenSSL 会禁用此算法。保持安全限制，可由插件测试注入 fixture。
+        if ((error as NodeJS.ErrnoException).code === "ERR_INVALID_ARG_VALUE") throw missing(method);
+        throw error;
+      }
     }
     if (method === "crypto.rsaEncrypt" || method === "crypto.rsaDecrypt") {
       return rsaCipher(method, args);
@@ -287,10 +386,51 @@ function crypto(method: string, args: readonly unknown[]): unknown {
   throw missing(method);
 }
 
-function aes(encrypt: boolean, options: CipherOptions, key: Uint8Array, data: Uint8Array): Uint8Array {
-  if ("padding" in options && options.padding != null && options.name !== "AES-CBC" && options.name !== "AES-ECB") {
-    throw new SourceError("INVALID_ARGUMENT", "只有 AES-CBC 和 AES-ECB 支持 padding");
+/** Node 导出的标量可能省略前导零，SDK 对 P-256 始终传递 32 字节大端值。 */
+function ecdh(generate: boolean, args: readonly unknown[]) {
+  if (args[0] !== "P-256") throw new SourceError("INVALID_ARGUMENT", "仅支持 P-256 曲线");
+  const context = createECDH("prime256v1");
+  if (generate) {
+    const publicKey = new Uint8Array(context.generateKeys());
+    const raw = context.getPrivateKey();
+    const privateKey = new Uint8Array(32);
+    privateKey.set(raw, 32 - raw.length);
+    return { publicKey, privateKey };
   }
+  const privateKey = bytes(args[1]);
+  const peer = bytes(args[2]);
+  if (privateKey.length !== 32 || peer.length !== 65 || peer[0] !== 4) {
+    throw new SourceError("INVALID_ARGUMENT", "需要 32 字节私钥和 65 字节未压缩公钥");
+  }
+  try {
+    context.setPrivateKey(privateKey);
+    return new Uint8Array(context.computeSecret(peer));
+  } catch {
+    throw new SourceError("INVALID_ARGUMENT", "P-256 私钥或公钥点无效");
+  }
+}
+
+type ChaChaOptions = Extract<CipherOptions, { name: "ChaCha20-Poly1305" }>;
+
+function chacha(encrypt: boolean, options: ChaChaOptions, key: Uint8Array, data: Uint8Array): Uint8Array {
+  const nonce = bytes(options.nonce);
+  if (key.length !== 32 || nonce.length !== 12 || ("tagBits" in options && options.tagBits != null)) {
+    throw new SourceError("INVALID_ARGUMENT", "ChaCha20-Poly1305 需要 32 字节密钥、12 字节 nonce 和固定标签长度");
+  }
+  const aad = bytes(options.additionalData ?? new Uint8Array());
+  if (encrypt) {
+    const cipher = createCipheriv("chacha20-poly1305", key, nonce, { authTagLength: 16 });
+    cipher.setAAD(aad, { plaintextLength: data.length });
+    return new Uint8Array(Buffer.concat([cipher.update(data), cipher.final(), cipher.getAuthTag()]));
+  }
+  if (data.length < 16) throw new SourceError("CRYPTO_FAILED", "加解密失败，请检查密钥、参数和数据");
+  const decipher = createDecipheriv("chacha20-poly1305", key, nonce, { authTagLength: 16 });
+  decipher.setAuthTag(data.subarray(-16));
+  decipher.setAAD(aad, { plaintextLength: data.length - 16 });
+  return new Uint8Array(Buffer.concat([decipher.update(data.subarray(0, -16)), decipher.final()]));
+}
+
+function aes(encrypt: boolean, options: Exclude<CipherOptions, ChaChaOptions>, key: Uint8Array, data: Uint8Array): Uint8Array {
   if (options.name === "RC4") throw missing("crypto.encrypt/decrypt (RC4)");
   if (![16, 24, 32].includes(key.length)) throw new SourceError("INVALID_ARGUMENT", "AES 密钥长度应为 16、24 或 32 字节");
   const algorithm = `aes-${key.length * 8}-${options.name.slice(4).toLowerCase()}`;
@@ -389,7 +529,7 @@ function rsaCipher(method: string, args: readonly unknown[]): Uint8Array {
   const data = bytes(args[2]);
   if (options.saltLength != null) throw new SourceError("INVALID_ARGUMENT", "RSA 加解密不接受签名盐长度");
   if (options.padding === "pkcs1-v1_5") {
-    if (!encrypt) throw new SourceError("INVALID_ARGUMENT", "RSA 私钥解密仅支持 OAEP");
+    if (!encrypt) throw new SourceError("INVALID_ARGUMENT", "rsaDecrypt 仅支持 OAEP");
     if (options.hash != null || options.mgf1Hash != null || options.label != null) {
       throw new SourceError("INVALID_ARGUMENT", "PKCS#1 v1.5 加密不接受 OAEP 参数");
     }

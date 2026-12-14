@@ -2,6 +2,7 @@ package com.muedsa.plugscape.plugin.runtime
 
 import java.security.Key
 import java.security.KeyFactory
+import java.security.InvalidKeyException
 import java.security.MessageDigest
 import java.security.NoSuchAlgorithmException
 import java.security.PrivateKey
@@ -15,6 +16,7 @@ import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.PSSParameterSpec
 import java.security.spec.X509EncodedKeySpec
 import javax.crypto.Cipher
+import javax.crypto.IllegalBlockSizeException
 import javax.crypto.spec.OAEPParameterSpec
 import javax.crypto.spec.PSource
 import kotlin.io.encoding.Base64
@@ -36,12 +38,26 @@ internal object NativeRsa {
         }
     }
 
+    /**
+     * 独立的旧协议入口，只解一个完整密文块，不自动拆分或尝试其他填充。
+     * 交由提供者执行私钥运算与填充检查。密文长度或解密失败均由 NativeCrypto 统一分类。
+     */
+    fun decryptLegacy(args: List<Any?>): ByteArray {
+        val key = readKey(args.getOrNull(0), public = false)
+        val data = args.getOrNull(1).nativeBytes("data")
+        val rsa = key as? RSAKey ?: throw InvalidKeyException()
+        if (data.size != (rsa.modulus.bitLength() + 7) / 8) throw IllegalBlockSizeException()
+        return Cipher.getInstance("RSA/ECB/PKCS1Padding").apply {
+            init(Cipher.DECRYPT_MODE, key)
+        }.doFinal(data)
+    }
+
     private fun cipher(encrypt: Boolean, options: NativeObject, input: Any?, data: ByteArray): ByteArray {
         if (options["saltLength"] != null) nativeArgument("RSA 加解密不接受签名盐长度")
         return when (options["padding"]) {
             "pkcs1-v1_5" -> {
-                // 仅用于向旧协议服务端发送数据。即使绕过 TypeScript，也不能调用 v1.5 私钥解密。
-                if (!encrypt) nativeArgument("RSA 私钥解密仅支持 OAEP")
+                // rsaDecrypt 仍然只接受 OAEP，旧协议必须显式使用独立入口。
+                if (!encrypt) nativeArgument("rsaDecrypt 仅支持 OAEP")
                 if (options["hash"] != null || options["mgf1Hash"] != null || options["label"] != null) {
                     nativeArgument("PKCS#1 v1.5 加密不接受 OAEP 参数")
                 }

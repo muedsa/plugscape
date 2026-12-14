@@ -30,10 +30,11 @@ class NativeCryptoTest {
             assertContentEquals(data, call("rsaDecrypt", oaep, priv, sealed))
             expectFailure("CRYPTO_FAILED", "rsaDecrypt", oaep - "label", priv, sealed)
 
-            // 在测试服务端直接用 JCA 解开 v1.5 密文，宿主只对插件开放该模式的公钥加密。
+            // 分别通过测试端的 JCA 与宿主的独立兼容入口解开同一密文，覆盖所有密钥容器。
             val encrypted = call("rsaEncrypt", legacy, pub, data)
             val server = Cipher.getInstance("RSA/ECB/PKCS1Padding").apply { init(Cipher.DECRYPT_MODE, keys.private) }
             assertContentEquals(data, server.doFinal(encrypted))
+            assertContentEquals(data, call("rsaDecryptPkcs1v15", priv, encrypted))
             val options = legacy + ("hash" to "SHA-256")
             val signature = call("rsaSign", options, priv, data)
             val reference = Signature.getInstance("SHA256withRSA").apply { initSign(keys.private); update(data) }
@@ -47,6 +48,10 @@ class NativeCryptoTest {
         expectFailure("CRYPTO_FAILED", "rsaDecrypt", oaep, publicDer, data)
         expectFailure("CRYPTO_FAILED", "rsaEncrypt", legacy, publicDer.copyOf(10), data)
         expectFailure("INVALID_ARGUMENT", "rsaDecrypt", legacy, privateDer, data)
+        expectFailure("INVALID_ARGUMENT", "rsaDecryptPkcs1v15", publicPem, ByteArray(256))
+        for (size in listOf(0, 255, 257, 512)) {
+            expectFailure("CRYPTO_FAILED", "rsaDecryptPkcs1v15", privateDer, ByteArray(size))
+        }
     }
 
     @Test
@@ -104,6 +109,51 @@ class NativeCryptoTest {
         expectFailure("INVALID_ARGUMENT", "encrypt", raw + ("padding" to "unknown"), key, data)
         expectFailure("INVALID_ARGUMENT", "encrypt", mapOf("name" to "AES-CTR", "counter" to key, "padding" to "zero"), key, data)
         expectFailure("INVALID_ARGUMENT", "hmac", "MD5", ByteArray(0), data)
+    }
+
+    @Test
+    fun `P256 保留前导零 拒绝无效标量和曲线外公钥`() = runTest {
+        // P-256 的 379G 横坐标以零开头，标量 1 与此点协商的结果应当正好是这个横坐标。
+        val one = ByteArray(32).apply { this[31] = 1 }
+        val x = "005543894af3d00ed7d740abdbd75c96b06877b787db5f70eea78b90a8d7c00a"
+        val peer = ("04" + x + "bb4c85a3d8ea29efaafa24406912dd84d5b14dc32bf656ef6c6bd58a5d943f92").hexToByteArray()
+        assertEquals(x, call("ecdh", "P-256", one, peer).toHexString())
+        val order = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551".hexToByteArray()
+        for (bad in listOf(ByteArray(32), one.copyOf(31), order)) {
+            expectFailure("INVALID_ARGUMENT", "ecdh", "P-256", bad, peer)
+        }
+        for (bad in listOf(peer.copyOf(33), peer.copyOf().apply { this[0] = 3 }, ByteArray(65) { -1 }.apply { this[0] = 4 })) {
+            expectFailure("INVALID_ARGUMENT", "ecdh", "P-256", one, bad)
+        }
+        expectFailure("INVALID_ARGUMENT", "generateEcdhKeyPair", "P-384")
+    }
+
+    @Test
+    fun `HKDF 可派生到最后一块并拒绝序号回绕`() = runTest {
+        suspend fun derive(length: Int, salt: ByteArray? = null) =
+            call("hkdf", "SHA-256", data, mapOf("length" to length, "salt" to salt))
+        assertEquals(0, derive(0).size)
+        val full = derive(8160)
+        assertEquals(8160, full.size)
+        assertContentEquals(full.copyOf(64), derive(64, ByteArray(0)))
+        assertContentEquals(full.copyOf(65), derive(65, ByteArray(32)))
+        expectFailure("INVALID_ARGUMENT", "hkdf", "SHA-256", data, mapOf("length" to 8161))
+        expectFailure("INVALID_ARGUMENT", "hkdf", "SHA-1", data, mapOf("length" to 32))
+        expectFailure("INVALID_ARGUMENT", "hkdf", "SHA-256", data, mapOf("length" to 1, "info" to ByteArray(1025)))
+    }
+
+    @Test
+    fun `ChaCha20 Poly1305 校验空消息的标签与附加认证数据`() = runTest {
+        val key = ByteArray(32)
+        val config = mapOf("name" to "ChaCha20-Poly1305", "nonce" to ByteArray(12), "additionalData" to data)
+        val sealed = call("encrypt", config, key, ByteArray(0))
+        assertEquals(16, sealed.size)
+        assertEquals(0, call("decrypt", config, key, sealed).size)
+        expectFailure("CRYPTO_FAILED", "decrypt", config - "additionalData", key, sealed)
+        expectFailure("CRYPTO_FAILED", "decrypt", config, key, sealed.copyOf(15))
+        expectFailure("INVALID_ARGUMENT", "encrypt", config + ("nonce" to ByteArray(24)), key, data)
+        expectFailure("INVALID_ARGUMENT", "encrypt", config + ("tagBits" to 96), key, data)
+        expectFailure("INVALID_ARGUMENT", "encrypt", config + ("padding" to "none"), key, data)
     }
 
     private suspend fun call(method: String, vararg args: Any): ByteArray =

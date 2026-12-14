@@ -100,6 +100,8 @@ kotlin {
             implementation(libs.kermit)
         }
         androidMain.dependencies {
+            // Android 7–8 等缺少 ChaCha20-Poly1305 的设备仅在调用该算法时使用独立的提供者。
+            implementation(libs.conscrypt.android)
             implementation(libs.ktor.client.okhttp)
             implementation(libs.ktor.client.cio)
             implementation(libs.jsoup)

@@ -41,10 +41,64 @@ internal object NativeBinary {
     }
 
     suspend fun call(operation: String, args: List<Any?>): Any = when (operation) {
+        "bytes.concat" -> concat(args.firstOrNull().nativeList("parts"))
+        "bytes.xor" -> xor(args.firstOrNull().nativeBytes("data"), args.getOrNull(1).nativeBytes("key"))
+        "bytes.permuteBlocks" -> permute(args.firstOrNull().nativeBytes("data"), args.getOrNull(1).nativeList("order"))
         "codec.encodeText", "codec.decodeText" -> transcode(operation, args)
+        "codec.encodeBase64", "codec.decodeBase64" -> NativeBase64.call(operation == "codec.encodeBase64", args)
         "compression.compress" -> compress(args)
         "compression.decompress" -> decompress(args)
         else -> throw NativeCallError("UNIMPLEMENTED", "未知的二进制方法")
+    }
+
+    /** 先合计真实长度，只为最终结果分配一次空间，避免多段反复相加产生临时数组。 */
+    private suspend fun concat(parts: List<*>): ByteArray {
+        var size = 0
+        val context = currentCoroutineContext()
+        for (part in parts) {
+            context.ensureActive()
+            val bytes = part.nativeBytes("part")
+            if (bytes.size > NATIVE_BYTES_LIMIT - size) nativeLimit("拼接结果超过 8 MiB")
+            size += bytes.size
+        }
+        val result = ByteArray(size)
+        var offset = 0
+        for (part in parts) {
+            context.ensureActive()
+            val bytes = part.nativeBytes("part")
+            bytes.copyInto(result, offset)
+            offset += bytes.size
+        }
+        return result
+    }
+
+    private suspend fun xor(data: ByteArray, key: ByteArray): ByteArray {
+        if (key.isEmpty()) nativeArgument("异或密钥不能为空")
+        val context = currentCoroutineContext()
+        return ByteArray(data.size) { i ->
+            if (i and 8191 == 0) context.ensureActive()
+            (data[i].toInt() xor key[i % key.size].toInt()).toByte()
+        }
+    }
+
+    /** 目标块位置 i 取自源块 order[i]。拒绝重复下标和残缺尾块，保证操作可逆。 */
+    private suspend fun permute(data: ByteArray, order: List<*>): ByteArray {
+        val size = order.size
+        if (size !in 1..256 || data.size % size != 0) nativeArgument("块长应为 1 到 256，输入必须按块对齐")
+        val seen = BooleanArray(size)
+        val indices = IntArray(size) { i ->
+            val index = order[i].nativeInt("order", 0 until size)
+            if (seen[index]) nativeArgument("块内置换下标不能重复")
+            seen[index] = true
+            index
+        }
+        val context = currentCoroutineContext()
+        val result = ByteArray(data.size)
+        for (offset in data.indices step size) {
+            if (offset % 8192 < size) context.ensureActive()
+            for (i in indices.indices) result[offset + i] = data[offset + indices[i]]
+        }
+        return result
     }
 
     private fun transcode(operation: String, args: List<Any?>): Any {

@@ -135,7 +135,8 @@ it("按详情按钮提交作品上下文并处理两种结果", async () => {
 | 设置、存储和凭据 | 用 `settings`、`storage`、`secrets` 提供初值。用 `host.storage.snapshot()` 检查写入，用 SDK 的 `secrets.get()` 读取测试凭据。 |
 | 插件资源 | 用 `assets: { "目录/文件": Uint8Array }` 提供字节，插件调用 `assets.readBytes()`。也可以测试资源缺失。 |
 | 加密、解压和文本编码 | 测试工具提供基于 Node.js 的实现，可断言散列、密文或解码后的结果。用 `native` 中的同名处理器替换实现以模拟特定故障。 |
-| DOM 和 Protobuf | 在 `native` 中按方法名提供固定处理器，例如 `"dom.extract"`。处理器接收调用参数数组，适合断言 HTML、选择器和解析参数。 |
+| 原始字节和 Protobuf 字段 | `bytes`、`Base64`、`protobuf.encodeRaw`、`protobuf.decodeRaw` 内置可用，能直接断言报文字节和字段顺序。 |
+| DOM 和带描述集的 Protobuf | 在 `native` 中按方法名提供固定处理器，例如 `"dom.extract"`。处理器接收调用参数数组，适合断言 HTML、选择器和解析参数。 |
 | WebSocket | `websocket(url, options)` 返回模拟连接。用 `next()` 依次交付消息和关闭事件，用 `send()` 检查插件发出的数据。 |
 | 日志 | 插件通过 SDK 的 `log.info()` 等方法记录内容，测试读取 `host.log.entries`。 |
 
@@ -216,9 +217,45 @@ it("读取包内资源，并使用 gzip 和 SHA-256", async () => {
 });
 ~~~
 
+### 密钥协商与二进制协议
+
+`createMockHost()` 内置 P-256 ECDH、HKDF-SHA256 和 ChaCha20-Poly1305。下面用本地的两对临时密钥验证双方能解开同一个包，再检查传输中修改一个字节时能否拒绝解密。
+
+~~~ts
+import { bytes, crypto, protobuf } from "@plugscape/sdk";
+import { createMockHost } from "@plugscape/testing";
+import { expect, it } from "vitest";
+
+it("协商临时密钥、传输大整数 ID 并校验密文", async () => {
+  const host = createMockHost();
+  try {
+    const a = await crypto.generateEcdhKeyPair("P-256");
+    const b = await crypto.generateEcdhKeyPair("P-256");
+    const kdf = { length: 32, info: Uint8Array.of(1) };
+    const keyA = await crypto.hkdf("SHA-256", await crypto.ecdh("P-256", a.privateKey, b.publicKey), kdf);
+    const keyB = await crypto.hkdf("SHA-256", await crypto.ecdh("P-256", b.privateKey, a.publicKey), kdf);
+    const fields = [{ field: 1, type: "varint", value: "9007199254740993" }] as const;
+    const payload = await protobuf.encodeRaw(fields);
+    const nonce = await crypto.randomBytes(12);
+    const options = { name: "ChaCha20-Poly1305", nonce } as const;
+    const frame = await bytes.concat([nonce, await crypto.encrypt(options, keyA, payload)]);
+    const read = () => crypto.decrypt({ ...options, nonce: frame.subarray(0, 12) }, keyB, frame.subarray(12));
+    expect(await protobuf.decodeRaw(await read())).toEqual(fields);
+    frame[12] ^= 1;
+    await expect(read()).rejects.toMatchObject({ code: "CRYPTO_FAILED" });
+  } finally {
+    host.restore();
+  }
+});
+~~~
+
+协议迁移时建议用已知报文核对编码结果。可参考 [标准测试向量、原始字段和字节操作](https://github.com/muedsa/plugscape/blob/main/testing/test/protocol.test.ts)。
+
 ### RSA 签名与验签
 
 `createMockHost()` 默认使用 Node 的 `crypto`，支持 HMAC-MD5、AES-CBC / ECB 的五种填充、RSA-OAEP、PKCS#1 v1.5 公钥加密，以及 PSS 和 PKCS#1 v1.5 签名验签。无需手写桩函数。建议在测试中临时生成密钥，用独立的验签调用核对摘要和盐长度。
+
+旧协议的 `crypto.rsaDecryptPkcs1v15(privateKey, ciphertext)` 使用 Node 的单块私钥解密。若当前 Node 或 OpenSSL 禁用了这种解密方式，测试宿主返回 `CAPABILITY_MISSING`，可用 `native` 注入固定的 `"crypto.rsaDecryptPkcs1v15"` 处理器。部分实现对非法填充会返回替代字节，建议单独测试业务完整性校验。 [密钥格式与旧协议风险](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_NATIVE_API.md#rsa-旧协议加解密)
 
 ~~~ts
 import { constants, generateKeyPairSync, verify } from "node:crypto";
@@ -306,7 +343,7 @@ it("用固定结果验证 DOM 查询与 Protobuf 描述集调用", async () => {
 });
 ~~~
 
-示例字节由 fixture 解释。实际 DOM 或 Protobuf 的解析结果可以在 App 或 Kotlin 宿主测试中验证。Node 默认的编解码器和 RC4 等平台差异可用 `native` 覆盖，再在目标宿主验证。 [原生实现测试](../plugin-runtime/src/jvmTest/kotlin/com/muedsa/plugscape/plugin/runtime/PluginNativeBridgeTest.kt)
+示例字节由 fixture 解释。实际 DOM 或带描述集的 Protobuf 解析结果可以在 App 或 Kotlin 宿主测试中验证。原始字段接口无需注入处理器。Node 默认的编解码器和 RC4 等平台差异可用 `native` 覆盖，再在目标宿主验证。 [原生实现测试](../plugin-runtime/src/jvmTest/kotlin/com/muedsa/plugscape/plugin/runtime/PluginNativeBridgeTest.kt)
 
 ### WebSocket
 

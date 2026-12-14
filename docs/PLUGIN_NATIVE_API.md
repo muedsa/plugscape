@@ -1,6 +1,6 @@
 # 插件原生数据 API
 
-在 Android 手机、Android TV 和桌面端，SDK 可以把 HTML、XML 和字节数据交给宿主处理。下面的方法都返回 Promise。已有网页请求时可用 `http.fetchDom` 一次完成请求和提取。已有文本或字节时调用 `dom`、`codec`、`compression`、`crypto` 或 `protobuf`。这些计算和包内资源读取无需额外权限，发起网络请求仍需 `network`。
+在 Android 手机、Android TV 和桌面端，SDK 可以把 HTML、XML 和字节数据交给宿主处理。下面的方法都返回 Promise。已有网页请求时可用 `http.fetchDom` 一次完成请求和提取。已有文本或字节时调用 `dom`、`codec`、`bytes`、`compression`、`crypto` 或 `protobuf`。这些计算和包内资源读取无需额外权限，发起网络请求仍需 `network`。
 
 原生桥接受 `Uint8Array` 以及可表示为普通数值、字符串、数组与对象的数据。单次参数或结果的字节预算为 8 MiB，结构还有嵌套和项目数限制。以分页、有限选择器结果和小批次处理数据。 [SDK 导出](../sdk/src/index.ts) · [宿主桥](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/PluginNativeBridge.kt)
 
@@ -186,6 +186,69 @@ export async function readBrotliFile(url: string): Promise<string> {
 
 `readBrotliFile` 适用于正文自身就是 Brotli 文件的协议。若 HTTP 客户端已经处理了传输层 `Content-Encoding`，直接按响应正文格式读取。
 
+## Base64 与自定义字符表
+
+一次性转换可以调用 `codec.encodeBase64(data, alphabet?, options?)` 和 `codec.decodeBase64(text, alphabet?, options?)`。同一协议多处使用同一张表时，在模块顶层创建 `new Base64(alphabet?, options?)` 复用配置。实例无需关闭。每次编码或解码只调用一次宿主，插件无需逐字节查表、拼接字符串或构造中间的十六进制文本。
+
+| 参数 | 规则 |
+| --- | --- |
+| `alphabet` | 按索引 0–63 排列的 64 个不同 Unicode 码点。省略时使用 `Base64.STANDARD_ALPHABET`，URL 安全表为 `Base64.URL_SAFE_ALPHABET` |
+| `padding` 省略 | 编码时按需补 `=`，解码时接受正确填充或完全省略填充 |
+| `padding: true` | 编码和解码都要求按四个符号一组补齐 |
+| `padding: false` | 不写入也不接受填充。此时可以把 `=` 放在表内作为普通数据字符 |
+| `ignoreWhitespace: true` | 解码前忽略 ASCII 空格、制表符、回车、换行和换页符。默认关闭，开启时字符表不能包含这些字符 |
+
+~~~ts
+import { Base64, codec } from "@plugscape/sdk";
+
+// 演示一张反向排列的表。替换成协议提供的 64 个字符，不要在末尾追加第 65 个填充符。
+const alphabet = "/+9876543210zyxwvutsrqponmlkjihgfedcbaZYXWVUTSRQPONMLKJIHGFEDCBA";
+const custom = new Base64(alphabet, { ignoreWhitespace: true });
+const urlSafe = new Base64(Base64.URL_SAFE_ALPHABET, { padding: false });
+
+export async function encodeExamples() {
+  const bytes = Uint8Array.of(251, 255);
+  const standard = await codec.encodeBase64(bytes);           // "+/8="
+  const reversed = await custom.encode(bytes);                // "BAD="
+  const short = await urlSafe.encode(bytes);                  // "-_8"
+  const original = await codec.decodeBase64("BAD=", alphabet); // Uint8Array [251, 255]
+  return { standard, reversed, short, original };
+}
+
+export async function textRoundTrip() {
+  const utf8 = await codec.encodeText("第一集");
+  const encoded = await custom.encode(utf8);
+  const decoded = await custom.decode(encoded);
+  return codec.decodeText(decoded, "utf-8", { fatal: true }); // "第一集"
+}
+~~~
+
+如果原文是图片、密文或压缩包，直接把 `decode` 返回的 `Uint8Array` 交给后续 API。对于二进制 HTTP 接口，可以直接发送字节，读取时指定 `responseType: "bytes"`，只在协议要求时做 Base64 转换。
+
+字符表长度错误、重复字符或选项冲突会在调用时抛出 `INVALID_ARGUMENT`。表外字符、不完整填充和非零尾部填充位会抛出 `PARSE`。宿主不会猜测或混用其他字符表。单次输入和输出各自受原生桥 8 MiB 预算限制，使用 ASCII 表时最多可将 6 MiB 原始数据编码为 8 MiB 文本。 [SDK 定义](../sdk/src/binary.ts) · [测试用例](../testing/test/base64.test.ts)
+
+## 字节拼接、异或与块内置换
+
+`bytes` 的三个方法都返回新的 `Uint8Array`，只读取传入视图的有效范围。需要组合多段数据时，一次把所有片段传给 `concat`，可以减少 JS 与宿主之间的往返。
+
+~~~ts
+import { bytes } from "@plugscape/sdk";
+
+export async function readPacket() {
+  const packet = Uint8Array.of(9, 1, 2, 3, 4, 5, 6, 9);
+  const body = packet.subarray(1, 7);
+  const mixed = await bytes.permuteBlocks(body, [2, 0, 1]); // [3, 1, 2, 6, 4, 5]
+  const restored = await bytes.permuteBlocks(mixed, [1, 2, 0]); // [1, 2, 3, 4, 5, 6]
+  const mask = Uint8Array.of(255, 1);
+  const masked = await bytes.xor(restored, mask); // [254, 3, 252, 5, 250, 7]
+  return bytes.concat([packet.subarray(0, 1), await bytes.xor(masked, mask), packet.subarray(7)]);
+}
+~~~
+
+- `bytes.concat(parts)` 按顺序拼接，`[]` 返回空数组。单次输入受 8 MiB 总预算限制。
+- `bytes.xor(data, key)` 按 `key[i % key.length]` 循环异或，密钥不能为空。重复异或只适合兼容数据格式，不提供保密性。
+- `bytes.permuteBlocks(data, order)` 以 `order.length` 为块长。每块的第 `i` 个输出字节取自该块的第 `order[i]` 个输入字节，下标从 0 开始。块长限 1–256，必须列出全部下标且不能重复。输入末尾有残块时抛出 `INVALID_ARGUMENT`，调用方应按协议先分离尾部。
+
 ## 摘要、签名与加解密
 
 | 方法 | 参数规则 |
@@ -194,9 +257,13 @@ export async function readBrotliFile(url: string): Promise<string> {
 | `crypto.digestBatch(algorithm, inputs)` | 输入字节数组列表，按顺序返回摘要列表，单批最多 4096 项 |
 | `crypto.hmac(algorithm, key, data)` | 与 `digest` 使用相同的算法名。密钥为非空字节，返回 HMAC 字节 |
 | `crypto.randomBytes(length)` | 生成 0–65536 个随机字节 |
+| `crypto.generateEcdhKeyPair("P-256")` | 生成一对临时密钥，返回 `{ privateKey, publicKey }` |
+| `crypto.ecdh("P-256", privateKey, peerPublicKey)` | 输入本方私钥和对端公钥，返回 32 字节共享秘密 |
+| `crypto.hkdf("SHA-256", ikm, options)` | 用 RFC 5869 的 Extract 和 Expand 派生指定长度的字节 |
 | `crypto.encrypt(options, key, data)`、`crypto.decrypt(options, key, data)` | 对称加解密，选项见下表 |
 | `crypto.rsaEncrypt(options, publicKey, data)` | 公钥加密短消息，可选 OAEP 或 PKCS#1 v1.5 |
 | `crypto.rsaDecrypt(options, privateKey, data)` | 私钥解密，仅支持 OAEP |
+| `crypto.rsaDecryptPkcs1v15(privateKey, data)` | 旧协议专用，解密一个 RSAES-PKCS1-v1_5 密文块 |
 | `crypto.rsaSign(options, privateKey, data)` | 对原始消息签名，可选 PSS 或 PKCS#1 v1.5，返回签名字节 |
 | `crypto.rsaVerify(options, publicKey, data, signature)` | 用公钥验签，签名不匹配时返回 `false` |
 
@@ -240,7 +307,58 @@ AES 密钥使用 16、24 或 32 字节。`encryptAndRead(note, await crypto.rand
 | `AES-CBC` | `iv` 为 16 字节，可选 `padding`，默认 PKCS#7 |
 | `AES-ECB` | 不使用 IV，可选 `padding`，默认 PKCS#7 |
 | `AES-CTR` | `counter` 为 16 字节 |
+| `ChaCha20-Poly1305` | 32 字节密钥、12 字节 `nonce`，可选 `additionalData`，末尾固定附加 16 字节标签 |
 | `RC4` | 无额外选项，密钥 1–256 字节 |
+
+### P-256 密钥协商和 HKDF
+
+私钥是固定 32 字节的大端标量。公钥是 65 字节的 SEC1 未压缩点，按 `0x04 || X || Y` 排列，坐标各为 32 字节。若协议使用 Base64，先解出公钥字节。压缩点、PEM、SPKI 和曲线外的点不能直接作为 `peerPublicKey`。握手时只发送本方公钥，按协议验证对端身份，避免在密钥协商时接受被替换的公钥。
+
+~~~ts
+import { codec, crypto } from "@plugscape/sdk";
+
+// 用两个本地临时密钥演示握手。实际对端会在自己的设备上持有它的私钥。
+export async function agree() {
+  const client = await crypto.generateEcdhKeyPair("P-256");
+  const server = await crypto.generateEcdhKeyPair("P-256");
+  const shared = await crypto.ecdh("P-256", client.privateKey, server.publicKey);
+  const peerShared = await crypto.ecdh("P-256", server.privateKey, client.publicKey);
+  const options = {
+    length: 32,
+    salt: await crypto.randomBytes(32),
+    info: await codec.encodeText("media-v1/client-to-server"),
+  };
+  // 真实协议需要两端约定同一份 salt 和 info。这里只返回是否相同，避免泄露密钥。
+  const key = await crypto.hkdf("SHA-256", shared, options);
+  const peerKey = await crypto.hkdf("SHA-256", peerShared, options);
+  return key.every((value, index) => value === peerKey[index]);
+}
+~~~
+
+`crypto.hkdf` 的 `ikm` 是原始密钥材料。`length` 按字节计，允许 0–8160。`salt` 缺省或为空时等效于 32 字节全零，`info` 缺省为空，最多 1024 字节。与已有协议对接时按其约定选择参数。设计新协议时为不同方向和用途分配不同的 `info`。不要记录私钥、共享秘密或派生的密钥。
+
+### ChaCha20-Poly1305
+
+使用 RFC 8439 的 12 字节 nonce。同一密钥下每次加密必须使用不同的 nonce。下面仅加密一次，双方约定帧布局为 `nonce || 密文 || 标签`，附加认证数据 `additionalData` 由双方预先约定。
+
+~~~ts
+import { bytes, codec, crypto } from "@plugscape/sdk";
+
+export async function packetRoundTrip(text: string) {
+  const key = await crypto.randomBytes(32);
+  const nonce = await crypto.randomBytes(12);
+  const additionalData = await codec.encodeText("media-v1");
+  const options = { name: "ChaCha20-Poly1305", nonce, additionalData } as const;
+  const sealed = await crypto.encrypt(options, key, await codec.encodeText(text));
+  const frame = await bytes.concat([nonce, sealed]);
+  const opened = await crypto.decrypt(
+    { ...options, nonce: frame.subarray(0, 12) }, key, frame.subarray(12),
+  );
+  return codec.decodeText(opened, "utf-8", { fatal: true });
+}
+~~~
+
+如果接口分开传递密文和标签，解密前用 `bytes.concat([ciphertext, tag])` 合并。认证失败抛出 `CRYPTO_FAILED`，不会返回部分明文。密钥和 nonce 长度错误、指定 `tagBits` 或 `padding` 会抛出 `INVALID_ARGUMENT`。桌面端使用 JDK 实现，Android 优先使用系统实现，缺少该算法时按需加载应用内的 Conscrypt。
 
 ### AES 块填充
 
@@ -283,7 +401,7 @@ export function readLegacyPayload(bytes: Uint8Array, key: Uint8Array, iv: Uint8A
 
 ### RSA 密钥格式
 
-四个 RSA 方法都接受 PEM 文本或 DER 格式的 `Uint8Array`。密钥容器与运算填充独立，例如 `RSA PRIVATE KEY` 可以用于 OAEP 解密或 PSS 签名。私钥必须未加密，请勿把生产私钥写入插件包、日志或测试代码。
+RSA 方法都接受 PEM 文本或 DER 格式的 `Uint8Array`。密钥容器与运算填充独立，例如 `RSA PRIVATE KEY` 可以用于 OAEP 解密或 PSS 签名。私钥必须未加密，请勿把生产私钥写入插件包、日志或测试代码。
 
 | 传入密钥 | 容器 | PEM 头 |
 | --- | --- | --- |
@@ -312,9 +430,9 @@ export async function rsaRoundTrip(publicPem: string, privatePem: string): Promi
 }
 ~~~
 
-### RSA 旧协议公钥加密
+### RSA 旧协议加解密
 
-如果服务端要求 JSEncrypt 的 PKCS#1 v1.5 加密格式，显式传入 `{ padding: "pkcs1-v1_5" }`，不要传入 `hash`、`mgf1Hash` 或 `label`。SDK 返回二进制密文，按服务端协议决定是否编码为 Base64。宿主不提供 v1.5 私钥解密，也不会在 OAEP 失败后尝试其他填充。
+如果服务端要求 JSEncrypt 的 PKCS#1 v1.5 加密格式，显式传入 `{ padding: "pkcs1-v1_5" }`，不要传入 `hash`、`mgf1Hash` 或 `label`。SDK 返回二进制密文，按服务端协议决定是否编码为 Base64。私钥解密使用独立的 `rsaDecryptPkcs1v15`。`rsaDecrypt` 始终只接受 OAEP，失败后不会切换填充。
 
 ~~~ts
 import { codec, crypto } from "@plugscape/sdk";
@@ -323,9 +441,20 @@ export async function encryptForLegacyServer(publicPem: string, value: string) {
   const data = await codec.encodeText(value, "utf-8");
   return crypto.rsaEncrypt({ padding: "pkcs1-v1_5" }, publicPem, data);
 }
+
+// 示例假设使用 2048 位 RSA，响应为单块密文的 Base64 文本。
+export async function decryptLegacyResponse(privatePem: string, response: string) {
+  const block = await codec.decodeBase64(response);
+  // 保留原始字节，后续按协议校验完整性再使用。
+  return crypto.rsaDecryptPkcs1v15(privatePem, block);
+}
 ~~~
 
 对 2048 位密钥，OAEP 配合 SHA-256 最多加密 190 字节，PKCS#1 v1.5 最多加密 245 字节。长度按编码后的字节计算。新协议优先使用 OAEP 封装短密钥，再用 AES-GCM 加密正文。
+
+`rsaDecryptPkcs1v15` 每次只接收一个与 RSA 模长等长的密文块，2048 位对应 256 字节。长度不符或平台报告解密失败时统一抛出 `CRYPTO_FAILED`。部分提供者可能对错误填充返回替代字节，调用成功也需要验证消息完整性。
+
+**仅用于兼容旧协议。** 如果远端可以控制密文，并通过响应内容、重试或耗时判断填充是否有效，就可能形成填充预言攻击。统一错误码无法消除时序差异。旧协议应使用独立密钥，避免向远端暴露解密与校验的差别。
 
 ### RSA 签名与验签
 
@@ -364,6 +493,53 @@ export async function readTemplate(): Promise<unknown> {
 ~~~
 
 ## Protobuf
+
+如果已经有 `.proto` 文件，优先使用下面的描述集方案，可以按字段名读写。只有字段号和线上格式时，用 `encodeRaw` 和 `decodeRaw` 直接处理原始字段。
+
+### 无描述集的原始字段
+
+`protobuf.encodeRaw(fields)` 按数组顺序编码，`protobuf.decodeRaw(data)` 按线上顺序返回 `ProtoRawField[]`，保留重复字段。两个方法都不分配描述集句柄，无需 `close()`。单次最多 16384 个字段，字段号为 1–536870911。
+
+| `type` | wire type | `value` |
+| --- | --- | --- |
+| `"varint"` | 0 | 无符号变长整数，最大 2⁶⁴−1 |
+| `"fixed64"` | 1 | 8 字节小端无符号整数，最大 2⁶⁴−1 |
+| `"bytes"` | 2 | `Uint8Array`，不含长度前缀。可以是文本、嵌套消息或 packed 数组 |
+| `"fixed32"` | 5 | 4 字节小端无符号整数，传入 0–4294967295 的 `number` |
+
+`varint` 和 `fixed64` 编码时接受非负安全整数或十进制数字字符串。数值超过 `Number.MAX_SAFE_INTEGER` 时必须传字符串，解码也会返回字符串。字段号相同的项可能出现多次，使用 `filter` 或遍历读取。下面约定字段 1 是作品 ID，字段 2 是可重复的剧集子消息，子消息的字段 1 是 UTF-8 标题。
+
+~~~ts
+import { codec, protobuf, type ProtoRawField } from "@plugscape/sdk";
+
+export async function episodeList() {
+  const fields: ProtoRawField[] = [{ field: 1, type: "varint", value: "9007199254740993" }];
+  for (const title of ["第一集", "第二集"]) {
+    const child = await protobuf.encodeRaw([
+      { field: 1, type: "bytes", value: await codec.encodeText(title) },
+    ]);
+    fields.push({ field: 2, type: "bytes", value: child });
+  }
+
+  const packet = await protobuf.encodeRaw(fields);
+  const titles: string[] = [];
+  let id: string | undefined;
+  for (const item of await protobuf.decodeRaw(packet)) {
+    if (item.field === 1 && item.type === "varint") id = String(item.value);
+    if (item.field !== 2 || item.type !== "bytes") continue;
+    for (const child of await protobuf.decodeRaw(item.value)) {
+      if (child.field === 1 && child.type === "bytes") {
+        titles.push(await codec.decodeText(child.value, "utf-8", { fatal: true }));
+      }
+    }
+  }
+  return { id, titles }; // { id: "9007199254740993", titles: ["第一集", "第二集"] }
+}
+~~~
+
+原始接口只解析一层，不推断符号、ZigZag、浮点数或文本。不要对未知的 `bytes` 递归解码。解码遇到截断、溢出、非法标记或 group 时抛出 `PARSE`，编码输入不合法时抛出 `INVALID_ARGUMENT`。字段数量、参数或结果超限时抛出 `LIMIT_EXCEEDED`。重新编码会使用标准变长整数表示，若协议需要对原始报文验签，应保留原始字节。 [完整测试](../testing/test/protocol.test.ts)
+
+### 使用描述集
 
 `protobuf.load(bytes)` 读取 `protoc` 生成的 `FileDescriptorSet`，包含所用的传递依赖。将描述集随插件打包，然后用 `schema.decode(messageType, data)`、`schema.encode(messageType, object)` 转换。消息名使用包名加消息名，字段使用 `.proto` 中的原始名称。读完调用 `schema.close()`。
 

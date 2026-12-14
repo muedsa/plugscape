@@ -19,6 +19,21 @@ internal class NativeProtobuf {
     private var next = 1
 
     suspend fun call(operation: String, args: List<Any?>): Any? = try {
+        // 原始字段不依赖描述集，也不占用或等待会话内的描述集句柄。
+        when (operation) {
+            "encodeRaw" -> NativeProtoWire.encode(args.firstOrNull().nativeList("fields"))
+            "decodeRaw" -> NativeProtoWire.decode(args.firstOrNull().nativeBytes("data"))
+            else -> schemaCall(operation, args)
+        }
+    } catch (_: InvalidProtocolBufferException) {
+        throw NativeCallError("PARSE", "Protobuf 字节格式无效")
+    } catch (_: DescriptorValidationException) {
+        throw NativeCallError("PARSE", "Protobuf 描述集无效")
+    } catch (_: UninitializedMessageException) {
+        nativeArgument("缺少 Protobuf 必填字段")
+    }
+
+    private suspend fun schemaCall(operation: String, args: List<Any?>): Any? =
         lock.withLock {
             if (operation == "load") {
                 if (schemas.size >= 8) nativeLimit("当前会话打开的 Protobuf 描述集超过 8 个")
@@ -42,13 +57,6 @@ internal class NativeProtobuf {
                 else -> throw NativeCallError("UNIMPLEMENTED", "未知的 Protobuf 方法")
             }
         }
-    } catch (_: InvalidProtocolBufferException) {
-        throw NativeCallError("PARSE", "Protobuf 字节格式无效")
-    } catch (_: DescriptorValidationException) {
-        throw NativeCallError("PARSE", "Protobuf 描述集无效")
-    } catch (_: UninitializedMessageException) {
-        nativeArgument("缺少 Protobuf 必填字段")
-    }
 
     private fun input(bytes: ByteArray): CodedInputStream = CodedInputStream.newInstance(bytes).apply {
         setRecursionLimit(32)
