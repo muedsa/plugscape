@@ -19,6 +19,8 @@ data class PlayerState(
     val playWhenReady: Boolean = false,
     /** 平台识别出可以自动恢复的终止错误时，指定重新载入的位置。 */
     val recovery: PlaybackRecovery? = null,
+    /** 已有可播放的数据，即使以暂停状态预缓冲也会就绪。初始空闲状态和缓冲中均为 false。 */
+    val ready: Boolean = false,
 )
 
 enum class PlaybackRecovery {

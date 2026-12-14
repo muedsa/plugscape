@@ -36,9 +36,7 @@ import com.muedsa.plugscape.core.progressKey
 import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.player.PlayerState
-import com.muedsa.plugscape.plugin.api.DanmakuComment
 import com.muedsa.plugscape.plugin.api.Episode
-import com.muedsa.plugscape.plugin.api.LiveDanmakuComment
 import com.muedsa.plugscape.plugin.api.MediaDetail
 import com.muedsa.plugscape.plugin.api.PageEvent
 import com.muedsa.plugscape.plugin.api.PageResult
@@ -55,7 +53,6 @@ import com.muedsa.plugscape.ui.platform.PlatformBackHandler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
@@ -208,18 +205,12 @@ internal fun MediaRoute(
                 val startPosition = saved?.resumePositionMs ?: descriptor.startPositionMs
                 val danmaku = episode.danmaku ?: media.danmaku
                 val danmakuEpisode = if (danmaku == episode.danmaku) episode else episode.copy(danmaku = danmaku)
-                // 自定义静态弹幕沿用插件起播前的回调。弹弹play请求随播放页启动。
-                val comments = if (danmakuSettings.visible && danmaku?.requestsStatic == true) {
-                    runCatchingCancellable { gateway.getDanmaku(target.sourceId, danmakuEpisode) }.getOrDefault(emptyList())
-                } else emptyList()
-                val stream = if (danmakuSettings.visible && danmaku?.requestsStream == true) {
-                    gateway.getDanmakuStream(target.sourceId, danmakuEpisode)
-                } else null
+                // 解析成功即可预缓冲。弹幕在播放页独立请求，验证失败也不会进入播放地址的认证流程。
                 ensureActive()
                 lastEpisodeId = episode.id
                 lastLineId = lineId
                 if (isTv) episodeFocusHistory[lineId] = episode
-                playback = MediaPlayback(danmakuEpisode, lineId, descriptor.copy(startPositionMs = startPosition), comments, stream)
+                playback = MediaPlayback(danmakuEpisode, lineId, descriptor.copy(startPositionMs = startPosition))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (auth: PluginError.AuthRequired) {
@@ -252,32 +243,42 @@ internal fun MediaRoute(
 
     when {
         playing != null && loaded != null -> {
-            val danmaku = playing.episode.danmaku?.takeIf { it.usesDandanplay }
-            val dandanplay = dandanplayGateway?.takeIf { danmaku != null }
+            val danmaku = playing.episode.danmaku?.takeIf { danmakuSettings.visible }
+            val dandanplay = dandanplayGateway?.takeIf { danmaku?.usesDandanplay == true }
             val binding = DandanplayBindingKey(target.sourceId, target.mediaId, playing.episode.progressKey(playing.lineId))
-            var comments by remember(playing) { mutableStateOf(playing.danmaku) }
-            var manualMatchApplied by remember(playing) { mutableStateOf(false) }
-            LaunchedEffect(playing, gateway, dandanplay, active, danmakuSettings.visible, manualMatchApplied) {
-                if (!active || !danmakuSettings.visible || danmaku == null || manualMatchApplied) {
-                    return@LaunchedEffect
-                }
-                val loadedComments = runCatchingCancellable {
-                    // 只有播放页知道作品与线路，能将保存的绑定限定到当前剧集。
-                    dandanplay?.commentsFor(danmaku, binding) ?: gateway.getDanmaku(target.sourceId, playing.episode)
-                }
-                    .onFailure { error ->
-                        logFailure("Dandanplay", error) { "加载插件 ${target.sourceId} 的弹弹play弹幕失败" }
-                    }
-                    .getOrDefault(emptyList())
-                // 用户可能在自动查询尚未结束时已经确认新匹配，保留手动结果。
-                if (!manualMatchApplied) comments = loadedComments
+            val session = remember(playing, gateway, danmaku, dandanplay) {
+                PlaybackDanmaku(
+                    loadComments = when {
+                        danmaku == null -> null
+                        danmaku.usesDandanplay && dandanplay != null -> suspend { dandanplay.commentsFor(danmaku, binding) }
+                        danmaku.usesDandanplay || danmaku.requestsStatic ->
+                            suspend { gateway.getDanmaku(target.sourceId, playing.episode) }
+                        else -> null
+                    },
+                    openStream = if (danmaku?.requestsStream == true) {
+                        { gateway.getDanmakuStream(target.sourceId, playing.episode) }
+                    } else null,
+                )
+            }
+            // 验证页覆盖播放页时保留另一条正在运行的请求。退出播放、切集或完成手动匹配才取消它。
+            if (session.staticLoading) {
+                LaunchedEffect(session) { session.loadStatic() }
             }
             PlayerScreen(
                 title = "${loaded.title} · ${playing.episode.title}",
                 descriptor = playing.descriptor,
                 onBack = { playback = null },
-                danmaku = comments,
-                danmakuStream = playing.danmakuStream,
+                danmaku = session,
+                onAuthenticate = onAuthenticate?.let { login ->
+                    { page, retryDanmaku ->
+                        login(page) {
+                            scope.launch {
+                                snapshotFlow { isActive }.first { it }
+                                if (playback === playing) retryDanmaku()
+                            }
+                        }
+                    }
+                },
                 danmakuSettings = danmakuSettings,
                 danmakuMatchDialog = if (dandanplay == null) null else { dismiss ->
                     DandanplayMatchDialog(
@@ -291,8 +292,7 @@ internal fun MediaRoute(
                             // 下载成功后提交绑定。下载或写入失败时允许在弹窗中重试。
                             val matchedComments = dandanplay.comments(episode.id)
                             dandanplay.saveBinding(binding, episode.id)
-                            manualMatchApplied = true
-                            comments = matchedComments
+                            session.applyMatch(matchedComments)
                         },
                     )
                 },
@@ -394,8 +394,6 @@ private data class MediaPlayback(
     val episode: Episode,
     val lineId: String?,
     val descriptor: PlaybackDescriptor,
-    val danmaku: List<DanmakuComment>,
-    val danmakuStream: Flow<List<LiveDanmakuComment>>?,
 )
 
 /** 优先恢复原播放入口。跨线路续播只匹配插件明确声明的同一集。 */

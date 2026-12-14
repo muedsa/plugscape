@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -81,6 +82,9 @@ internal class MpvPlayerController(
                         fail(error)
                     }
                 }
+                // 视频连续出帧时 signals 可能一直可读，接收操作不会挂起。让同一线程上排队的
+                // 播放、暂停及释放命令先执行，避免打开弹幕验证页后视频仍持续前进。
+                yield()
             }
         }
     }
@@ -230,7 +234,11 @@ internal class MpvPlayerController(
                     next = next.copy(started = true)
                     active.checkExternalAudio()
                 }
-                MpvEvent.PLAYBACK_RESTART -> playbackClock.reset()
+                MpvEvent.PLAYBACK_RESTART -> {
+                    // FILE_LOADED 只表示打开了文件。首帧准备完成（包括暂停预载）后才允许开始起播计时。
+                    active.prepared = true
+                    playbackClock.reset()
+                }
                 MpvEvent.PROPERTY_CHANGE -> {
                     val index = (event.replyUserData - 1).toInt()
                     val value = event.data?.let(::MpvPropertyValue)
@@ -247,9 +255,11 @@ internal class MpvPlayerController(
                 }
             }
         }
+        val buffering = (!active.fileLoaded || active.waitingForCache || active.seeking) && !next.ended
         _state.value = next.copy(
             playing = active.fileLoaded && !active.paused && !next.ended,
-            buffering = (!active.fileLoaded || active.waitingForCache || active.seeking) && !next.ended,
+            buffering = buffering,
+            ready = active.prepared && !buffering && !next.ended,
             playWhenReady = !active.paused && !next.ended,
         )
         _mediaInfo.value = nextInfo
@@ -262,6 +272,7 @@ internal class MpvPlayerController(
         _state.value = state.value.copy(
             playing = false,
             buffering = false,
+            ready = false,
             ended = false,
             recovery = recovery,
             error = (error as? MpvUnavailable)?.message ?: "视频播放失败",
@@ -326,6 +337,7 @@ private class MpvPlaybackSession(
     var paused: Boolean,
 ) : AutoCloseable {
     var fileLoaded = false
+    var prepared = false
     var waitingForCache = false
     var seeking = false
     private var videoWidth = 0

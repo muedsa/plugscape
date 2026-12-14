@@ -143,6 +143,7 @@ class Media3PlayerController(
                     current.copy(
                         playing = false,
                         buffering = false,
+                        ready = false,
                         error = error.message ?: "视频播放失败",
                         playWhenReady = player.playWhenReady,
                         recovery = recovery,
@@ -211,7 +212,9 @@ class Media3PlayerController(
         if (requiresExternalAudio && playbackState == Player.STATE_READY && !player.currentTracks.isTypeSelected(C.TRACK_TYPE_AUDIO)) {
             // 两路都准备完成后，空轨道或不受支持的音频也应提示失败，防止继续无声播放。
             player.stop()
-            _state.update { it.copy(playing = false, buffering = false, seekable = false, error = "独立音频轨道不可用") }
+            _state.update {
+                it.copy(playing = false, buffering = false, ready = false, seekable = false, error = "独立音频轨道不可用")
+            }
             return
         }
         val playing = player.isPlaying
@@ -222,6 +225,7 @@ class Media3PlayerController(
                 playing = playing,
                 playWhenReady = player.playWhenReady,
                 buffering = playbackState == Player.STATE_BUFFERING,
+                ready = playbackState == Player.STATE_READY && it.error == null,
                 live = it.live || player.isCurrentMediaItemLive,
                 started = it.started || playing,
                 ended = if (playbackState == Player.STATE_IDLE) it.ended else playbackState == Player.STATE_ENDED,

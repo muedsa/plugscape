@@ -5,13 +5,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.sp
 import com.muedsa.plugscape.core.DanmakuSettings
 import com.muedsa.plugscape.player.PlayerController
 import com.muedsa.plugscape.player.PlayerState
@@ -22,20 +29,20 @@ import dev.nihildigit.danmaku.Danmaku
 import dev.nihildigit.danmaku.DanmakuClock
 import dev.nihildigit.danmaku.DanmakuFrameRateCap
 import dev.nihildigit.danmaku.DanmakuLayer
+import dev.nihildigit.danmaku.DanmakuLayoutConfig
 import dev.nihildigit.danmaku.DanmakuMode
 import dev.nihildigit.danmaku.DanmakuOptions
+import dev.nihildigit.danmaku.DanmakuTextSize
+import dev.nihildigit.danmaku.DanmakuViewport
 import dev.nihildigit.danmaku.SmoothedDanmakuClock
 import dev.nihildigit.danmaku.rememberDanmakuController
 import kotlin.math.roundToInt
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.isActive
 
 private const val BASE_FONT_SIZE_SP = 25f
 private const val MIN_RENDERER_OPACITY = 0.1f
-private const val LIVE_LEAD_MS = 100L
 private const val LIVE_WINDOW_MS = 15_000L
 private const val MIXED_WINDOW_STEP_MS = 5_000L
 
@@ -49,13 +56,40 @@ internal actual fun DanmakuOverlay(
     livePlaybackKey: Any?,
     discontinuity: Int,
     enabled: Boolean,
+    preparing: Boolean,
     modifier: Modifier,
     settings: DanmakuSettings,
 ) {
     val visible = enabled && settings.visible && (comments.isNotEmpty() || stream != null)
+    val fontScale = settings.scalePercent / 100f
+    // 订阅只跟随来源，预缓冲时就接收首批弹幕。手动验证另一来源、静态弹幕迟到或画布变化均不重连。
+    val queue = remember(stream, discontinuity, visible) {
+        if (stream != null && visible) LiveDanmakuQueue() else null
+    }
+    val receiving by rememberUpdatedState(queue?.takeIf { preparing || state.isDanmakuPlaying })
+    val currentScale by rememberUpdatedState(fontScale)
+    LaunchedEffect(stream) {
+        var sequence = 0L
+        stream?.collect { batch ->
+            val target = receiving ?: return@collect
+            for (comment in batch) {
+                if (comment.text.isBlank()) continue
+                target.offer(
+                    renderComment(
+                        id = "live:${comment.id.orEmpty()}:${sequence++}",
+                        timeMs = 0L, // 预缓冲阶段尚无可靠的播放位置，在实际出队时打时间戳。
+                        mode = comment.mode,
+                        color = comment.color,
+                        size = comment.size,
+                        text = comment.text,
+                        fontScale = currentScale,
+                    ),
+                )
+            }
+        }
+    }
     if (!visible && livePlaybackKey == null) return
 
-    val fontScale = settings.scalePercent / 100f
     val opacity = settings.opacityPercent / 100f
 
     val clock = remember(player, livePlaybackKey) {
@@ -70,18 +104,16 @@ internal actual fun DanmakuOverlay(
             if (isDesktopPlatform) SmoothedDanmakuClock(playbackClock) else playbackClock
         }
     }
+    val options = DanmakuOptions(
+        fontSizeSp = BASE_FONT_SIZE_SP * fontScale,
+        opacity = opacity,
+        scrollShowArea = settings.screenPercent / 100f,
+        // 桌面跟随 Compose 的帧时钟，避免 144 Hz 等屏幕上出现不均匀的抽帧。
+        frameRateCap = if (isDesktopPlatform) DanmakuFrameRateCap.DISPLAY else DanmakuFrameRateCap.FPS_60,
+    )
+    val textStyle = TextStyle(fontWeight = FontWeight.Medium)
     val renderer = if (visible) {
-        rememberDanmakuController(
-            clock = clock,
-            options = DanmakuOptions(
-                fontSizeSp = BASE_FONT_SIZE_SP * fontScale,
-                opacity = opacity,
-                scrollShowArea = settings.screenPercent / 100f,
-                // 桌面跟随 Compose 的帧时钟，避免 144 Hz 等屏幕上出现不均匀的抽帧。
-                frameRateCap = if (isDesktopPlatform) DanmakuFrameRateCap.DISPLAY else DanmakuFrameRateCap.FPS_60,
-            ),
-            baseTextStyle = TextStyle(fontWeight = FontWeight.Medium),
-        )
+        rememberDanmakuController(clock = clock, options = options, baseTextStyle = textStyle)
     } else null
     if (clock is LiveDanmakuClock) {
         val currentRenderer by rememberUpdatedState(renderer)
@@ -107,13 +139,13 @@ internal actual fun DanmakuOverlay(
             )
         }
     }
-    val mixedPool = remember(renderer, staticPool, stream) {
-        if (stream != null && staticPool.isNotEmpty()) MixedDanmakuPool(staticPool) else null
+    val mixedPool = remember(renderer, stream, discontinuity) {
+        if (stream != null) MixedDanmakuPool() else null
     }
 
     LaunchedEffect(renderer, staticPool, mixedPool, discontinuity) {
-        // 拖动或重试时从静态池恢复。实时弹幕只属于它到达时的那次播放。
-        mixedPool?.reset()
+        // 拖动和重试会重建混合池。迟到的静态结果按当前时钟接入，保留仍在屏幕上滚动的实时弹幕。
+        mixedPool?.replaceStatic(staticPool)
         renderer.setPool(mixedPool?.update(clock.positionMillis) ?: staticPool)
         renderer.notifyDiscontinuity()
     }
@@ -126,40 +158,60 @@ internal actual fun DanmakuOverlay(
         }
     }
 
-    val streaming = state.started && !state.ended && state.error == null
-    LaunchedEffect(renderer, mixedPool, streaming) {
-        if (mixedPool == null || !streaming) return@LaunchedEffect
+    val playing = state.isDanmakuPlaying
+    LaunchedEffect(renderer, mixedPool, playing, staticPool.isNotEmpty()) {
+        if (mixedPool == null || !playing || staticPool.isEmpty()) return@LaunchedEffect
         // 无实时消息时也推进静态窗口，避免把弹幕加载进度绑在订阅更新频率上。
         while (isActive) {
             mixedPool.update(clock.positionMillis)?.let(renderer::setPool)
             delay(250)
         }
     }
-    LaunchedEffect(renderer, stream, streaming, mixedPool) {
-        if (stream == null || !streaming) return@LaunchedEffect
-        var sequence = 0L
-        stream.catch { error ->
-            if (error is CancellationException) throw error
-        }.collect { batch ->
-            if (!clock.isPlaying) return@collect
-            val position = clock.positionMillis
-            val incoming = batch.filter { it.text.isNotBlank() }.map { comment ->
-                renderComment(
-                    id = "live:${comment.id.orEmpty()}:${sequence++}",
-                    timeMs = position + LIVE_LEAD_MS,
-                    mode = comment.mode,
-                    color = comment.color,
-                    size = comment.size,
-                    text = comment.text,
-                    fontScale = fontScale,
-                )
+    var canvas by remember { mutableStateOf(IntSize.Zero) }
+    if (queue != null && mixedPool != null) {
+        val density = LocalDensity.current
+        val measurer = rememberTextMeasurer()
+        // 使用扣除上下留白后的实际画布，与 tdanmaku 共用轨道规则和字体。试排只处理实时消息。
+        val scheduler = remember(renderer, density, canvas, discontinuity) {
+            options.density.createScheduler(
+                DanmakuLayoutConfig(
+                    canvasWidthPx = canvas.width.toFloat(),
+                    canvasHeightPx = canvas.height.toFloat(),
+                    trackHeightPx = options.fontSizeSp * density.density * density.fontScale * options.lineHeightRatio,
+                    viewport = DanmakuViewport.topAnchored(options.scrollShowArea),
+                    scrollDurationMillis = options.scrollDurationMillis,
+                ),
+            )
+        }
+        LaunchedEffect(queue, scheduler, playing, preparing, mixedPool) {
+            if (!playing) {
+                if (!preparing) queue.clear()
+                return@LaunchedEffect
             }
-            if (incoming.isEmpty()) return@collect
-            if (mixedPool == null) {
-                incoming.forEach { renderer.appendNow(it) }
-                renderer.trimBefore(position)
-            } else {
-                mixedPool.update(position, incoming)?.let(renderer::setPool)
+            if (canvas == IntSize.Zero) return@LaunchedEffect
+            while (isActive) {
+                queue.awaitPending()
+                if (!clock.isPlaying) {
+                    delay(32)
+                    continue
+                }
+                val position = clock.positionMillis
+                val incoming = queue.drain(position, scheduler) { item ->
+                    val fontSize = item.fontSize?.toFloat() ?: options.fontSizeSp
+                    val size = measurer.measure(item.text, style = textStyle.copy(fontSize = fontSize.sp)).size
+                    DanmakuTextSize(size.width.toFloat(), size.height.toFloat())
+                }
+                if (incoming.isNotEmpty()) {
+                    mixedPool.appendLive(position, incoming)
+                    if (mixedPool.hasStatic) {
+                        mixedPool.update(position, force = true)?.let(renderer::setPool)
+                    } else {
+                        incoming.forEach { renderer.appendNow(it) }
+                        renderer.trimBefore(position)
+                    }
+                }
+                // 仅有待发消息时轮询空轨，避免为每条弹幕启动延迟协程。
+                if (queue.hasPending) delay(100)
             }
         }
     }
@@ -171,6 +223,7 @@ internal actual fun DanmakuOverlay(
                 top = maxHeight * (settings.insetTopPercent / 100f),
                 bottom = maxHeight * (settings.insetBottomPercent / 100f),
             )
+            .onSizeChanged { canvas = it }
             .clipToBounds()
         // 绘制库最低采用 10% 不透明度，更低的值由 Compose 图层补足。
         val layerModifier = if (opacity < MIN_RENDERER_OPACITY) {
@@ -184,30 +237,39 @@ internal actual fun DanmakuOverlay(
  * 静态弹幕只排序一次。合并时只取附近的评论，保留足够长的历史供渲染器恢复轨道；
  * 静态与实时数据仍由同一个渲染器避让。
  */
-private class MixedDanmakuPool(comments: List<Danmaku>) {
-    private val sorted = comments.sortedBy { it.playTimeMillis }
+internal class MixedDanmakuPool {
+    private var sorted = emptyList<Danmaku>()
+    val hasStatic get() = sorted.isNotEmpty()
     private val live = ArrayDeque<Danmaku>()
     private var anchor = Long.MIN_VALUE
     private var window = emptyList<Danmaku>()
 
-    fun reset() {
-        live.clear()
+    fun replaceStatic(comments: List<Danmaku>) {
+        sorted = comments.sortedBy { it.playTimeMillis }
         anchor = Long.MIN_VALUE
     }
 
-    fun update(position: Long, incoming: List<Danmaku> = emptyList()): List<Danmaku>? {
+    fun appendLive(position: Long, incoming: List<Danmaku>) {
+        trimLive(position)
+        live.addAll(incoming)
+    }
+
+    private fun trimLive(position: Long) {
+        while (live.firstOrNull()?.let { it.playTimeMillis < position - LIVE_WINDOW_MS } == true) {
+            live.removeFirst()
+        }
+    }
+
+    fun update(position: Long, force: Boolean = false): List<Danmaku>? {
         val nextAnchor = position.coerceAtLeast(0L) / MIXED_WINDOW_STEP_MS * MIXED_WINDOW_STEP_MS
-        if (anchor == nextAnchor && incoming.isEmpty()) return null
+        if (anchor == nextAnchor && !force) return null
         if (anchor != nextAnchor) {
             anchor = nextAnchor
             val first = lowerBound(anchor - LIVE_WINDOW_MS)
             val end = lowerBound(anchor + LIVE_WINDOW_MS)
             window = sorted.subList(first, end)
         }
-        while (live.firstOrNull()?.let { it.playTimeMillis < position - LIVE_WINDOW_MS } == true) {
-            live.removeFirst()
-        }
-        live.addAll(incoming)
+        trimLive(position)
         return window + live
     }
 

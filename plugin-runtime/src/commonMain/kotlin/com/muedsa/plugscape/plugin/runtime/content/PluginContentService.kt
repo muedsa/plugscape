@@ -316,11 +316,11 @@ class PluginContentService(
         withActiveSlot(sourceId) { slot ->
             val job = currentCoroutineContext().job
             try {
-                val plugin = slot.mutex.withLock {
-                    check(!slot.closed) { "插件运行时已关闭" }
+                // 静态弹幕可能在复用会话中等待网络。登记独立引擎时只锁订阅表，让首批消息能在预缓冲期间到达。
+                val plugin = slot.streamsMutex.withLock {
                     val active = installed(sourceId)
                     check(active.enabled) { "插件已禁用：$sourceId" }
-                    slot.releaseIfInactive(active)
+                    slot.cancelInactiveStreams(active)
                     slot.streams[job] = active
                     active
                 }
@@ -343,7 +343,7 @@ class PluginContentService(
                     session.close()
                 }
             } finally {
-                withContext(NonCancellable) { slot.mutex.withLock { slot.streams.remove(job) } }
+                withContext(NonCancellable) { slot.streamsMutex.withLock { slot.streams.remove(job) } }
             }
         }
     }.flowOn(Dispatchers.IO).buffer(Channel.RENDEZVOUS)
@@ -520,29 +520,38 @@ class PluginContentService(
     private class SessionSlot {
         val mutex = Mutex()
         val calls = mutableSetOf<Job>() // 由 slotsLock 保护，包含独立会话和复用会话的请求。
+        // 普通调用可以在持有 mutex 时回收订阅。订阅路径不反向等待 mutex，卸载仍由 calls 统一取消并等待。
+        val streamsMutex = Mutex()
         val streams = mutableMapOf<Job, InstalledPlugin>()
         var reusable: ReusableSession? = null
         var closed = false
 
         suspend fun releaseIfInactive(active: InstalledPlugin?) {
-            fun matches(plugin: InstalledPlugin): Boolean =
-                active?.enabled == true && active.installPath == plugin.installPath && active.version == plugin.version
+            streamsMutex.withLock { cancelInactiveStreams(active) }
+            if (reusable?.plugin?.matches(active) == false) releaseReusable()
+        }
 
+        private fun InstalledPlugin.matches(active: InstalledPlugin?): Boolean =
+            active?.enabled == true && active.installPath == installPath && active.version == version
+
+        /** 调用方持有 streamsMutex，传入 null 时取消该插件的所有订阅。 */
+        fun cancelInactiveStreams(active: InstalledPlugin?) {
             val jobs = streams.iterator()
             while (jobs.hasNext()) {
                 val stream = jobs.next()
-                if (!matches(stream.value)) {
+                if (!stream.value.matches(active)) {
                     stream.key.cancel()
                     jobs.remove()
                 }
             }
-            if (reusable?.plugin?.let(::matches) == false) releaseReusable()
         }
 
         suspend fun release() {
-            streams.keys.forEach { it.cancel() }
-            streams.clear()
-            releaseReusable()
+            // 设置写入被取消时也要完成旧会话回收，避免新请求复用读过旧配置的引擎。
+            withContext(NonCancellable) {
+                streamsMutex.withLock { cancelInactiveStreams(null) }
+                releaseReusable()
+            }
         }
 
         suspend fun releaseReusable() {

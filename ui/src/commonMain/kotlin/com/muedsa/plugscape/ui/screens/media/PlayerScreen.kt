@@ -37,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -63,10 +64,9 @@ import com.muedsa.plugscape.player.PlaybackRecovery
 import com.muedsa.plugscape.player.PlayerState
 import com.muedsa.plugscape.player.VideoSurface
 import com.muedsa.plugscape.player.rememberPlayerController
-import com.muedsa.plugscape.plugin.api.DanmakuComment
-import com.muedsa.plugscape.plugin.api.LiveDanmakuComment
 import com.muedsa.plugscape.plugin.api.PlaybackAlternative
 import com.muedsa.plugscape.plugin.api.PlaybackDescriptor
+import com.muedsa.plugscape.plugin.api.PluginPageRef
 import com.muedsa.plugscape.plugin.api.SkipSegment
 import com.muedsa.plugscape.ui.components.rememberTvFocus
 import com.muedsa.plugscape.ui.components.isDesktopPlatform
@@ -76,7 +76,7 @@ import com.muedsa.plugscape.ui.platform.ImmersivePlayerMode
 import com.muedsa.plugscape.ui.platform.PlatformBackHandler
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -87,15 +87,15 @@ import kotlin.time.TimeSource
 
 /** 播放页负责控件、拖动进度和弹幕叠层。宿主注入的匹配弹窗与当前媒体载入独立。 */
 @Composable
-fun PlayerScreen(
+internal fun PlayerScreen(
     title: String,
     descriptor: PlaybackDescriptor,
     onBack: () -> Unit,
-    danmaku: List<DanmakuComment> = emptyList(),
+    danmaku: PlaybackDanmaku,
+    onAuthenticate: ((PluginPageRef, () -> Unit) -> Boolean)?,
     isTv: Boolean = false,
     active: Boolean = true,
     onProgress: (suspend (PlayerState) -> Unit)? = null,
-    danmakuStream: Flow<List<LiveDanmakuComment>>? = null,
     danmakuSettings: DanmakuSettings = DanmakuSettings(),
     httpDebugLogging: Boolean = false,
     skipSegmentsEnabled: Boolean = true,
@@ -106,7 +106,10 @@ fun PlayerScreen(
     val controller = rememberPlayerController(httpDebugLogging)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val lifecycleState by lifecycle.currentStateFlow.collectAsState()
-    val state by controller.state.collectAsState()
+    val playerState by controller.state.collectAsState()
+    // 只在进入播放页时决定一次。手动重试弹幕、切换地址、重连都不能重新拦住视频。
+    var waitingForDanmaku by remember(controller, descriptor) { mutableStateOf(danmaku.staticLoading) }
+    val state = playerState.withDanmakuWait(waitingForDanmaku)
     val duration = state.durationMs
     val scope = rememberCoroutineScope()
     val saveProgress by rememberUpdatedState(onProgress)
@@ -117,6 +120,7 @@ fun PlayerScreen(
     val addressFocusRequester = remember { FocusRequester() }
     val infoFocusRequester = remember { FocusRequester() }
     val danmakuMatchRequester = remember { FocusRequester() }
+    val danmakuRequester = remember { FocusRequester() }
     val alternatives = remember(descriptor.alternatives) { descriptor.alternatives.filter { it.url.isNotBlank() } }
     var playbackRequest by remember(controller, descriptor) {
         mutableStateOf(PlaybackLoadRequest(startPositionMs = descriptor.startPositionMs))
@@ -136,7 +140,10 @@ fun PlayerScreen(
     var focusAddress by remember { mutableStateOf(false) }
     var showDanmakuMatch by remember(descriptor) { mutableStateOf(false) }
     var focusDanmakuMatch by remember { mutableStateOf(false) }
-    val dialogOpen = showAddressDialog || (showDanmakuMatch && danmakuMatchDialog != null)
+    var showDanmakuFailure by remember(descriptor) { mutableStateOf(false) }
+    var focusDanmaku by remember { mutableStateOf(false) }
+    var resumeAfterLogin by remember(controller, descriptor) { mutableStateOf(false) }
+    val dialogOpen = showAddressDialog || showDanmakuFailure || (showDanmakuMatch && danmakuMatchDialog != null)
     var showVideoInfo by remember(controller, descriptor) { mutableStateOf(false) }
     var resumeAfterVideoInfo by remember(controller, descriptor) { mutableStateOf(false) }
     var focusVideoInfo by remember { mutableStateOf(false) }
@@ -153,6 +160,8 @@ fun PlayerScreen(
     var tvKeyActivity by remember { mutableIntStateOf(0) }
     var tvBackPressedAt by remember { mutableStateOf<TimeMark?>(null) }
     var danmakuEnabled by remember { mutableStateOf(true) }
+    val currentDanmaku by rememberUpdatedState(danmaku)
+    val pageActive by rememberUpdatedState(active)
     var danmakuDiscontinuity by remember(controller) { mutableIntStateOf(0) }
     var speed by remember { mutableStateOf(1f) }
     val foreground = isDesktopPlatform || lifecycleState.isAtLeast(Lifecycle.State.STARTED)
@@ -221,6 +230,7 @@ fun PlayerScreen(
             focusAddress = false
             focusVideoInfo = false
             focusDanmakuMatch = false
+            focusDanmaku = false
             dragging = false
             tvShortcuts.cancel()
             tvProgressVisible = false
@@ -241,8 +251,10 @@ fun PlayerScreen(
     }
 
     fun performPlaybackAction() {
-        val latest = controller.state.value
+        val latest = controller.state.value.withDanmakuWait(waitingForDanmaku)
         if (leaving || appliedAttempt != playbackRequest.attempt || latest.error != null) return
+        // 手动暂停或同步直播后，即使旧请求刚好返回也不再自动起播。
+        waitingForDanmaku = false
         if (isLivePlayback(latest)) {
             // 与断流重连共用载入流程，重新建立当前地址的直播窗口，无时移能力的流也能同步。
             reconnectAttempts = 0
@@ -287,13 +299,20 @@ fun PlayerScreen(
 
     fun loadAddress(index: Int) {
         if (leaving || appliedAttempt != playbackRequest.attempt) return
-        val previous = controller.state.value
+        val previous = controller.state.value.withDanmakuWait(waitingForDanmaku)
+        waitingForDanmaku = false
         reconnectAttempts = 0
         playbackRequest = playbackRequest.next(index, previous, controller.currentPositionMs)
         dragging = false
         tvShortcuts.cancel()
         if (!isTv || controlsVisible) showControls()
         tvBackPressedAt = null
+    }
+
+    fun dismissDanmakuFailure() {
+        showDanmakuFailure = false
+        showControls()
+        focusDanmaku = isTv || isDesktopPlatform
     }
 
     fun requestBack() {
@@ -329,8 +348,19 @@ fun PlayerScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
         // Android 手机和 TV 进入后台时同时取消缓冲中的自动播放，再保存最新位置。
         tvShortcuts.reset()
-        if (!isDesktopPlatform) controller.pause()
+        if (!isDesktopPlatform) {
+            waitingForDanmaku = false
+            resumeAfterLogin = false
+            controller.pause()
+        }
         scope.launch { checkpointProgress() }
+    }
+    LaunchedEffect(active) {
+        // 仅用户主动打开验证页才暂停点播。验证成功或取消均回到原位置，原本暂停的继续暂停。
+        if (!active || !resumeAfterLogin) return@LaunchedEffect
+        resumeAfterLogin = false
+        val latest = controller.state.value
+        if (foreground && !leaving && !latest.ended && latest.error == null) controller.play()
     }
     LaunchedEffect(controller, onProgress != null) {
         if (onProgress == null) return@LaunchedEffect
@@ -371,11 +401,26 @@ fun PlayerScreen(
         if (leaving) return@LaunchedEffect
         val playWhenReady = request.playWhenReady &&
             (isDesktopPlatform || lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
-        controller.load(request.descriptor(descriptor, alternative), playWhenReady = playWhenReady)
+        if (!playWhenReady || request.attempt > 0) waitingForDanmaku = false
+        controller.load(request.descriptor(descriptor, alternative), playWhenReady = playWhenReady && !waitingForDanmaku)
         if (playWhenReady && !isDesktopPlatform && !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             controller.pause()
         }
         appliedAttempt = request.attempt
+    }
+    LaunchedEffect(controller, request, applyingLoad, waitingForDanmaku, leaving) {
+        if (!waitingForDanmaku || applyingLoad || leaving) return@LaunchedEffect
+        awaitInitialDanmaku(controller.state, snapshotFlow { currentDanmaku.staticLoading && danmakuEnabled })
+        // 等待期间可能打开视频信息或主动进入验证页。回到播放页仍沿用已消耗的等待时间。
+        snapshotFlow { pageActive && (!showVideoInfo || isLivePlayback(controller.state.value)) }.first { it }
+        val latest = controller.state.value
+        if (!waitingForDanmaku || leaving || playbackRequest != request || latest.ended || latest.error != null ||
+            (!isDesktopPlatform && !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+        ) return@LaunchedEffect
+        controller.play()
+        // libmpv 异步执行播放命令。确认意图生效再撤掉预缓冲标记，避免中间一帧被当成用户暂停而清空首批弹幕。
+        val accepted = controller.state.first { it.playWhenReady || it.ended || it.error != null }
+        if (accepted.error == null) waitingForDanmaku = false
     }
     LaunchedEffect(request.attempt, shouldReconnect) {
         if (!shouldReconnect) return@LaunchedEffect
@@ -387,7 +432,8 @@ fun PlayerScreen(
         // 重连复用切换地址的载入流程，让进度、请求头与弹幕仍归属当前剧集。
         reconnectAttempts++
         tvShortcuts.cancel()
-        playbackRequest = request.reconnect(latest, controller.currentPositionMs)
+        playbackRequest = request.reconnect(latest.withDanmakuWait(waitingForDanmaku), controller.currentPositionMs)
+        waitingForDanmaku = false
         dragging = false
     }
     val recovered = foreground && !applyingLoad && state.playing && !state.buffering && state.error == null
@@ -509,13 +555,14 @@ fun PlayerScreen(
             remember(descriptor, request.attempt) { Any() }
         } else null
         DanmakuOverlay(
-            comments = danmaku,
-            stream = danmakuStream,
+            comments = danmaku.comments,
+            stream = danmaku.stream.takeIf { danmakuEnabled && !leaving && !state.ended && state.error == null },
             player = controller,
             state = state,
             livePlaybackKey = livePlaybackKey,
             discontinuity = danmakuDiscontinuity,
-            enabled = active && !leaving && danmakuEnabled && !(live && applyingLoad),
+            enabled = active && !leaving && danmakuEnabled,
+            preparing = if (applyingLoad) request.playWhenReady else state.playWhenReady && !state.playing,
             modifier = Modifier.fillMaxSize(),
             settings = danmakuSettings,
         )
@@ -701,14 +748,23 @@ fun PlayerScreen(
                             color = colors.onSurface,
                             style = MaterialTheme.typography.bodySmall,
                         )
-                        if (danmaku.isNotEmpty() || danmakuStream != null) {
+                        if (danmaku.available) {
+                            val focus = if (focusDanmaku && active && panelInteractive) {
+                                Modifier.requestFocusOnPlacement(danmakuRequester) { focusDanmaku = false }
+                            } else Modifier
                             TextButton(
-                                onClick = { danmakuEnabled = !danmakuEnabled },
-                                enabled = panelInteractive,
+                                onClick = {
+                                    if (danmakuEnabled && danmaku.failures.isNotEmpty()) {
+                                        showControls()
+                                        showDanmakuFailure = true
+                                    } else {
+                                        danmakuEnabled = !danmakuEnabled
+                                    }
+                                },
+                                modifier = Modifier.rememberTvFocus(isTv).then(focus),
+                                enabled = panelInteractive && !dialogOpen,
                             ) {
-                                Text(
-                                    text = if (danmakuEnabled) "弹幕 开" else "弹幕 关",
-                                )
+                                Text(danmaku.label(danmakuEnabled), maxLines = 1)
                             }
                         }
                         Spacer(Modifier.weight(1f))
@@ -852,6 +908,30 @@ fun PlayerScreen(
             focusDanmakuMatch = isTv || isDesktopPlatform
         }
     }
+    if (showDanmakuFailure) {
+        DanmakuFailureDialog(
+            failures = danmaku.failures,
+            isTv = isTv,
+            onDismiss = ::dismissDanmakuFailure,
+            onDisable = {
+                danmakuEnabled = false
+                dismissDanmakuFailure()
+            },
+            onRetry = { failure ->
+                danmaku.retry(failure)
+                dismissDanmakuFailure()
+            },
+            onLogin = onAuthenticate?.let { login ->
+                { failure ->
+                    if (active && !leaving && danmaku.login(failure, login)) {
+                        resumeAfterLogin = controller.state.value.shouldResumeAfterVideoInfo()
+                        if (resumeAfterLogin) controller.pause()
+                        dismissDanmakuFailure()
+                    }
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -911,7 +991,7 @@ internal data class PlaybackLoadRequest(
         startPositionMs = when {
             previous.live || knownLive || previous.ended -> 0L
             // 新地址可能以暂停状态准备完成，用户也可以在起播前拖动进度条。
-            previous.started || (previous.seekable && !previous.buffering && previous.error == null) ->
+            previous.started || (previous.seekable && (previous.ready || !previous.buffering) && previous.error == null) ->
                 positionMs.coerceAtLeast(0L)
             // 坏地址可能尚未起播，改用备用地址时仍从这一轮请求的续播位置开始。
             else -> startPositionMs

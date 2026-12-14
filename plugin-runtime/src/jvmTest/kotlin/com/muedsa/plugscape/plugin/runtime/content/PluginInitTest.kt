@@ -8,6 +8,8 @@ import com.muedsa.js.runtime.module.ExperimentalModuleApi
 import com.muedsa.js.runtime.module.ModuleTimingPhase
 import com.muedsa.plugscape.core.InstalledPlugin
 import com.muedsa.plugscape.core.PluginManager
+import com.muedsa.plugscape.plugin.api.DanmakuDescriptor
+import com.muedsa.plugscape.plugin.api.Episode
 import com.muedsa.plugscape.plugin.api.PluginError
 import com.muedsa.plugscape.plugin.api.PluginManifest
 import com.muedsa.plugscape.plugin.api.PluginPageRef
@@ -29,6 +31,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -43,6 +46,82 @@ import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 
 class PluginInitTest {
+    @Test
+    fun staticAndStreamingAuthenticationErrorsRetainThePluginMessageAndPage() = runBlocking {
+        val manager = managerFor(
+            """
+            import { defineSource, SourceError } from "@plugscape/sdk";
+            export default defineSource({
+              init() {},
+              getDanmaku() { throw new SourceError("AUTH_REQUIRED", "需要验证"); },
+              async getDanmakuStream() {
+                throw new SourceError("AUTH_REQUIRED", "请先登录", { pageId: "login", args: { from: "live" } });
+              },
+            });
+            """.trimIndent(),
+            permissions = emptySet(),
+        )
+        val service = PluginContentService(manager)
+        try {
+            val id = manager.installed().single().manifest.id
+            val episode = Episode("1", "第一集", danmaku = DanmakuDescriptor("custom", static = true, stream = true))
+            val static = assertFailsWith<PluginError.AuthRequired> { service.getDanmaku(id, episode) }
+            assertNull(static.page)
+            assertEquals("需要验证", static.message)
+            val stream = assertFailsWith<PluginError.AuthRequired> {
+                withTimeout(5.seconds) { service.getDanmakuStream(id, episode).first() }
+            }
+            assertEquals(PluginPageRef(id, "login", mapOf("from" to "live")), stream.page)
+            assertEquals("请先登录", stream.message)
+        } finally {
+            service.close()
+        }
+    }
+
+    @Test
+    fun streamCanStartAndFinishWhileReusableSessionIsWaitingForStaticComments() = runBlocking {
+        val manager = managerFor(
+            """
+            import { defineSource, http } from "@plugscape/sdk";
+            export default defineSource({
+              init() {},
+              async getDanmaku() {
+                await http.fetch("https://example.test/comments");
+                return [{ timeMs: 10, text: "静态" }];
+              },
+              getDanmakuStream(episode, emit) {
+                emit([{ text: "实时" }]);
+                return () => {};
+              },
+            });
+            """.trimIndent(),
+            permissions = setOf(PluginPermission.NETWORK),
+        )
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val engine = MockEngine {
+            entered.complete(Unit)
+            release.await()
+            respond("ok")
+        }
+        val service = PluginContentService(manager, httpClientFactory = { HttpClient(engine) })
+        try {
+            val id = manager.installed().single().manifest.id
+            val episode = Episode("1", "第一集", danmaku = DanmakuDescriptor("custom", static = true, stream = true))
+            val static = async { service.getDanmaku(id, episode) }
+            withTimeout(5.seconds) { entered.await() }
+            val first = withTimeout(5.seconds) { service.getDanmakuStream(id, episode).first() }
+            assertEquals("实时", first.single().text)
+            assertTrue(static.isActive)
+            release.complete(Unit)
+            assertEquals("静态", static.await().single().text)
+        } finally {
+            release.complete(Unit)
+            service.close()
+            engine.close()
+        }
+    }
+
     @Test
     fun initializesOnFirstUseAndStartsAgainForSettingsNewInstallAndReenable() = runBlocking {
         val root = Files.createTempDirectory("plugscape-init").toFile()

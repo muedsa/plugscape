@@ -19,6 +19,7 @@ internal expect fun DanmakuOverlay(
     livePlaybackKey: Any?,
     discontinuity: Int,
     enabled: Boolean,
+    preparing: Boolean = false,
     modifier: Modifier = Modifier,
     settings: DanmakuSettings = DanmakuSettings(),
 )
