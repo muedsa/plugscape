@@ -89,7 +89,9 @@ jobs:
                 "dependencies.@plugscape/sdk=npm:$npm_scope/plugscape-sdk@$sdk_version"
             fi
 
-            npm pack "$package_dir" --pack-destination "$artifact_dir"
+            # 根目录的 devEngines 要求使用 pnpm。只在临时包目录运行 npm pack，
+            # 子 Shell 结束后回到仓库根目录，下一轮仍能按相对路径复制测试工具。
+            (cd "$package_dir" && npm pack --pack-destination "$artifact_dir")
           done
 
       - name: 保存待发布的 SDK
