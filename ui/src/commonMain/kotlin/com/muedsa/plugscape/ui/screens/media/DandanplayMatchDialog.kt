@@ -43,6 +43,7 @@ import com.muedsa.plugscape.plugin.api.DanmakuMatch
 import com.muedsa.plugscape.plugin.api.DanmakuMatchDb
 import com.muedsa.plugscape.ui.components.PlugscapeTextField
 import com.muedsa.plugscape.ui.components.rememberTvFocus
+import com.muedsa.plugscape.ui.components.rememberTvRowFocus
 import com.muedsa.plugscape.ui.components.requestFocusOnPlacement
 import kotlinx.coroutines.launch
 
@@ -146,12 +147,13 @@ internal fun DandanplayMatchDialog(
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { search() }),
                     )
+                    val dbFocus = rememberTvRowFocus(isTv && !busy, DanmakuMatchDb.entries.map { it.name }, db.name)
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().then(dbFocus.group),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        DanmakuMatchDb.entries.forEach { option ->
+                        DanmakuMatchDb.entries.forEachIndexed { index, option ->
                             FilterChip(
                                 selected = db == option,
                                 enabled = !busy,
@@ -163,7 +165,7 @@ internal fun DandanplayMatchDialog(
                                     }
                                 },
                                 label = { Text(if (option == DanmakuMatchDb.ANIME) "动画库" else "TMDB") },
-                                modifier = Modifier.rememberTvFocus(isTv),
+                                modifier = dbFocus.item(index).rememberTvFocus(isTv),
                             )
                         }
                         Spacer(Modifier.weight(1f))

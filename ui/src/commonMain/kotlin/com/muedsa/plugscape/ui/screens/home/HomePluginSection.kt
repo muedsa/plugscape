@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import com.muedsa.plugscape.core.InstalledPlugin
 import com.muedsa.plugscape.ui.components.SectionHeader
 import com.muedsa.plugscape.ui.components.rememberTvFocus
+import com.muedsa.plugscape.ui.components.rememberTvRowFocus
 import com.muedsa.plugscape.ui.components.requestFocusOnPlacement
 
 /** 按已保存的顺序展示插件入口。电视使用横向列表，手机和桌面随可用宽度换行。 */
@@ -41,17 +41,15 @@ internal fun HomePluginSection(
     plugins: List<InstalledPlugin>,
     isTv: Boolean,
     onOpenSource: (String) -> Unit,
-    onSaveOrder: (List<String>) -> Unit,
+    onManage: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var editingOrder by remember { mutableStateOf(false) }
-    val entryListState = rememberLazyListState()
     val entryShape = RoundedCornerShape(10.dp)
     val spacing = Arrangement.spacedBy(8.dp)
-    val entry: @Composable (InstalledPlugin) -> Unit = { plugin ->
+    val entry: @Composable (InstalledPlugin, Modifier) -> Unit = { plugin, focus ->
         OutlinedButton(
             onClick = { onOpenSource(plugin.manifest.id) },
-            modifier = Modifier.widthIn(max = 240.dp).rememberTvFocus(isTv),
+            modifier = focus.widthIn(max = 240.dp).rememberTvFocus(isTv),
             shape = entryShape,
         ) {
             Text(plugin.manifest.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -60,50 +58,71 @@ internal fun HomePluginSection(
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         SectionHeader(title = "插件")
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = spacing) {
-            if (isTv) {
-                LazyRow(
-                    modifier = Modifier.weight(1f),
-                    state = entryListState,
-                    horizontalArrangement = spacing,
-                ) {
-                    items(plugins, key = { it.manifest.id }) { entry(it) }
+        if (isTv) {
+            val state = rememberLazyListState()
+            val keys = remember(plugins) { plugins.map { it.manifest.id } }
+            val focus = rememberTvRowFocus(true, keys, listState = state)
+            LazyRow(
+                modifier = Modifier.fillMaxWidth().then(focus.group),
+                state = state,
+                horizontalArrangement = spacing,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                itemsIndexed(plugins, key = { _, plugin -> "plugin:${plugin.manifest.id}" }) { index, plugin ->
+                    entry(plugin, focus.item(index))
                 }
-            } else {
+                // 辅助操作只参与左右导航。弹层关闭后可恢复此按钮，但切行仍返回上次浏览的插件。
+                item(key = "manage-home") {
+                    TextButton(onClick = onManage, modifier = Modifier.rememberTvFocus(true)) { Text("管理首页") }
+                }
+            }
+        } else {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = spacing) {
                 FlowRow(
                     modifier = Modifier.weight(1f),
                     horizontalArrangement = spacing,
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    plugins.forEach { plugin -> key(plugin.manifest.id) { entry(plugin) } }
+                    plugins.forEach { plugin -> key(plugin.manifest.id) { entry(plugin, Modifier) } }
+                }
+                if (plugins.size > 1) {
+                    TextButton(onClick = onManage) { Text("排序") }
                 }
             }
-            if (plugins.size > 1) {
-                TextButton(
-                    onClick = { editingOrder = true },
-                    modifier = Modifier.rememberTvFocus(isTv),
-                ) { Text("排序") }
-            }
         }
-    }
-
-    if (editingOrder) {
-        PluginOrderDialog(
-            plugins = plugins,
-            isTv = isTv,
-            onDismiss = { editingOrder = false },
-            onSave = { order ->
-                onSaveOrder(order)
-                // 排序后从新顺序的开头展示，避免惰性列表继续定位到原来可见的插件。
-                if (isTv) entryListState.requestScrollToItem(0)
-                editingOrder = false
-            },
-        )
     }
 }
 
 @Composable
-private fun PluginOrderDialog(
+internal fun HomeManagementDialog(
+    canSort: Boolean,
+    onSort: () -> Unit,
+    onChannels: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val first = remember { FocusRequester() }
+    var initial by remember { mutableStateOf(true) }
+    val focus = if (initial) Modifier.requestFocusOnPlacement(first) { initial = false } else Modifier
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("管理首页") },
+        text = {
+            Column {
+                if (canSort) {
+                    TextButton(onClick = onSort, modifier = Modifier.fillMaxWidth().then(focus)) { Text("插件排序") }
+                }
+                TextButton(
+                    onClick = onChannels,
+                    modifier = Modifier.fillMaxWidth().then(if (canSort) Modifier else focus),
+                ) { Text("管理渠道") }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+    )
+}
+
+@Composable
+internal fun PluginOrderDialog(
     plugins: List<InstalledPlugin>,
     isTv: Boolean,
     onDismiss: () -> Unit,
@@ -162,27 +181,34 @@ internal fun HomeOrderButtons(
     focusDown: Boolean,
     onFirstFocus: () -> Unit,
     onMove: (Int) -> Unit,
+    trailing: @Composable () -> Unit = {},
 ) {
     var focusOffset by remember { mutableIntStateOf(0) }
     val requester = remember { FocusRequester() }
-    for ((offset, label) in listOf(-1 to "上移", 1 to "下移")) {
-        val enabled = index + offset in 0 until count
-        val focus = if (enabled && (focusOffset == offset || (focusDown && offset == 1))) {
-            Modifier.requestFocusOnPlacement(requester) {
-                focusOffset = 0
-                onFirstFocus()
-            }
-        } else {
-            Modifier
+    val moves = if (count > 1) listOf(-1 to "上移", 1 to "下移") else emptyList()
+    val available = moves.filter { (offset, _) -> index + offset in 0 until count }.map { it.first.toString() }
+    val row = rememberTvRowFocus(isTv, available)
+    Row(modifier = row.group, verticalAlignment = Alignment.CenterVertically) {
+        for ((offset, label) in moves) {
+            val position = available.indexOf(offset.toString())
+            val enabled = position >= 0
+            val focus = if (enabled && (focusOffset == offset || (focusDown && offset == 1))) {
+                Modifier.requestFocusOnPlacement(requester) {
+                    focusOffset = 0
+                    onFirstFocus()
+                }
+            } else Modifier
+            TextButton(
+                enabled = enabled,
+                modifier = if (enabled) row.item(position).then(focus) else Modifier,
+                onClick = {
+                    if (isTv && index + 2 * offset !in 0 until count) focusOffset = -offset
+                    onMove(offset)
+                },
+            ) { Text(label) }
         }
-        TextButton(
-            enabled = enabled,
-            modifier = focus.rememberTvFocus(isTv),
-            onClick = {
-                if (isTv && index + 2 * offset !in 0 until count) focusOffset = -offset
-                onMove(offset)
-            },
-        ) { Text(label) }
+        // 失效渠道的“移除”允许向右访问，纵向优先进入可用的排序动作。
+        trailing()
     }
 }
 

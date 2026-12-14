@@ -1,9 +1,17 @@
 package com.muedsa.plugscape.ui.components
 
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
@@ -25,9 +33,15 @@ internal val LocalTvRailFocus = staticCompositionLocalOf<FocusRequester?> { null
 internal class TvFocusHistory(private val parent: TvFocusHistory? = null) {
     private var lastFocused: FocusRequester? = null
     private var pinned: PinnableContainer.PinnedHandle? = null
+    private val changes = mutableLongStateOf(0)
+
+    // 请求发出后如果用户已移动焦点，迟到的结果不再自动定位。读最外层计数也能识别移到侧栏。
+    // 控件因刷新被卸载不算一次移动，仍允许删除后定位相邻项。
+    val generation: Long get() = parent?.generation ?: changes.longValue
 
     fun record(requester: FocusRequester, container: PinnableContainer?) {
         if (lastFocused !== requester) {
+            if (parent == null) changes.longValue++
             pinned?.release()
             lastFocused = requester
             pinned = container?.pin()
@@ -47,6 +61,13 @@ internal class TvFocusHistory(private val parent: TvFocusHistory? = null) {
     fun restore(): Boolean = lastFocused?.requestFocus() == true
 }
 
+/** 一旦焦点移走，旧请求就永久失效，后续每次按方向键无需再重组整页。 */
+@Composable
+internal fun TvFocusHistory?.unchangedSince(generation: Long?): Boolean {
+    if (this == null || generation == null) return false
+    return remember(this, generation) { derivedStateOf { this.generation == generation } }.value
+}
+
 /** 记录页面中最后获得焦点的控件，供 TV 返回页面时恢复。 */
 @Composable
 internal fun Modifier.rememberTvFocus(enabled: Boolean): Modifier {
@@ -62,28 +83,68 @@ internal fun Modifier.rememberTvFocus(enabled: Boolean): Modifier {
     }
 }
 
-/** 返回列表行与首张卡片的焦点修饰符。纵向换行时，优先恢复该行上次聚焦的卡片。 */
+/** 只重定向上下键跨组进入。左右导航、弹窗关闭和页面返回仍能直接请求组内任意控件。 */
+internal fun Modifier.tvVerticalEntry(enabled: Boolean, target: FocusRequester): Modifier =
+    if (enabled) verticalEntry { target.requestFocus() }.focusGroup() else this
+
+private fun Modifier.verticalEntry(enter: () -> Unit): Modifier = focusProperties {
+    onEnter = {
+        if (requestedFocusDirection == FocusDirection.Up || requestedFocusDirection == FocusDirection.Down) {
+            enter()
+        }
+    }
+}
+
+/** 只给主内容调用 item。行末的管理操作仍可横向访问，但不会取代用户上次浏览的内容。 */
+internal class TvRowFocus(val group: Modifier, val item: (Int) -> Modifier)
+private val NoRowFocus = TvRowFocus(Modifier) { Modifier }
+
+/**
+ * 在独立横栏之间移动时按内容 ID 恢复焦点。只保存 ID 和下标，外层 LazyColumn 回收整行时
+ * 不需要为每一行固定一个卡片。首次进入优先已选项，内容被删除时选原位置的下一项或末项。
+ * 连续网格不要逐行使用此规则，交给 Compose 按列寻找最近的卡片。
+ */
 @Composable
 internal fun rememberTvRowFocus(
     enabled: Boolean,
-    lazy: Boolean = false,
-): Pair<Modifier, Modifier> {
-    if (!enabled) return Modifier to Modifier
-    val rowRequester = remember { FocusRequester() }
-    val firstCardRequester = remember { FocusRequester() }
-    val rowModifier = Modifier.focusRequester(rowRequester).focusProperties {
-        onExit = { rowRequester.saveFocusedChild() }
-        onEnter = {
-            val movingBetweenRows =
-                requestedFocusDirection == FocusDirection.Up || requestedFocusDirection == FocusDirection.Down
-            // 方向键切行走行内历史，页面返回和目录分页仍可直接请求指定卡片。
-            if (movingBetweenRows && !rowRequester.restoreFocusedChild()) {
-                firstCardRequester.requestFocus()
+    keys: List<String>,
+    selectedKey: String? = null,
+    listState: LazyListState? = null,
+    entryRequester: FocusRequester? = null,
+): TvRowFocus {
+    if (!enabled || keys.isEmpty()) return NoRowFocus
+    var lastKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastIndex by rememberSaveable { mutableIntStateOf(0) }
+    val targetKey = lastKey ?: selectedKey
+    val targetIndex = targetKey?.let(keys::indexOf)?.takeIf { it >= 0 } ?: lastIndex.coerceIn(keys.indices)
+    val requester = entryRequester ?: remember { FocusRequester() }
+    var pending by remember(keys) { mutableStateOf(false) }
+    val group = Modifier.verticalEntry {
+        // 重排可能把目标移出横向视口。先让本次方向键进入本组，下一次布局再定位目标。
+        // 只在用户主动切行时滚动，列表异步刷新本身不触发请求。
+        if (listState != null && listState.layoutInfo.visibleItemsInfo.none { it.index == targetIndex }) {
+            pending = true
+            listState.requestScrollToItem(targetIndex)
+        } else {
+            requester.requestFocus()
+        }
+    }.onFocusChanged {
+        if (!it.hasFocus) pending = false
+    }
+    // LazyRow 内部已经有焦点组，普通 Row 需要显式分组。
+    return TvRowFocus(if (listState == null) group.focusGroup() else group) { index ->
+        val entry = when {
+            index != targetIndex -> Modifier
+            pending -> Modifier.requestFocusOnPlacement(requester) { pending = false }
+            else -> Modifier.focusRequester(requester)
+        }
+        entry.onFocusChanged {
+            if (it.isFocused && (!pending || index == targetIndex)) {
+                lastKey = keys[index]
+                lastIndex = index
             }
         }
     }
-    // LazyRow 自带焦点组；普通 Row 需要显式声明，才能保存和恢复其直接子项。
-    return (if (lazy) rowModifier else rowModifier.focusGroup()) to Modifier.focusRequester(firstCardRequester)
 }
 
 /** 等到控件放置后再请求焦点，避免在布局节点尚未就绪时恢复失败。 */

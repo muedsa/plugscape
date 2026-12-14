@@ -194,13 +194,16 @@ internal fun PluginPageScreen(
                             }
                             if (page.actions.isNotEmpty()) {
                                 item(key = "actions") {
+                                    val focus = rememberTvRowFocus(isTv, page.actions.map { it.id })
                                     Row(
-                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                        modifier = focus.group.horizontalScroll(rememberScrollState()),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        page.actions.forEach { action ->
+                                        page.actions.forEachIndexed { index, action ->
                                             key(action.id) {
-                                                PageActionButton(action, isTv, controlsEnabled) { onAction(action.id) }
+                                                PageActionButton(action, isTv, controlsEnabled, focus.item(index)) {
+                                                    onAction(action.id)
+                                                }
                                             }
                                         }
                                     }
@@ -264,16 +267,16 @@ private fun PageFieldInput(
                 val selection = remember(field, value) {
                     if (multiple) field.selectedValues(value) else setOf(value)
                 }
-                val (rowFocus, firstOptionFocus) = rememberTvRowFocus(isTv && field.options.isNotEmpty())
+                val keys = field.options.map { it.value }
+                val focus = rememberTvRowFocus(isTv && enabled, keys, keys.firstOrNull { it in selection })
                 Text(field.label, style = MaterialTheme.typography.labelLarge)
                 Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()).then(rowFocus),
+                    modifier = focus.group.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     field.options.forEachIndexed { index, option ->
                         key(option.value) {
                             val selected = option.value in selection
-                            val focus = if (index == 0) firstOptionFocus else Modifier
                             FilterChip(
                                 selected = selected,
                                 onClick = {
@@ -286,7 +289,7 @@ private fun PageFieldInput(
                                 },
                                 label = { Text(option.label) },
                                 enabled = enabled,
-                                modifier = focus.rememberTvFocus(isTv),
+                                modifier = focus.item(index).rememberTvFocus(isTv),
                             )
                         }
                     }

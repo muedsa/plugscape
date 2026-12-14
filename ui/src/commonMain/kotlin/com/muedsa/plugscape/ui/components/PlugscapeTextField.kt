@@ -141,7 +141,8 @@ internal fun PlugscapeTextField(
         // Material 3 为浮动标签在边框上方预留半行高度，和辅助文字一样从对齐区域中扣除。
         val labelLineHeight = MaterialTheme.typography.bodySmall.lineHeight.takeIf { it.isSp } ?: 16.sp
         val outlineTop = with(LocalDensity.current) { (labelLineHeight.toDp() / 2).roundToPx() }
-        Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // 从相邻表单项上下进入时优先编辑文字，手机配对仍可通过左键打开。
+        Row(modifier.tvVerticalEntry(true, focusRequester), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             // 入口独立于文本框，遥控器可以先打开二维码，关闭配对窗口后再把焦点交给文本框。
             OutlinedIconButton(
                 onClick = {

@@ -70,16 +70,22 @@ fun ActionPill(
 
 /** 插件自定义页与视频详情共用按钮样式和 TV 焦点。 */
 @Composable
-internal fun PageActionButton(action: PageAction, isTv: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
-    val modifier = Modifier.rememberTvFocus(isTv)
+internal fun PageActionButton(
+    action: PageAction,
+    isTv: Boolean,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val focus = modifier.rememberTvFocus(isTv && enabled)
     if (action.style == "secondary") {
-        OutlinedButton(onClick = onClick, enabled = enabled, modifier = modifier) { Text(action.label) }
+        OutlinedButton(onClick = onClick, enabled = enabled, modifier = focus) { Text(action.label) }
     } else {
         val colors = MaterialTheme.colorScheme
         Button(
             onClick = onClick,
             enabled = enabled,
-            modifier = modifier,
+            modifier = focus,
             colors = if (action.style == "danger") {
                 ButtonDefaults.buttonColors(containerColor = colors.error, contentColor = colors.onError)
             } else {

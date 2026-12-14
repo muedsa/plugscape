@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.muedsa.plugscape.ui.components.ActionPill
 import com.muedsa.plugscape.ui.components.rememberTvFocus
+import com.muedsa.plugscape.ui.components.tvVerticalEntry
 
 private const val MaxRowsPerRange = 4
 
@@ -51,7 +52,10 @@ internal fun EpisodeRangePicker(
     val spacing = 8.dp
     val enterEpisodes = Modifier.focusProperties { down = episodeRequester }
     if ((buttonWidth + spacing) * ranges.size - spacing <= width) {
-        Row(horizontalArrangement = Arrangement.spacedBy(spacing)) {
+        Row(
+            modifier = Modifier.tvVerticalEntry(true, rangeRequester),
+            horizontalArrangement = Arrangement.spacedBy(spacing),
+        ) {
             ranges.forEachIndexed { index, range ->
                 val selected = index == selectedIndex
                 val focus = if (selected) Modifier.focusRequester(rangeRequester) else Modifier

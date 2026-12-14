@@ -1,6 +1,7 @@
 package com.muedsa.plugscape.ui.components
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -146,22 +148,25 @@ private fun TvMediaRail(
     onItemClick: (MediaSummary) -> Unit,
 ) {
     val visibleItems = remember(items) { items.distinctTvRailItems() }
-    val (rowFocus, firstCardFocus) = rememberTvRowFocus(enabled = true, lazy = true)
+    val listState = rememberLazyListState()
+    val keys = remember(visibleItems) { visibleItems.map { it.id } }
+    val focus = rememberTvRowFocus(enabled = true, keys = keys, listState = listState)
     Column(modifier = modifier.fillMaxWidth()) {
         if (title.isNotBlank()) {
             SectionHeader(title = title)
             Spacer(Modifier.height(8.dp))
         }
         LazyRow(
-            modifier = rowFocus,
+            modifier = Modifier.fillMaxWidth().then(focus.group),
+            state = listState,
             horizontalArrangement = Arrangement.spacedBy(MediaGridSpacing),
         ) {
             itemsIndexed(visibleItems, key = { _, item -> item.id }) { index, item ->
-                val focus = if (index == 0) firstCardFocus.then(firstCardModifier) else Modifier
+                val explicitFocus = if (index == 0) firstCardModifier else Modifier
                 MediaCard(
                     item = item,
                     aspect = aspect,
-                    modifier = focus.width(cardWidth),
+                    modifier = focus.item(index).then(explicitFocus).width(cardWidth),
                     showFocus = true,
                     onClick = { onItemClick(item) },
                 )
@@ -179,16 +184,14 @@ internal fun <T> MediaGridRow(
     columns: Int = items.size,
     content: @Composable (T, Modifier) -> Unit,
 ) {
-    val (rowFocus, firstCardFocus) = rememberTvRowFocus(isTv && items.isNotEmpty())
+    // 保留行级焦点通知供目录预取使用，纵向移动按卡片位置选列，末行不足时就近落焦。
+    val rowFocus = if (isTv) Modifier.focusGroup() else Modifier
     Row(
         modifier = modifier.fillMaxWidth().then(rowFocus),
         horizontalArrangement = Arrangement.spacedBy(MediaGridSpacing),
     ) {
         val itemSize = if (cardWidth == null) Modifier.weight(1f) else Modifier.width(cardWidth)
-        items.forEachIndexed { index, item ->
-            val cardFocus = if (index == 0) firstCardFocus else Modifier
-            content(item, itemSize.then(cardFocus))
-        }
+        items.forEach { item -> content(item, itemSize) }
         if (cardWidth == null) {
             repeat(columns - items.size) {
                 Spacer(Modifier.weight(1f))

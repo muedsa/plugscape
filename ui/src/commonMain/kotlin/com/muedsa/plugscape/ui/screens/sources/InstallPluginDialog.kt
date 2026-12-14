@@ -20,6 +20,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -31,6 +33,7 @@ import com.muedsa.plugscape.core.ReleaseRepositoryRef
 import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.ui.components.PlugscapeTextField
 import com.muedsa.plugscape.ui.components.rememberTvFocus
+import com.muedsa.plugscape.ui.components.tvVerticalEntry
 
 /** 保留当前安装表单，失败返回编辑时继续使用原来填入的参数与选中的附件。 */
 @Composable
@@ -93,10 +96,15 @@ internal fun InstallPluginDialog(
                     Text("请选择 $repairId 的安装包。重新安装会保留插件数据、收藏和观看记录。")
                 }
                 if (modes.size > 1) {
-                    PrimaryTabRow(selectedTabIndex = modes.indexOf(current)) {
+                    val selectedTab = remember { FocusRequester() }
+                    PrimaryTabRow(
+                        selectedTabIndex = modes.indexOf(current),
+                        modifier = Modifier.tvVerticalEntry(isTv, selectedTab),
+                    ) {
                         modes.forEach { option ->
                             Tab(
                                 selected = current == option,
+                                modifier = if (isTv && current == option) Modifier.focusRequester(selectedTab) else Modifier,
                                 onClick = { selectedMode = option },
                                 text = { Text(option.label) },
                             )

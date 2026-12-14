@@ -29,7 +29,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.muedsa.plugscape.ui.components.ActionPill
-import com.muedsa.plugscape.ui.components.rememberTvFocus
 import com.muedsa.plugscape.ui.components.requestFocusOnPlacement
 
 /** 剧集线路、播放地址和剧集区间共用单选弹窗。打开时先显示当前项，TV 在放置后聚焦该项。 */
@@ -66,7 +65,8 @@ internal fun PlaybackChoiceDialog(
                     if (grid) {
                         ActionPill(
                             text = label,
-                            modifier = focus.fillMaxWidth().rememberTvFocus(isTv),
+                            // 弹窗里的临时区间不能覆盖详情页中打开弹窗的按钮。
+                            modifier = focus.fillMaxWidth(),
                             selected = selected,
                             onClick = { onSelect(index) },
                         )

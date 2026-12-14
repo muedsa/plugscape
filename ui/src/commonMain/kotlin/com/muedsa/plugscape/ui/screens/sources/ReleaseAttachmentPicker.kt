@@ -35,6 +35,7 @@ import com.muedsa.plugscape.core.ReleaseRepositoryRef
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.ui.components.PlugscapeTextField
 import com.muedsa.plugscape.ui.components.rememberTvFocus
+import com.muedsa.plugscape.ui.components.rememberTvRowFocus
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 
@@ -83,8 +84,9 @@ internal fun ReleaseAttachmentPicker(
         Text(lockedRelease.repository.webUrl, style = MaterialTheme.typography.bodySmall)
         Text("发行版 ${lockedRelease.tag}")
     } else {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            catalog.providers.forEach { provider ->
+        val focus = rememberTvRowFocus(isTv, catalog.providers.map { it.id }, state.providerId)
+        Row(modifier = focus.group, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            catalog.providers.forEachIndexed { index, provider ->
                 FilterChip(
                     selected = provider.id == state.providerId,
                     onClick = {
@@ -94,7 +96,7 @@ internal fun ReleaseAttachmentPicker(
                         }
                     },
                     label = { Text(provider.name) },
-                    modifier = Modifier.rememberTvFocus(isTv),
+                    modifier = focus.item(index).rememberTvFocus(isTv),
                 )
             }
         }

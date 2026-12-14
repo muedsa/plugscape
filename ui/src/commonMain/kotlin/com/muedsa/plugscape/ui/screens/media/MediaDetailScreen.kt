@@ -2,6 +2,7 @@ package com.muedsa.plugscape.ui.screens.media
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -37,7 +39,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -66,6 +67,7 @@ import com.muedsa.plugscape.ui.components.mediaGridMode
 import com.muedsa.plugscape.ui.components.mediaSection
 import com.muedsa.plugscape.ui.components.withMediaSectionKeys
 import com.muedsa.plugscape.ui.components.rememberTvFocus
+import com.muedsa.plugscape.ui.components.rememberTvRowFocus
 import com.muedsa.plugscape.ui.components.rememberMediaImage
 import com.muedsa.plugscape.ui.components.requestFocusOnPlacement
 import kotlinx.coroutines.flow.first
@@ -265,32 +267,52 @@ fun MediaDetailScreen(
 
                 item {
                     Column {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
+                        // 插件动作使用独立前缀，避免与宿主的收藏或线路按钮使用同一个 ID。
+                        val actionKeys = buildList {
+                            if (onToggleFavorite != null) add("favorite")
+                            if (canChooseLine) add("line")
+                            if (onDetailAction != null) detail.actions.forEach { add("plugin:${it.id}") }
+                        }
+                        val focus = rememberTvRowFocus(isTv, actionKeys)
+                        val buttons: @Composable () -> Unit = {
                             if (onToggleFavorite != null) {
                                 ActionPill(
                                     text = if (isFavorite) "已收藏" else "收藏",
                                     selected = isFavorite,
-                                    modifier = Modifier.rememberTvFocus(isTv),
+                                    modifier = focus.item(0).rememberTvFocus(isTv),
                                     onClick = onToggleFavorite,
                                 )
                             }
                             if (canChooseLine) {
                                 ActionPill(
                                     text = "线路",
-                                    modifier = Modifier.rememberTvFocus(isTv),
+                                    modifier = focus.item(actionKeys.indexOf("line")).rememberTvFocus(isTv),
                                     onClick = { showLineDialog = true },
                                 )
                             }
                             if (onDetailAction != null) {
-                                detail.actions.forEach { action ->
+                                val start = actionKeys.size - detail.actions.size
+                                detail.actions.forEachIndexed { index, action ->
                                     key(action.id) {
-                                        PageActionButton(action, isTv) { onDetailAction(action.id, selectedLineId) }
+                                        PageActionButton(action, isTv, modifier = focus.item(start + index)) {
+                                            onDetailAction(action.id, selectedLineId)
+                                        }
                                     }
                                 }
                             }
+                        }
+                        if (isTv) {
+                            // TV 始终保持一行动作，避免按钮自动换行后与剧集网格争抢上下键。
+                            Row(
+                                modifier = Modifier.fillMaxWidth().then(focus.group).horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) { buttons() }
+                        } else {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) { buttons() }
                         }
                         favoriteMessage?.let {
                             Text(
@@ -368,6 +390,7 @@ fun MediaDetailScreen(
                                 columns = episodeColumns,
                                 progress = progress,
                                 focusEpisodeId = focusEpisode?.id,
+                                lastEpisodeId = episodeFocusHistory[selectedLineId]?.id,
                                 initialFocusModifier = initialFocusModifier,
                                 rangeRequester = rangeRequester.takeIf { selectedRange != null },
                                 gridEntryRequester = gridEntryRequester.takeIf { selectedRange != null },
@@ -449,6 +472,7 @@ private fun EpisodeGrid(
     columns: Int,
     progress: Map<EpisodeProgressKey, EpisodeProgress>,
     focusEpisodeId: String?,
+    lastEpisodeId: String?,
     initialFocusModifier: Modifier,
     rangeRequester: FocusRequester?,
     gridEntryRequester: FocusRequester?,
@@ -456,7 +480,14 @@ private fun EpisodeGrid(
     onFocus: (Episode) -> Unit,
     onPlay: (Episode) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    // 把整个剧集区作为一个入口，组内按位置上下移动。区间按钮的下键也指向同一集。
+    val focus = rememberTvRowFocus(
+        enabled = showFocus,
+        keys = if (showFocus) episodes.map { it.id } else emptyList(),
+        selectedKey = lastEpisodeId ?: focusEpisodeId,
+        entryRequester = gridEntryRequester,
+    )
+    Column(modifier = focus.group, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         episodes.chunked(columns).forEachIndexed { rowIndex, chunk ->
             val returnToRange = if (rowIndex == 0 && rangeRequester != null) {
                 Modifier.focusProperties { up = rangeRequester }
@@ -466,9 +497,6 @@ private fun EpisodeGrid(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 chunk.forEachIndexed { columnIndex, episode ->
-                    val entry = if (rowIndex == 0 && columnIndex == 0 && gridEntryRequester != null) {
-                        Modifier.focusRequester(gridEntryRequester)
-                    } else Modifier
                     val recordFocus = if (showFocus) {
                         Modifier.onFocusChanged { if (it.isFocused) onFocus(episode) }
                     } else Modifier
@@ -477,7 +505,7 @@ private fun EpisodeGrid(
                         progress = progress.progressFor(episode, lineId),
                         modifier = Modifier.weight(1f)
                             .then(returnToRange)
-                            .then(entry)
+                            .then(focus.item(rowIndex * columns + columnIndex))
                             .then(if (episode.id == focusEpisodeId) initialFocusModifier else Modifier)
                             .then(recordFocus),
                         showFocus = showFocus,

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
@@ -32,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -56,7 +59,9 @@ import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.ui.components.CompactPagePadding
 import com.muedsa.plugscape.ui.components.isCompactWindow
 import com.muedsa.plugscape.ui.components.rememberTvFocus
+import com.muedsa.plugscape.ui.components.rememberTvRowFocus
 import com.muedsa.plugscape.ui.components.requestFocusOnPlacement
+import com.muedsa.plugscape.ui.components.tvVerticalEntry
 import kotlinx.coroutines.launch
 
 /** 管理弹层打开时记住来源卡片和入口，关闭后把 TV 焦点还给同一个控件。 */
@@ -84,7 +89,8 @@ internal fun ColumnScope.SourcesScreen(
 ) {
     val compact = !isTv && isCompactWindow()
     val scope = rememberCoroutineScope()
-    val checkUpdatesRequester = remember { FocusRequester() }
+    val listState = rememberLazyListState()
+    val headerRequester = remember { FocusRequester() }
     var restoreHeaderFocus by remember { mutableStateOf(false) }
     var managing by remember { mutableStateOf<SourceManagementTarget?>(null) }
     var restoreSourceFocus by remember { mutableStateOf<SourceManagementTarget?>(null) }
@@ -102,7 +108,15 @@ internal fun ColumnScope.SourcesScreen(
         managing = null
     }
 
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    val headerKeys = buildList {
+        if (onInstall != null) add("install")
+        if (!checkingUpdates) add("check")
+    }
+    val header = rememberTvRowFocus(isTv, headerKeys)
+    val headerEntry = if (restoreHeaderFocus && headerKeys.isNotEmpty()) {
+        Modifier.requestFocusOnPlacement(headerRequester) { restoreHeaderFocus = false }
+    } else Modifier
+    Row(modifier = header.group, verticalAlignment = Alignment.CenterVertically) {
         Text(
             text = "已安装",
             style = MaterialTheme.typography.titleLarge,
@@ -111,7 +125,7 @@ internal fun ColumnScope.SourcesScreen(
         if (onInstall != null) {
             OutlinedButton(
                 onClick = onInstall,
-                modifier = Modifier.rememberTvFocus(isTv),
+                modifier = header.item(0).then(headerEntry).rememberTvFocus(isTv),
             ) {
                 Text("安装插件")
             }
@@ -120,11 +134,9 @@ internal fun ColumnScope.SourcesScreen(
         Button(
             onClick = onCheckUpdates,
             enabled = !checkingUpdates,
-            modifier = Modifier.rememberTvFocus(isTv).then(
-                if (restoreHeaderFocus && !checkingUpdates) {
-                    Modifier.requestFocusOnPlacement(checkUpdatesRequester) { restoreHeaderFocus = false }
-                } else Modifier,
-            ),
+            modifier = (if (checkingUpdates) Modifier else header.item(headerKeys.lastIndex))
+                .then(if (onInstall == null) headerEntry else Modifier)
+                .rememberTvFocus(isTv),
         ) {
             Text(if (checkingUpdates) "检查中…" else "检查更新")
         }
@@ -154,7 +166,16 @@ internal fun ColumnScope.SourcesScreen(
             }
         }
     } else {
+        // 删除末项时前一张卡片可能已经在视口之外。仅在目标未布局时才调整滚动位置。
+        LaunchedEffect(restoreSourceFocus, sources) {
+            val target = restoreSourceFocus ?: return@LaunchedEffect
+            val index = sources.indexOfFirst { it.pluginId == target.pluginId }
+            if (index >= 0 && listState.layoutInfo.visibleItemsInfo.none { it.key == target.pluginId }) {
+                listState.scrollToItem(index)
+            }
+        }
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -262,8 +283,15 @@ internal fun ColumnScope.SourcesScreen(
                                     .onSuccess {
                                         removal = null
                                         managing = null
-                                        // 目标卡片已经移除，TV 将焦点交给页面顶部的可用操作。
-                                        restoreHeaderFocus = isTv
+                                        if (isTv) {
+                                            // 回调可能早于清单重组，按删除前的顺序确定相邻插件，用 ID 等待布局。
+                                            val index = sources.indexOfFirst { it.pluginId == selected.pluginId }
+                                            val neighbor = sources.getOrNull(index + 1) ?: sources.getOrNull(index - 1)
+                                            restoreSourceFocus = neighbor?.let {
+                                                SourceManagementTarget(it.pluginId, fromMore = false)
+                                            }
+                                            restoreHeaderFocus = neighbor == null
+                                        }
                                     }.onFailure { error ->
                                         logFailure("Plugin/${selected.pluginId}", error) { "删除插件失败" }
                                         removalFailed = true
@@ -301,6 +329,7 @@ private fun SourceRow(
     onManage: () -> Unit,
 ) {
     val shape = MaterialTheme.shapes.medium
+    val primary = remember { FocusRequester() }
     val health = when (source) {
         is InstalledPlugin -> if (source.enabled) source.health else SourceHealth.DISABLED
         is UnavailablePlugin -> SourceHealth.UNAVAILABLE
@@ -308,12 +337,15 @@ private fun SourceRow(
     Card(modifier = Modifier.fillMaxWidth(), shape = shape) {
         // 主体和管理入口是同一行的两个焦点，状态文字随主体一起阅读。
         Row(
-            modifier = Modifier.fillMaxWidth().padding(end = if (compact) 4.dp else 8.dp),
+            modifier = Modifier.fillMaxWidth().tvVerticalEntry(isTv, primary).padding(end = if (compact) 4.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Surface(
                 onClick = onOpen,
-                modifier = Modifier.weight(1f).rememberTvFocus(isTv).then(cardFocus),
+                modifier = Modifier.weight(1f)
+                    .then(if (isTv) Modifier.focusRequester(primary) else Modifier)
+                    .rememberTvFocus(isTv)
+                    .then(cardFocus),
                 shape = shape,
                 color = Color.Transparent,
             ) {

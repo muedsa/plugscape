@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -43,12 +44,15 @@ import com.muedsa.plugscape.core.SourceSearchStatus
 import com.muedsa.plugscape.plugin.api.MediaRow
 import com.muedsa.plugscape.plugin.api.PluginPageRef
 import com.muedsa.plugscape.ui.components.LocalPhoneInput
+import com.muedsa.plugscape.ui.components.LocalTvFocus
 import com.muedsa.plugscape.ui.components.MediaGridSpacing
 import com.muedsa.plugscape.ui.components.PlugscapeTextField
 import com.muedsa.plugscape.ui.components.mediaGridMode
 import com.muedsa.plugscape.ui.components.mediaSection
 import com.muedsa.plugscape.ui.components.rememberTvFocus
 import com.muedsa.plugscape.ui.components.requestFocusOnPlacement
+import com.muedsa.plugscape.ui.components.tvVerticalEntry
+import com.muedsa.plugscape.ui.components.unchangedSince
 import com.muedsa.plugscape.ui.navigation.AutoOpenPluginAuthentication
 import com.muedsa.plugscape.ui.navigation.PluginAuthenticationRequest
 import com.muedsa.plugscape.ui.screens.media.MediaTarget
@@ -80,7 +84,9 @@ internal fun SearchScreen(
     val pageLoads = remember { mutableMapOf<String, Job>() }
     var searchVersion by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf<String?>(null) }
-    var focusResults by remember { mutableStateOf(false) }
+    val history = LocalTvFocus.current
+    var pendingFocus by remember { mutableStateOf<Long?>(null) }
+    val focusResults = active && history.unchangedSince(pendingFocus)
     var focusSourceId by remember { mutableStateOf<String?>(null) }
 
     fun submitSearch(keyword: String = query.trim()) {
@@ -93,7 +99,7 @@ internal fun SearchScreen(
         results = emptyList()
         searching = true
         message = null
-        focusResults = isTv
+        pendingFocus = history?.generation.takeIf { isTv }
         focusSourceId = null
         if (isTv) keyboardController?.hide()
         scope.launch {
@@ -125,6 +131,7 @@ internal fun SearchScreen(
                 results = results.orEmpty().map { if (it.result.sourceId == id) next else it }
             }
         }
+        val generation = history?.generation
         replace(group.copy(loading = true, pageError = null))
         pageLoads[id] = scope.launch {
             val next = try {
@@ -144,7 +151,7 @@ internal fun SearchScreen(
             replace(group.withPage(page, next))
             if (version == searchVersion && isTv && page == 1 && next.hasMatches) {
                 focusSourceId = id
-                focusResults = true
+                pendingFocus = generation
             }
         }
     }
@@ -183,30 +190,36 @@ internal fun SearchScreen(
         }
     }
 
-    val restoreSearchFocus = if (active && focusResults && firstWithMatches == null && !searching) {
-        Modifier.requestFocusOnPlacement(searchControlRequester) { focusResults = false }
-    } else {
-        Modifier
+    val searchFocus = when {
+        !isTv -> Modifier
+        focusResults && firstWithMatches == null && !searching ->
+            Modifier.requestFocusOnPlacement(searchControlRequester) { pendingFocus = null }
+        else -> Modifier.focusRequester(searchControlRequester)
     }
 
     Column(modifier = modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().tvVerticalEntry(isTv, searchControlRequester),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             PlugscapeTextField(
                 value = query,
-                onValueChange = { query = it },
+                onValueChange = {
+                    // 用户可能仍在同一个输入框内修改关键词，旧关键词的结果也不能打断编辑。
+                    if (it != query) pendingFocus = null
+                    query = it
+                },
                 singleLine = true,
                 label = "搜索作品",
                 modifier = Modifier.weight(1f),
-                fieldModifier = Modifier.rememberTvFocus(isTv).then(restoreSearchFocus),
+                fieldModifier = Modifier.rememberTvFocus(isTv).then(searchFocus),
                 keyboardOptions = if (isTv) KeyboardOptions(imeAction = ImeAction.Search) else KeyboardOptions.Default,
                 keyboardActions = if (isTv) KeyboardActions(onSearch = { submitSearch() }) else KeyboardActions.Default,
             )
             Button(
-                enabled = query.isNotBlank() && !searching,
+                // TV 保留发起搜索的焦点，重复提交由 submitSearch 拦截。
+                enabled = query.isNotBlank() && (isTv || !searching),
                 onClick = { submitSearch() },
                 modifier = Modifier.rememberTvFocus(isTv),
             ) {
@@ -258,7 +271,7 @@ internal fun SearchScreen(
                                 mode = mode,
                                 railContentKey = searchVersion,
                                 firstCardModifier = if (firstWithMatches?.result?.sourceId == source.sourceId) {
-                                    Modifier.requestFocusOnPlacement(resultRequester) { focusResults = false }
+                                    Modifier.requestFocusOnPlacement(resultRequester) { pendingFocus = null }
                                 } else Modifier,
                                 onItemClick = { media ->
                                     onOpenMedia(MediaTarget(source.sourceId, source.sourceName, media.id))

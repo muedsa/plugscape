@@ -78,24 +78,23 @@ internal fun HomeChannelDialog(
                                     Text(status, style = MaterialTheme.typography.bodySmall)
                                 }
                             }
-                            if (draftOrder.size > 1) {
-                                HomeOrderButtons(
-                                    index = index,
-                                    count = draftOrder.size,
-                                    isTv = isTv,
-                                    focusDown = focusFirst && index == 0,
-                                    onFirstFocus = { focusFirst = false },
-                                    onMove = { offset -> draftOrder = draftOrder.moveInOrder(ref, offset) },
-                                )
-                            }
-                            if (channel == null) {
-                                val focus = if (focusFirst && draftOrder.size == 1 && firstAvailable == null) {
-                                    Modifier.requestFocusOnPlacement(firstAction) { focusFirst = false }
-                                } else Modifier
-                                TextButton(
-                                    onClick = { draftOrder = draftOrder - ref },
-                                    modifier = focus.rememberTvFocus(isTv),
-                                ) { Text("移除") }
+                            HomeOrderButtons(
+                                index = index,
+                                count = draftOrder.size,
+                                isTv = isTv,
+                                focusDown = focusFirst && index == 0,
+                                onFirstFocus = { focusFirst = false },
+                                onMove = { offset -> draftOrder = draftOrder.moveInOrder(ref, offset) },
+                            ) {
+                                if (channel == null) {
+                                    val focus = if (focusFirst && draftOrder.size == 1 && firstAvailable == null) {
+                                        Modifier.requestFocusOnPlacement(firstAction) { focusFirst = false }
+                                    } else Modifier
+                                    TextButton(
+                                        onClick = { draftOrder = draftOrder - ref },
+                                        modifier = focus,
+                                    ) { Text("移除") }
+                                }
                             }
                         }
                     }

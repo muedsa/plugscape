@@ -20,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -41,6 +42,7 @@ import com.muedsa.plugscape.plugin.api.PluginPageRef
 import com.muedsa.plugscape.plugin.api.PluginError
 import com.muedsa.plugscape.plugin.api.SourceGateway
 import com.muedsa.plugscape.ui.components.CompactPagePadding
+import com.muedsa.plugscape.ui.components.LocalTvFocus
 import com.muedsa.plugscape.ui.components.MediaGridMode
 import com.muedsa.plugscape.ui.components.MediaGridSpacing
 import com.muedsa.plugscape.ui.components.SectionHeader
@@ -55,6 +57,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+
+private enum class HomeDialog { MANAGE, ORDER, CHANNELS }
 
 /** 展示最近播放、已启用插件的快捷入口和用户订阅的渠道。 */
 @Composable
@@ -77,7 +81,7 @@ fun HomeScreen(
     watchStore: WatchStore? = null,
     onOpenRecent: (RecentMedia) -> Unit = { onOpenMedia(it.sourceId, it.mediaId) },
 ) {
-    var editingChannels by remember { mutableStateOf(false) }
+    var dialog by remember { mutableStateOf<HomeDialog?>(null) }
     val listState = rememberLazyListState()
     val sources = inventory.installed
     val needsRepair = sources.isEmpty() && inventory.entries.isNotEmpty()
@@ -91,7 +95,7 @@ fun HomeScreen(
     val available = remember(sources) { availableHomeChannels(sources) }
     val subscribed = remember(available, channelSubscriptions) { subscribedHomeChannels(available, channelSubscriptions) }
     val channelLoads = if (gateway == null) emptyList() else rememberHomeChannelLoads(subscribed, gateway)
-    val canOpenAuth = active && !editingChannels && !listState.isScrollInProgress
+    val canOpenAuth = active && dialog == null && !listState.isScrollInProgress
     val authActions = channelLoads.mapNotNull { load ->
         val authPage = (load.result?.exceptionOrNull() as? PluginError.AuthRequired)?.page
         authPage?.let { it to load }
@@ -154,13 +158,7 @@ fun HomeScreen(
                                 modifier = sectionModifier,
                                 isTv = isTv,
                                 onOpenSource = onOpenSource,
-                                onSaveOrder = { order ->
-                                    // 只重排可见入口，禁用及暂时损坏的插件恢复后仍保留原来的位置。
-                                    val reordered = order.iterator()
-                                    onSavePluginOrder(orderedPlugins.map { plugin ->
-                                        if (plugin is InstalledPlugin && plugin.enabled) reordered.next() else plugin.pluginId
-                                    })
-                                },
+                                onManage = { dialog = if (isTv) HomeDialog.MANAGE else HomeDialog.ORDER },
                             )
                         }
                     }
@@ -184,10 +182,13 @@ fun HomeScreen(
                     Column(modifier = sectionModifier) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text("首页渠道", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                            TextButton(
-                                onClick = { editingChannels = true },
-                                modifier = Modifier.rememberTvFocus(isTv),
-                            ) { Text("管理渠道") }
+                            // TV 有插件行时将管理操作集中到行尾，保留没有可用插件时的独立入口。
+                            if (!isTv || enabledPlugins.isEmpty()) {
+                                TextButton(
+                                    onClick = { dialog = HomeDialog.CHANNELS },
+                                    modifier = Modifier.rememberTvFocus(isTv),
+                                ) { Text("管理渠道") }
+                            }
                         }
                         if (channelLoads.isEmpty()) {
                             val anyAvailable = available.values.any { it.plugin.enabled }
@@ -237,17 +238,40 @@ fun HomeScreen(
         }
     }
 
-    if (editingChannels) {
-        HomeChannelDialog(
-            available = available,
-            subscriptions = channelSubscriptions,
-            isTv = isTv,
-            onDismiss = { editingChannels = false },
-            onSave = {
-                onSaveChannelSubscriptions(it)
-                editingChannels = false
-            },
-        )
+    // 弹层有自己的焦点窗口，不能用弹层里的临时按钮覆盖首页入口的焦点历史。
+    CompositionLocalProvider(LocalTvFocus provides null) {
+        when (dialog) {
+            HomeDialog.MANAGE -> HomeManagementDialog(
+                canSort = enabledPlugins.size > 1,
+                onSort = { dialog = HomeDialog.ORDER },
+                onChannels = { dialog = HomeDialog.CHANNELS },
+                onDismiss = { dialog = null },
+            )
+            HomeDialog.ORDER -> PluginOrderDialog(
+                plugins = enabledPlugins,
+                isTv = isTv,
+                onDismiss = { dialog = null },
+                onSave = { order ->
+                    // 只重排可见入口，禁用及暂时损坏的插件恢复后仍保留原来的位置。
+                    val reordered = order.iterator()
+                    onSavePluginOrder(orderedPlugins.map { plugin ->
+                        if (plugin is InstalledPlugin && plugin.enabled) reordered.next() else plugin.pluginId
+                    })
+                    dialog = null
+                },
+            )
+            HomeDialog.CHANNELS -> HomeChannelDialog(
+                available = available,
+                subscriptions = channelSubscriptions,
+                isTv = isTv,
+                onDismiss = { dialog = null },
+                onSave = {
+                    onSaveChannelSubscriptions(it)
+                    dialog = null
+                },
+            )
+            null -> Unit
+        }
     }
 }
 

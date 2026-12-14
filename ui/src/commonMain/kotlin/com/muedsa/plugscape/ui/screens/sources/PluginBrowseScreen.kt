@@ -77,7 +77,10 @@ import com.muedsa.plugscape.ui.components.mediaPageHorizontalPadding
 import com.muedsa.plugscape.ui.components.mediaSection
 import com.muedsa.plugscape.ui.components.withMediaSectionKeys
 import com.muedsa.plugscape.ui.components.rememberTvFocus
+import com.muedsa.plugscape.ui.components.rememberTvRowFocus
 import com.muedsa.plugscape.ui.components.requestFocusOnPlacement
+import com.muedsa.plugscape.ui.components.tvVerticalEntry
+import com.muedsa.plugscape.ui.components.unchangedSince
 import com.muedsa.plugscape.ui.navigation.AutoOpenPluginAuthentication
 import com.muedsa.plugscape.ui.navigation.PluginAuthenticationRequest
 import com.muedsa.plugscape.ui.platform.PlatformBackHandler
@@ -146,7 +149,8 @@ internal fun PluginBrowseScreen(
     val consumedCatalogCursors = remember(catalogFilters) { mutableSetOf<String>() }
     var resultSelection by remember(catalogFilters) { mutableStateOf<Map<String, List<String>>?>(null) }
     val catalogListState = key(sourceId, plugin.version) { rememberLazyListState() }
-    var focusFirstCatalogResult by remember(catalogFilters) { mutableStateOf(false) }
+    val history = LocalTvFocus.current
+    var pendingCatalogFocus by remember(catalogFilters) { mutableStateOf<Long?>(null) }
     var catalogRequest by remember(catalogFilters) { mutableStateOf<CatalogRequest?>(null) }
     var catalogFailure by remember(catalogFilters) { mutableStateOf<CatalogFailure?>(null) }
 
@@ -173,7 +177,7 @@ internal fun PluginBrowseScreen(
     }
 
     /** 新查询可以打断正在进行的预取，同一查询同时只请求一页。 */
-    fun loadCatalog(reset: Boolean) {
+    fun loadCatalog(reset: Boolean, generation: Long? = history?.generation) {
         // 首次自动查询、手动查询、认证后重试及分页共用这道检查。
         val selection = catalogFilters.querySelection ?: return
         val pending = catalogRequest
@@ -184,17 +188,19 @@ internal fun PluginBrowseScreen(
         if (reset) {
             resultSelection = null
             catalogNext = null
-            focusFirstCatalogResult = false
+            pendingCatalogFocus = null
             catalogListState.requestScrollToItem(0)
         }
         catalogFailure = null
-        catalogRequest = CatalogRequest(selection, cursor)
+        catalogRequest = CatalogRequest(selection, cursor, generation)
     }
 
     LaunchedEffect(tab, catalogFilters, catalogFilters.attempt) {
         if (tab != BrowseTab.CATALOG) return@LaunchedEffect
+        // 配置请求也可能较慢，从进入目录开始记录，避免返回后抢走其他页签或筛选项的焦点。
+        val generation = history?.generation
         if (catalogFilters.loadConfig { gateway.catalogConfig(sourceId) }) {
-            loadCatalog(reset = true)
+            loadCatalog(reset = true, generation = generation)
         }
     }
 
@@ -209,7 +215,7 @@ internal fun PluginBrowseScreen(
             if (cursor == null) {
                 catalogItems = page.items
                 consumedCatalogCursors.clear()
-                focusFirstCatalogResult = isTv && page.items.isNotEmpty()
+                pendingCatalogFocus = request.generation.takeIf { isTv && page.items.isNotEmpty() }
             } else {
                 catalogItems = catalogItems + page.items
                 consumedCatalogCursors += cursor
@@ -256,7 +262,7 @@ internal fun PluginBrowseScreen(
             )
             Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
             Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                modifier = Modifier.tvVerticalEntry(isTv, tabRequester).horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 tabs.forEach { page ->
@@ -337,11 +343,9 @@ internal fun PluginBrowseScreen(
                             favoriteStore = favoriteStore,
                             watchStore = watchStore,
                             isTv = isTv,
+                            active = active,
                             onOpenMedia = onOpenMedia,
-                            onRemoved = {
-                                // 删除当前条目后，将遥控器焦点交还给当前页签。
-                                if (isTv) tabRequester.requestFocus()
-                            },
+                            onEmpty = { tabRequester.requestFocus() },
                         )
 
                         BrowseTab.SEARCH -> SearchScreen(
@@ -366,7 +370,7 @@ internal fun PluginBrowseScreen(
                                 if (catalogFilters.select(group, value)) {
                                     catalogRequest = null
                                     catalogFailure = null
-                                    focusFirstCatalogResult = false
+                                    pendingCatalogFocus = null
                                 }
                             },
                             onQuery = { loadCatalog(true) },
@@ -374,8 +378,8 @@ internal fun PluginBrowseScreen(
                             onAuthenticate = onAuthenticate,
                             isTv = isTv,
                             compact = compact,
-                            focusFirstResult = focusFirstCatalogResult,
-                            onFirstResultFocused = { focusFirstCatalogResult = false },
+                            focusFirstResult = history.unchangedSince(pendingCatalogFocus),
+                            onFirstResultFocused = { pendingCatalogFocus = null },
                             onFocusTab = { tabRequester.requestFocus() },
                             onOpen = { onOpenMedia(it.id, null) },
                         )
@@ -386,7 +390,11 @@ internal fun PluginBrowseScreen(
     }
 }
 
-private class CatalogRequest(val selection: Map<String, List<String>>, val cursor: String?)
+private class CatalogRequest(
+    val selection: Map<String, List<String>>,
+    val cursor: String?,
+    val generation: Long?,
+)
 
 private data class CatalogFailure(
     val message: String,
@@ -460,24 +468,29 @@ private fun CatalogContent(
     val filters: @Composable () -> Unit = {
         Column {
             config.groups.forEach { group ->
-                Text(
-                    text = if (group.required) "${group.title}（必选）" else group.title,
-                    style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    group.options.forEach { option ->
-                        FilterChip(
-                            selected = catalogFilters.selection[group.key].orEmpty().contains(option.value),
-                            modifier = Modifier.rememberTvFocus(isTv),
-                            onClick = { onSelectionChange(group, option.value) },
-                            label = { Text(option.label) },
-                        )
+                key(group.key) {
+                    val selection = catalogFilters.selection[group.key].orEmpty()
+                    val keys = group.options.map { it.value }
+                    val focus = rememberTvRowFocus(isTv, keys, keys.firstOrNull { it in selection })
+                    Text(
+                        text = if (group.required) "${group.title}（必选）" else group.title,
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().then(focus.group).horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        group.options.forEachIndexed { index, option ->
+                            key(option.value) {
+                                FilterChip(
+                                    selected = option.value in selection,
+                                    modifier = focus.item(index).rememberTvFocus(isTv),
+                                    onClick = { onSelectionChange(group, option.value) },
+                                    label = { Text(option.label) },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -488,7 +501,8 @@ private fun CatalogContent(
             ) {
                 Button(
                     onClick = onQuery,
-                    enabled = queryEnabled,
+                    // TV 查询期间保留按钮焦点，loadCatalog 会忽略重复请求。
+                    enabled = queryEnabled || (isTv && querying),
                     modifier = (if (isTv) Modifier.focusRequester(queryRequester) else Modifier)
                         .rememberTvFocus(isTv),
                 ) { Text(if (failure != null && !failure.append) "重新查询" else "查询") }
