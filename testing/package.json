@@ -20,7 +20,9 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@plugscape/sdk": "workspace:*"
+    "@plugscape/sdk": "workspace:*",
+    "entities": "8.1.0",
+    "node-html-parser": "9.0.17"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

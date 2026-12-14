@@ -22,8 +22,7 @@ internal object NativeCrypto {
             "digest" -> digest(args.getOrNull(0)).digest(args.getOrNull(1).nativeBytes("data"))
             "digestBatch" -> {
                 val digest = digest(args.getOrNull(0))
-                val inputs = args.getOrNull(1).nativeList("inputs")
-                if (inputs.size > 4096) nativeLimit("摘要批次超过 4096 项")
+                val inputs = args.getOrNull(1).nativeBatch()
                 inputs.map { input ->
                     currentCoroutineContext().ensureActive()
                     digest.digest(input.nativeBytes("data"))
@@ -40,6 +39,22 @@ internal object NativeCrypto {
             "generateEcdhKeyPair", "ecdh" -> NativeKeyAgreement.ecdh(operation == "generateEcdhKeyPair", args)
             "hkdf" -> NativeKeyAgreement.hkdf(args)
             "encrypt", "decrypt" -> cipher(operation == "encrypt", args)
+            "encryptBatch", "decryptBatch" -> {
+                val key = args.getOrNull(0).nativeBytes("key")
+                val items = args.getOrNull(1).nativeBatch()
+                val context = currentCoroutineContext()
+                var remaining = NATIVE_BYTES_LIMIT
+                // 每项重新初始化 Cipher，不能把上一条消息的 IV、计数器或认证状态带入下一条。
+                // map 完成之前不交付任何部分明文，单项失败时沿用原来的错误码。
+                items.map { item ->
+                    context.ensureActive()
+                    val request = item.nativeObject("item")
+                    val result = cipher(operation == "encryptBatch", listOf(request["cipher"], key, request["data"]))
+                    if (result.size > remaining) nativeLimit("批量加解密结果超过 8 MiB")
+                    remaining -= result.size
+                    result
+                }
+            }
             "rsaDecryptPkcs1v15" -> NativeRsa.decryptLegacy(args)
             "rsaEncrypt", "rsaDecrypt", "rsaSign", "rsaVerify" -> NativeRsa.call(operation, args)
             else -> throw NativeCallError("UNIMPLEMENTED", "未知的加解密方法")

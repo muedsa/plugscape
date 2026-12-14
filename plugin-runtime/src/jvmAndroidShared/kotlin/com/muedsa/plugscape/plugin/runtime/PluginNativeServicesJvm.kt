@@ -12,6 +12,8 @@ import io.ktor.http.renderCookieHeader
 import io.ktor.util.date.GMTDate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.*
 import java.io.IOException
@@ -51,6 +53,8 @@ private class NativeServices(
         val operation = method.substringAfter('.')
         when (method.substringBefore('.')) {
             "crypto" -> NativeCrypto.call(operation, args)
+            "binary" -> if (operation == "transform") transform(args) else unknown()
+            "json" -> if (operation == "parse") parseJson(args.firstOrNull(), args.getOrNull(1)?.nativeObject("options").orEmpty()) else unknown()
             "bytes", "codec", "compression" -> NativeBinary.call(method, args)
             "dom" -> dom.call(operation, args)
             "protobuf" -> protobuf.call(operation, args)
@@ -89,7 +93,7 @@ private class NativeServices(
             "fetch" -> http.fetch(url, options) { response ->
                 val field = when (options["responseType"]) {
                     "bytes" -> "bytes" to response.body
-                    "json" -> "json" to Json.parseToJsonElement(response.text(options)).nativeValue()
+                    "json" -> "json" to parseJson(response.text(options), options)
                     null, "text" -> "text" to response.text(options)
                     else -> nativeArgument("未知的 HTTP 响应类型")
                 }
@@ -117,19 +121,77 @@ private class NativeServices(
     private fun NativeResponse.text(options: NativeObject): String =
         NativeBinary.decodeResponse(body, options["charset"], headerEncoding())
 
-    private fun JsonElement.nativeValue(depth: Int = 0): Any? {
-        if (depth > 32) nativeLimit("HTTP JSON 嵌套过深")
+    /** 只允许固定的无副作用数据转换，禁止通过步骤重入宿主网络、存储、脚本或其他处理链。 */
+    private suspend fun transform(args: List<Any?>): Any? {
+        val steps = args.getOrNull(1).nativeList("steps")
+        if (steps.isEmpty()) nativeArgument("至少需要一个转换步骤")
+        if (steps.size > 16) nativeLimit("连续处理最多 16 步")
+        var data = args.firstOrNull()
+        val context = currentCoroutineContext()
+        for ((index, raw) in steps.withIndex()) {
+            context.ensureActive()
+            val step = raw.nativeObject("step")
+            val op = step["op"].nativeString("op")
+            data = when (op) {
+                "base64Encode", "base64Decode" -> NativeBase64.call(op == "base64Encode", listOf(data, step["alphabet"], step))
+                "encodeText", "decodeText" -> NativeBinary.call("codec.$op", listOf(data, step["encoding"], step))
+                "encrypt", "decrypt" -> NativeCrypto.call(op, listOf(step["cipher"], step["key"], data))
+                "compress", "decompress" -> NativeBinary.call("compression.$op", listOf(step["format"], data, step))
+                "xor" -> NativeBinary.call("bytes.xor", listOf(data, step["key"]))
+                "permuteBlocks" -> NativeBinary.call("bytes.permuteBlocks", listOf(data, step["order"]))
+                "parseJson", "decodeRaw", "extract" -> {
+                    if (index != steps.lastIndex) nativeArgument("结构化解析只能放在最后一步")
+                    // 结构化结果直接交给原生桥统一限制深度、项目数和字节总量，允许 JSON 根值为 null。
+                    return if (op == "parseJson") parseJson(data, step)
+                    else protobuf.call(op, listOf(data, step["fields"]))
+                }
+                else -> nativeArgument("不支持的连续处理步骤")
+            }
+            // 即使下一步会缩小数据，也不能让单步输出绕过桥接字节上限。
+            val size = when (data) {
+                is String -> data.length
+                is ByteArray -> data.size
+                else -> nativeArgument("中间结果必须是字符串或字节")
+            }
+            if (size > NATIVE_BYTES_LIMIT) nativeLimit("中间结果超过 8 MiB")
+        }
+        return data
+    }
+
+    private fun parseJson(input: Any?, options: NativeObject): Any? {
+        val preserve = when (options["largeInteger"]) {
+            null, "number" -> false
+            "string" -> true
+            else -> nativeArgument("largeInteger 必须是 number 或 string")
+        }
+        val text = when (input) {
+            is ByteArray -> try {
+                input.decodeToString(throwOnInvalidSequence = true)
+            } catch (_: java.nio.charset.CharacterCodingException) {
+                throw NativeCallError("PARSE", "JSON 不是有效的 UTF-8")
+            }
+            else -> input.nativeString("JSON")
+        }
+        return Json.parseToJsonElement(text).nativeValue(preserve)
+    }
+
+    private fun JsonElement.nativeValue(preserve: Boolean, depth: Int = 0): Any? {
+        if (depth > 32) nativeLimit("JSON 嵌套过深")
         return when (this) {
             JsonNull -> null
-            is JsonObject -> mapValues { it.value.nativeValue(depth + 1) }
-            is JsonArray -> map { it.nativeValue(depth + 1) }
-            is JsonPrimitive -> if (isString) content else booleanOrNull ?: numberValue()
+            is JsonObject -> mapValues { it.value.nativeValue(preserve, depth + 1) }
+            is JsonArray -> map { it.nativeValue(preserve, depth + 1) }
+            is JsonPrimitive -> if (isString) content else booleanOrNull ?: numberValue(preserve)
         }
     }
 
-    private fun JsonPrimitive.numberValue(): Double {
-        // JsonElement 可以表示未加引号的字面量。HTTP 的 json 模式只接受 JSON 数字语法。
+    private fun JsonPrimitive.numberValue(preserve: Boolean): Any {
+        // 必须在 Double 转换之前读取原始字面量。小数与科学计数法保持默认行为。
         if (!jsonNumber.matches(content)) throw SerializationException("Invalid JSON number")
+        if (preserve && content.length >= 16 && '.' !in content && !content.contains('e', ignoreCase = true)) {
+            val integer = content.toLongOrNull()
+            if (integer == null || integer !in -9_007_199_254_740_991L..9_007_199_254_740_991L) return content
+        }
         return double
     }
 

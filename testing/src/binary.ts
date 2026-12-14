@@ -1,10 +1,10 @@
-import { SourceError, type ProtoRawField } from "@plugscape/sdk";
+import { SourceError, type ProtoField, type ProtoRawField } from "@plugscape/sdk";
 
 export const MAX_BYTES = 8 * 1024 * 1024;
 const FIELD_LIMIT = 16_384;
 const MAX_ITEMS = 100_000;
 
-function invalid(message: string): never {
+export function invalid(message: string): never {
   throw new SourceError("INVALID_ARGUMENT", message);
 }
 
@@ -43,9 +43,25 @@ export function bytes(value: unknown): Uint8Array {
   return value;
 }
 
+export function batch(value: unknown): unknown[] {
+  if (!Array.isArray(value)) invalid("批次必须是数组");
+  if (value.length > 4096) throw new SourceError("LIMIT_EXCEEDED", "单次批处理超过 4096 项");
+  return value;
+}
+
+export function objectArg(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value) || ArrayBuffer.isView(value)) invalid("需要普通对象");
+  return value as Record<string, unknown>;
+}
+
 export function binaryOperation(method: string, args: readonly unknown[]): unknown {
   if (method === "protobuf.encodeRaw") return encodeRaw(args[0]);
   if (method === "protobuf.decodeRaw") return decodeRaw(bytes(args[0]));
+  if (method === "protobuf.decodeRawBatch") {
+    const budget = { fields: 0 };
+    return Array.from(batch(args[0]), input => decodeRaw(bytes(input), budget));
+  }
+  if (method === "protobuf.extract") return extract(bytes(args[0]), args[1]);
   if (method === "bytes.concat") {
     if (!Array.isArray(args[0])) invalid("parts 必须是数组");
     // Array.from 与宿主一样读取每个槽，稀疏数组的空槽也要报参数错误。
@@ -143,13 +159,15 @@ function encodeRaw(fields: unknown): Uint8Array {
   return new Uint8Array(Buffer.concat(parts, size));
 }
 
-function decodeRaw(data: Uint8Array): ProtoRawField[] {
+function malformed(): never {
+  throw new SourceError("PARSE", "Protobuf 原始字段无效");
+}
+
+/** packed 数据只有连续值，使用规则提供的 wire type，和普通消息共用变长整数校验及字段预算。 */
+function decodeRaw(data: Uint8Array, budget = { fields: 0 }, packedWire?: number): ProtoRawField[] {
   const input = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
   const result: ProtoRawField[] = [];
   let offset = 0;
-  function malformed(): never {
-    throw new SourceError("PARSE", "Protobuf 原始字段无效");
-  }
   function readVarint(): bigint {
     let value = 0n;
     for (let shift = 0n; shift <= 63n; shift += 7n) {
@@ -165,8 +183,8 @@ function decodeRaw(data: Uint8Array): ProtoRawField[] {
     return n > Number.MAX_SAFE_INTEGER ? n.toString() : Number(n);
   }
   while (offset < input.length) {
-    checkFields(result.length + 1);
-    const tag = readVarint();
+    checkFields(++budget.fields);
+    const tag = packedWire == null ? readVarint() : BigInt(8 | packedWire);
     if (tag < 8n || tag > 0xffffffffn) malformed();
     const field = Number(tag >> 3n);
     switch (Number(tag & 7n)) {
@@ -195,4 +213,99 @@ function decodeRaw(data: Uint8Array): ProtoRawField[] {
     }
   }
   return result;
+}
+
+const wireTypes = {
+  bool: 0, int32: 0, uint32: 0, sint32: 0, int64: 0, uint64: 0, sint64: 0,
+  fixed64: 1, sfixed64: 1, double: 1,
+  string: 2, bytes: 2, message: 2,
+  fixed32: 5, sfixed32: 5, float: 5,
+} as const;
+const rawTypes = { varint: 0, fixed64: 1, bytes: 2, fixed32: 5 } as const;
+type Rule = { name: string; type: ProtoField["type"]; repeated: boolean; child?: Map<number, Rule> };
+
+/** 按位解释 wire 值，不先转成 JS number。与描述集模式相同，所有 64 位整数都返回字符串。 */
+function numeric(type: Rule["type"], value: string | number): unknown {
+  const bits = BigInt(value);
+  switch (type) {
+    case "bool": return bits !== 0n;
+    case "uint32": case "fixed32": return Number(BigInt.asUintN(32, bits));
+    case "int32": case "sfixed32": return Number(BigInt.asIntN(32, bits));
+    case "uint64": case "fixed64": return String(bits);
+    case "int64": case "sfixed64": return String(BigInt.asIntN(64, bits));
+    case "sint32": {
+      const v = Number(BigInt.asUintN(32, bits));
+      return (v >>> 1) ^ -(v & 1);
+    }
+    case "sint64": return String((bits >> 1n) ^ -(bits & 1n));
+    case "float": {
+      const view = Buffer.alloc(4);
+      view.writeUInt32LE(Number(bits));
+      return view.readFloatLE();
+    }
+    case "double": {
+      const view = Buffer.alloc(8);
+      view.writeBigUInt64LE(bits);
+      return view.readDoubleLE();
+    }
+    default: malformed();
+  }
+}
+
+function extract(data: Uint8Array, fields: unknown): Record<string, unknown> {
+  let rules = 0;
+  let items = 0;
+  const budget = { fields: 0 };
+  const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  function compile(config: unknown, depth: number): Map<number, Rule> {
+    if (depth > 12) throw new SourceError("LIMIT_EXCEEDED", "Protobuf 提取规则嵌套过深");
+    const map = new Map<number, Rule>();
+    for (const [name, raw] of Object.entries(objectArg(config))) {
+      if (++rules > 256) throw new SourceError("LIMIT_EXCEEDED", "Protobuf 提取规则超过 256 项");
+      const { field, type, repeated, fields } = objectArg(raw);
+      if (!name.trim() || typeof field !== "number" || !Number.isInteger(field) || field < 1 ||
+          field > 0x1fffffff || map.has(field)) invalid("无效或重复的字段号");
+      if (typeof type !== "string" || !Object.hasOwn(wireTypes, type)) invalid("不支持的 Protobuf 字段类型");
+      if (repeated != null && typeof repeated !== "boolean") invalid("repeated 必须是布尔值");
+      if (type !== "message" && fields != null) invalid("仅 message 可包含 fields");
+      map.set(field, {
+        name, type: type as Rule["type"], repeated: repeated === true,
+        child: type === "message" ? compile(fields, depth + 1) : undefined,
+      });
+    }
+    if (!map.size) invalid("提取规则不能为空");
+    return map;
+  }
+  function message(input: Uint8Array, plan: Map<number, Rule>): Record<string, unknown> {
+    // 使用 Map，保证 __proto__、constructor 等合法输出名称也按普通数据字段处理。
+    const result = new Map<string, unknown>();
+    for (const rule of plan.values()) if (rule.repeated) result.set(rule.name, []);
+    items += result.size + 1;
+    if (items > MAX_ITEMS) throw new SourceError("LIMIT_EXCEEDED", "Protobuf 提取结果过大");
+    for (const field of decodeRaw(input, budget)) {
+      const rule = plan.get(field.field);
+      if (!rule) continue;
+      const wire = wireTypes[rule.type];
+      const list = rule.repeated ? result.get(rule.name) as unknown[] : undefined;
+      if (field.type === "bytes" && wire !== 2 && list) {
+        for (const item of decodeRaw(field.value, budget, wire)) {
+          if (item.type === "bytes") malformed();
+          list.push(numeric(rule.type, item.value));
+        }
+        continue;
+      }
+      if (rawTypes[field.type] !== wire) malformed();
+      let value: unknown;
+      if (field.type !== "bytes") value = numeric(rule.type, field.value);
+      else if (rule.child) value = message(field.value, rule.child);
+      else if (rule.type === "bytes") value = field.value;
+      else {
+        try { value = utf8.decode(field.value); } catch { malformed(); }
+      }
+      if (list) list.push(value);
+      else result.set(rule.name, value);
+    }
+    return Object.fromEntries(result);
+  }
+  return message(data, compile(fields, 0));
 }

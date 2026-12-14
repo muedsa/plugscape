@@ -1,4 +1,5 @@
 import { callNative } from "./internal/bridge.js";
+import type { CipherOptions } from "./crypto.js";
 
 export type TextEncoding =
   | "utf-8" | "utf-16le" | "utf-16be" | "us-ascii" | "iso-8859-1"
@@ -6,6 +7,18 @@ export type TextEncoding =
 
 export type CompressFormat = "gzip" | "zlib" | "deflate-raw";
 export type DecompressFormat = CompressFormat | "brotli";
+
+export interface JsonParseOptions {
+  /** JSON 数值默认按 JS number 读取。string 仅保留超出安全整数范围的十进制整数字面量。 */
+  largeInteger?: "number" | "string";
+}
+
+export const json = {
+  /** 在转换成 JS number 前判断精度。传入原始 JSON 文本或 UTF-8 字节。 */
+  parse(input: string | Uint8Array, options?: JsonParseOptions): Promise<unknown> {
+    return callNative("json.parse", [input, options]);
+  },
+};
 
 export interface Base64Options {
   /**
@@ -121,6 +134,35 @@ export type ProtoRawField =
   | { field: number; type: "fixed32"; value: number }
   | { field: number; type: "bytes"; value: Uint8Array };
 
+/** 只声明需要的字段。嵌套消息须提供 fields，同层中字段号不能重复。 */
+export type ProtoField = { field: number; repeated?: boolean } & (
+  | { type: "bool" | "bytes" | "string" | "float" | "double"
+      | "uint32" | "int32" | "sint32" | "fixed32" | "sfixed32"
+      | "uint64" | "int64" | "sint64" | "fixed64" | "sfixed64"; fields?: never }
+  | { type: "message"; fields: ProtoFields }
+);
+export interface ProtoFields { [name: string]: ProtoField }
+
+type ScalarValue<T extends ProtoField["type"]> =
+  T extends "bytes" ? Uint8Array :
+  T extends "bool" ? boolean :
+  T extends "string" | "uint64" | "int64" | "sint64" | "fixed64" | "sfixed64" ? string : number;
+
+type ExtractedValue<F extends ProtoField> =
+  F extends { type: "message"; fields: infer Q extends ProtoFields } ? ProtoResult<Q> : ScalarValue<F["type"]>;
+
+// 字面量没有声明 repeated 时只返回单值。规则来自运行时且 repeated 为 boolean 时保留两种可能。
+type OptionalValue<F extends ProtoField> = ExtractedValue<F> | (
+  "repeated" extends keyof F ? true extends F["repeated"] ? ExtractedValue<F>[] : never : never
+);
+
+/** 64 位整数字段一律使用十进制字符串。未出现的单值字段省略，重复字段返回空数组。 */
+export type ProtoResult<Q extends ProtoFields> = {
+  -readonly [K in keyof Q as Q[K] extends { repeated: true } ? K : never]: ExtractedValue<Q[K]>[];
+} & {
+  -readonly [K in keyof Q as Q[K] extends { repeated: true } ? never : K]?: OptionalValue<Q[K]>;
+};
+
 export const protobuf = {
   /** 按数组顺序编码，保留重复字段。字段号为 1–536870911，单次最多 16384 项。 */
   encodeRaw(fields: readonly ProtoRawField[]): Promise<Uint8Array> {
@@ -130,6 +172,14 @@ export const protobuf = {
   decodeRaw(data: Uint8Array): Promise<ProtoRawField[]> {
     return callNative("protobuf.decodeRaw", [data]);
   },
+  /** 按输入顺序逐条解码，最多 4096 条消息，整批共用 16384 个字段的预算。 */
+  decodeRawBatch(inputs: readonly Uint8Array[]): Promise<ProtoRawField[][]> {
+    return callNative("protobuf.decodeRawBatch", [inputs]);
+  },
+  /** 一次提取嵌套字段，跳过未声明的内容。重复数值字段兼容 packed 与非 packed 编码。 */
+  extract<const Q extends ProtoFields>(data: Uint8Array, fields: Q): Promise<ProtoResult<Q>> {
+    return callNative("protobuf.extract", [data, fields]);
+  },
   /** 加载包含传递依赖的 protoc FileDescriptorSet。 */
   async load(descriptorSet: Uint8Array): Promise<ProtoSchema> {
     const id = await callNative<number>("protobuf.load", [descriptorSet]);
@@ -138,5 +188,36 @@ export const protobuf = {
       encode: (messageType, value) => callNative("protobuf.encode", [id, messageType, value]),
       close: () => callNative("protobuf.close", [id]),
     };
+  },
+};
+
+/** 连续处理只允许本地数据操作。JSON 与 Protobuf 的结构化结果只能出现在最后一步。 */
+export type TransformStep =
+  | ({ op: "base64Decode" | "base64Encode"; alphabet?: string } & Base64Options)
+  | { op: "decodeText" | "encodeText"; encoding?: TextEncoding; fatal?: boolean }
+  | { op: "encrypt" | "decrypt"; cipher: CipherOptions; key: Uint8Array }
+  | { op: "decompress"; format: DecompressFormat; maxOutputBytes?: number }
+  | { op: "compress"; format: CompressFormat; level?: number }
+  | { op: "xor"; key: Uint8Array }
+  | { op: "permuteBlocks"; order: readonly number[] }
+  | ({ op: "parseJson" } & JsonParseOptions)
+  | { op: "decodeRaw" }
+  | { op: "extract"; fields: ProtoFields };
+
+type BinaryOutput<T extends TransformStep["op"]> =
+  T extends "base64Encode" | "decodeText" ? string : Uint8Array;
+
+type TransformResult<S extends readonly TransformStep[]> =
+  S extends readonly [...unknown[], infer Last extends TransformStep] ?
+    Last extends { op: "parseJson" } ? unknown :
+    Last extends { op: "decodeRaw" } ? ProtoRawField[] :
+    Last extends { op: "extract"; fields: infer Q extends ProtoFields } ? ProtoResult<Q> :
+    BinaryOutput<Last["op"]>
+  : unknown;
+
+export const binary = {
+  /** 顺序执行 1–16 步，每一步都受宿主大小限制。任一步失败立即终止，仅返回最后的结果。 */
+  transform<const S extends readonly TransformStep[]>(input: string | Uint8Array, steps: S): Promise<TransformResult<S>> {
+    return callNative("binary.transform", [input, steps]);
   },
 };

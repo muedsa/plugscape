@@ -15,6 +15,7 @@ import kotlin.coroutines.EmptyCoroutineContext
 
 internal const val NATIVE_BYTES_LIMIT = 8 * 1024 * 1024
 internal const val NATIVE_ITEMS_LIMIT = 100_000
+internal const val NATIVE_BATCH_LIMIT = 4096
 
 internal class NativeCallError(val code: String, message: String, cause: Throwable? = null) : Exception(message, cause)
 
@@ -46,6 +47,17 @@ internal fun Any?.nativeObject(label: String): NativeObject =
 
 internal fun Any?.nativeList(label: String): List<Any?> =
     (this as? List<*>) ?: nativeArgument("$label 必须是数组")
+
+/** 先限制请求的批次数量，再分配结果容器。各操作还会限制实际输出大小。 */
+internal fun Any?.nativeBatch(): List<Any?> = nativeList("批次").also {
+    if (it.size > NATIVE_BATCH_LIMIT) nativeLimit("单次批处理超过 $NATIVE_BATCH_LIMIT 项")
+}
+
+internal fun NativeObject.optionalBoolean(key: String, default: Boolean): Boolean = when (val value = this[key]) {
+    null -> default
+    is Boolean -> value
+    else -> nativeArgument("$key 必须是布尔值")
+}
 
 internal fun Any?.nativeString(label: String): String =
     (this as? String) ?: nativeArgument("$label 必须是字符串")

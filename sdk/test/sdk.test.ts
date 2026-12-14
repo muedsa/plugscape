@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { Base64, SourceError, codec, crypto, http, storage } from "../src/index";
+import { Base64, SourceError, binary, codec, crypto, dom, http, json, protobuf, storage } from "../src/index";
 
 const globals = globalThis as Record<string, unknown>;
 
@@ -8,6 +8,31 @@ afterEach(() => {
 });
 
 describe("sdk bridge", () => {
+  it("连续处理和批次各只调用一次宿主，原始数据不会在 JS 侧展开或转为 JSON", async () => {
+    const data = Uint8Array.of(9, 8, 1).subarray(1);
+    const fields = { id: { field: 1, type: "uint64" } } as const;
+    const steps = [{ op: "base64Decode" }, { op: "extract", fields }] as const;
+    const calls: unknown[] = [];
+    globals.__plugscape_call = (method: string, args: unknown[]) => {
+      calls.push([method, args]);
+      return { value: method === "binary.transform" ? { id: "1" } : null };
+    };
+    const result = await binary.transform("CAE=", steps);
+    expect(result.id).toBe("1");
+    await protobuf.decodeRawBatch([data, data]);
+    await protobuf.extract(data, fields);
+    await json.parse("null", { largeInteger: "string" });
+    await dom.cleanTextBatch(["<b>a</b>", "b"]);
+    await crypto.encryptBatch(data, []);
+    await crypto.decryptBatch(data, []);
+    expect(calls).toEqual([
+      ["binary.transform", ["CAE=", steps]], ["protobuf.decodeRawBatch", [[data, data]]],
+      ["protobuf.extract", [data, fields]], ["json.parse", ["null", { largeInteger: "string" }]],
+      ["dom.cleanTextBatch", [["<b>a</b>", "b"], undefined]],
+      ["crypto.encryptBatch", [data, []]], ["crypto.decryptBatch", [data, []]],
+    ]);
+  });
+
   it("Base64 实例复用字符表，每次编解码只向宿主提交一次原始输入", async () => {
     const alphabet = Base64.STANDARD_ALPHABET.split("").reverse().join("");
     const options = { padding: false };

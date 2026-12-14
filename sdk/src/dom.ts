@@ -73,7 +73,19 @@ export function wrapDomDocument(ref: DomDocumentRef): DomDocument {
   };
 }
 
+/** 四项默认均开启。实体只解码一次，关闭标签清理时可单独解码纯文本中的实体。 */
+export interface CleanTextOptions {
+  stripTags?: boolean;
+  decodeEntities?: boolean;
+  normalizeWhitespace?: boolean;
+  trim?: boolean;
+}
+
 export const dom = {
+  /** 按顺序清理最多 4096 个 HTML 片段，适用于接口返回的标题和简介。结果用于纯文本展示。 */
+  cleanTextBatch(inputs: readonly string[], options?: CleanTextOptions): Promise<string[]> {
+    return callNative("dom.cleanTextBatch", [inputs, options]);
+  },
   async parse(source: string | Uint8Array, options?: DomOptions): Promise<DomDocument> {
     return wrapDomDocument(await callNative("dom.parse", [source, options]));
   },

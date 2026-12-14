@@ -135,8 +135,8 @@ it("按详情按钮提交作品上下文并处理两种结果", async () => {
 | 设置、存储和凭据 | 用 `settings`、`storage`、`secrets` 提供初值。用 `host.storage.snapshot()` 检查写入，用 SDK 的 `secrets.get()` 读取测试凭据。 |
 | 插件资源 | 用 `assets: { "目录/文件": Uint8Array }` 提供字节，插件调用 `assets.readBytes()`。也可以测试资源缺失。 |
 | 加密、解压和文本编码 | 测试工具提供基于 Node.js 的实现，可断言散列、密文或解码后的结果。用 `native` 中的同名处理器替换实现以模拟特定故障。 |
-| 原始字节和 Protobuf 字段 | `bytes`、`Base64`、`protobuf.encodeRaw`、`protobuf.decodeRaw` 内置可用，能直接断言报文字节和字段顺序。 |
-| DOM 和带描述集的 Protobuf | 在 `native` 中按方法名提供固定处理器，例如 `"dom.extract"`。处理器接收调用参数数组，适合断言 HTML、选择器和解析参数。 |
+| 原始字节和 Protobuf 字段 | 内置 `bytes`、`Base64`、`binary.transform`、`protobuf.encodeRaw`、`decodeRaw`、`decodeRawBatch` 和 `extract`，可直接断言报文和提取结果。 |
+| DOM 和带描述集的 Protobuf | `dom.cleanTextBatch` 可直接调用。其他 DOM 查询和 `protobuf.load` 在 `native` 中提供固定处理器，例如 `"dom.extract"`。处理器接收调用参数数组，适合断言 HTML、选择器和解析参数。 |
 | WebSocket | `websocket(url, options)` 返回模拟连接。用 `next()` 依次交付消息和关闭事件，用 `send()` 检查插件发出的数据。 |
 | 日志 | 插件通过 SDK 的 `log.info()` 等方法记录内容，测试读取 `host.log.entries`。 |
 
@@ -216,6 +216,36 @@ it("读取包内资源，并使用 gzip 和 SHA-256", async () => {
   }
 });
 ~~~
+
+### 批处理与大整数
+
+测试超出 JS 安全范围的作品 ID 时，用 `text` 或 `body` 提供原始响应，防止构造 JS 对象时精度已丢失。建议使用 Node.js 24，以便解析器能读取原始数字的文本。
+
+~~~ts
+import { binary, dom, http } from "@plugscape/sdk";
+import { createMockHost } from "@plugscape/testing";
+import { expect, it } from "vitest";
+
+it("解析大整数 ID 并清洗标题", async () => {
+  const text = '{"id":9007199254740993,"title":"<em>海贼</em>王"}';
+  const host = createMockHost({ http: () => ({ text }) });
+  try {
+    const response = await http.fetch("https://example.test/detail", {
+      responseType: "json", largeInteger: "string",
+    });
+    const item = response.json as { id: string; title: string };
+    expect(item.id).toBe("9007199254740993");
+    expect(await dom.cleanTextBatch([item.title])).toEqual(["海贼王"]);
+    expect(await binary.transform(text, [
+      { op: "encodeText" }, { op: "parseJson", largeInteger: "string" },
+    ])).toEqual(item);
+  } finally {
+    host.restore();
+  }
+});
+~~~
+
+测试包使用 `node-html-parser` 与 `entities` 清洗 HTML，宿主使用 Jsoup，畸形 HTML 的容错可能有差异。批量对称加解密和连续处理复用测试包内置算法，包括旧协议 RC4。要模拟整批失败，请替换顶层方法，例如 `"binary.transform"`，单步 fixture 不会覆盖其内部操作。 [批量加解密、嵌套 Protobuf 与边界用例](https://github.com/muedsa/plugscape/blob/main/testing/test/processing.test.ts)
 
 ### 密钥协商与二进制协议
 
@@ -343,7 +373,7 @@ it("用固定结果验证 DOM 查询与 Protobuf 描述集调用", async () => {
 });
 ~~~
 
-示例字节由 fixture 解释。实际 DOM 或带描述集的 Protobuf 解析结果可以在 App 或 Kotlin 宿主测试中验证。原始字段接口无需注入处理器。Node 默认的编解码器和 RC4 等平台差异可用 `native` 覆盖，再在目标宿主验证。 [原生实现测试](../plugin-runtime/src/jvmTest/kotlin/com/muedsa/plugscape/plugin/runtime/PluginNativeBridgeTest.kt)
+示例字节由 fixture 解释。实际 DOM 查询或带描述集的 Protobuf 解析结果可以在 App 或 Kotlin 宿主测试中验证。原始字段接口无需注入处理器。Node 默认编解码器的平台差异可用 `native` 覆盖，再在目标宿主验证。 [原生实现测试](../plugin-runtime/src/jvmTest/kotlin/com/muedsa/plugscape/plugin/runtime/PluginNativeBridgeTest.kt)
 
 ### WebSocket
 

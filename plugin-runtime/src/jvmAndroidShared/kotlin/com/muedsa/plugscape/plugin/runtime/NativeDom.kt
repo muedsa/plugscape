@@ -20,6 +20,7 @@ internal class NativeDom {
         val context = currentCoroutineContext()
         return domErrors {
             when (operation) {
+                "cleanTextBatch" -> cleanText(args.firstOrNull().nativeBatch(), options(args.getOrNull(1)), context)
                 "parse" -> lock.withLock {
                     open(parse(args.firstOrNull(), options(args.getOrNull(1))))
                 }
@@ -29,6 +30,35 @@ internal class NativeDom {
                 }
                 else -> lock.withLock { documentCall(operation, args, context) }
             }
+        }
+    }
+
+    /** 片段只在本次调用内使用，不占用可持久操作的文档或节点句柄。 */
+    private fun cleanText(inputs: List<Any?>, options: NativeObject, context: CoroutineContext): List<String> {
+        val strip = options.optionalBoolean("stripTags", true)
+        val decode = options.optionalBoolean("decodeEntities", true)
+        val normalize = options.optionalBoolean("normalizeWhitespace", true)
+        val trim = options.optionalBoolean("trim", true)
+        var remaining = NATIVE_BYTES_LIMIT
+        return inputs.map { item ->
+            context.ensureActive()
+            val raw = item.nativeString("text")
+            val text = when {
+                strip && '<' in raw -> {
+                    // Jsoup 会自动解码一次实体。需要原文时先保护 &，不要把 &lt;...&gt; 二次当成标签。
+                    val body = Jsoup.parseBodyFragment(if (decode) raw else raw.replace("&", "&amp;")).body()
+                    body.select("script,style").remove()
+                    body.wholeText()
+                }
+                decode && '&' in raw -> Parser.unescapeEntities(raw, false)
+                else -> raw
+            }
+            // wholeText 保留 br 换行和原有空白，空白折叠和去首尾空格可以分别关闭。
+            val spaced = if (normalize) whitespace.replace(text, " ") else text
+            val result = if (trim) spaced.trim { it.isWhitespace() || it == '\uFEFF' } else spaced
+            if (result.length > remaining) nativeLimit("文本清洗结果超过 8 MiB")
+            remaining -= result.length
+            result
         }
     }
 
@@ -167,6 +197,7 @@ internal class NativeDom {
 
     private companion object {
         const val DOM_ROWS_LIMIT = 4096
+        val whitespace = Regex("[\\s\\p{Z}\\uFEFF]+")
 
         fun options(value: Any?): NativeObject = value?.nativeObject("options") ?: emptyMap()
 

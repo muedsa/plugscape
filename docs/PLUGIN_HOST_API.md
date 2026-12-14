@@ -61,6 +61,7 @@ export function reportAfterCopy(items: string[]) {
 | `timeoutMs` | 单次 HTTP 请求的超时，默认 `20000`，单位毫秒 |
 | `redirect` | `"follow"` 默认跟随，`"manual"` 返回首跳 |
 | `responseType` | `"text"`（默认）、`"json"` 或 `"bytes"`，分别只返回对应的正文字段 |
+| `largeInteger` | JSON 响应默认使用 `"number"`。指定 `"string"` 后，超过 JS 安全范围的十进制整数保留为字符串，避免视频 ID 被舍入。详见 [JSON 大整数](PLUGIN_NATIVE_API.md#json-大整数) |
 | `charset` | 文本和 JSON 默认 `"utf-8"`。可用 `"auto"` 按 BOM 与响应头识别，或指定 `"gb18030"` 等支持值 |
 | `ipFamily` | 默认为 `"auto"`，`"ipv4"` 只使用 IPv4 地址 |
 
@@ -81,6 +82,7 @@ export async function searchSite(base: string, keyword: string): Promise<MediaSu
     headers: { Accept: "application/json" },
     body: { kind: "json", value: { keyword, page: 1 } },
     responseType: "json",
+    largeInteger: "string",
     timeoutMs: 10_000,
   });
   if (response.status < 200 || response.status >= 300) {

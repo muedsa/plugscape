@@ -242,6 +242,12 @@ importers:
       '@plugscape/sdk':
         specifier: workspace:*
         version: link:../sdk
+      entities:
+        specifier: 8.1.0
+        version: 8.1.0
+      node-html-parser:
+        specifier: 9.0.17
+        version: 9.0.17
     devDependencies:
       '@types/node':
         specifier: ^26.6.12

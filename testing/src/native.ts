@@ -11,7 +11,8 @@ import {
   type HkdfOptions, type TextEncoding, type WebSocketOptions,
 } from "@plugscape/sdk";
 
-import { MAX_BYTES, binaryOperation, bytes, checkBridgeBudget } from "./binary.js";
+import { MAX_BYTES, batch, binaryOperation, bytes, checkBridgeBudget, invalid, objectArg } from "./binary.js";
+import { cleanTextBatch, parseJson, transform } from "./processing.js";
 
 export { MAX_BYTES };
 
@@ -217,7 +218,11 @@ export function builtinNative(method: string, args: readonly unknown[]): unknown
 }
 
 function computeNative(method: string, args: readonly unknown[]): unknown {
-  if (method === "protobuf.encodeRaw" || method === "protobuf.decodeRaw" || method.startsWith("bytes.")) {
+  if (method === "json.parse") return parseJson(args[0], objectArg(args[1] ?? {}).largeInteger);
+  if (method === "binary.transform") return transform(args[0], args[1], computeNative);
+  if (method === "dom.cleanTextBatch") return cleanTextBatch(args[0], args[1]);
+  if (method === "protobuf.encodeRaw" || method === "protobuf.decodeRaw" || method === "protobuf.decodeRawBatch" ||
+      method === "protobuf.extract" || method.startsWith("bytes.")) {
     return binaryOperation(method, args);
   }
   if (method.startsWith("crypto.")) return crypto(method, args);
@@ -348,14 +353,23 @@ function crypto(method: string, args: readonly unknown[]): unknown {
       if (options.length === 0) return new Uint8Array();
       return new Uint8Array(hkdfSync("sha256", ikm, salt, info, options.length));
     }
+    if (method === "crypto.encryptBatch" || method === "crypto.decryptBatch") {
+      const key = bytes(args[0]);
+      const operation = method === "crypto.encryptBatch" ? "crypto.encrypt" : "crypto.decrypt";
+      return Array.from(batch(args[1]), item => {
+        const { cipher, data } = objectArg(item);
+        return crypto(operation, [cipher, key, data]);
+      });
+    }
     if (method === "crypto.encrypt" || method === "crypto.decrypt") {
-      const options = args[0] as CipherOptions;
+      const options = objectArg(args[0]) as CipherOptions;
       const encrypt = method === "crypto.encrypt";
       const key = bytes(args[1]);
       const data = bytes(args[2]);
       if ("padding" in options && options.padding != null && options.name !== "AES-CBC" && options.name !== "AES-ECB") {
         throw new SourceError("INVALID_ARGUMENT", "只有 AES-CBC 和 AES-ECB 支持 padding");
       }
+      if (options.name === "RC4") return rc4(key, data);
       if (options.name === "ChaCha20-Poly1305") return chacha(encrypt, options, key, data);
       return aes(encrypt, options, key, data);
     }
@@ -430,12 +444,36 @@ function chacha(encrypt: boolean, options: ChaChaOptions, key: Uint8Array, data:
   return new Uint8Array(Buffer.concat([decipher.update(data.subarray(0, -16)), decipher.final()]));
 }
 
-function aes(encrypt: boolean, options: Exclude<CipherOptions, ChaChaOptions>, key: Uint8Array, data: Uint8Array): Uint8Array {
-  if (options.name === "RC4") throw missing("crypto.encrypt/decrypt (RC4)");
+/** Node 默认未启用旧 OpenSSL 提供者。测试宿主按每条消息独立重置 RC4 状态，不改变进程配置。 */
+function rc4(key: Uint8Array, data: Uint8Array): Uint8Array {
+  if (!key.length || key.length > 256) invalid("RC4 密钥长度应为 1 到 256 字节");
+  const state = Uint8Array.from({ length: 256 }, (_, index) => index);
+  let j = 0;
+  for (let i = 0; i < 256; i++) {
+    j = (j + state[i] + key[i % key.length]) & 255;
+    [state[i], state[j]] = [state[j], state[i]];
+  }
+  j = 0;
+  return Uint8Array.from(data, (byte, offset) => {
+    const i = (offset + 1) & 255;
+    j = (j + state[i]) & 255;
+    [state[i], state[j]] = [state[j], state[i]];
+    return byte ^ state[(state[i] + state[j]) & 255];
+  });
+}
+
+function aes(encrypt: boolean, options: Exclude<CipherOptions, ChaChaOptions | { name: "RC4" }>, key: Uint8Array, data: Uint8Array): Uint8Array {
   if (![16, 24, 32].includes(key.length)) throw new SourceError("INVALID_ARGUMENT", "AES 密钥长度应为 16、24 或 32 字节");
+  if (!["AES-ECB", "AES-CBC", "AES-CTR", "AES-GCM"].includes(options.name)) invalid("不支持的加密算法");
+  if (options.name !== "AES-ECB") {
+    const iv = bytes(options.name === "AES-CTR" ? options.counter : options.iv);
+    if (iv.length !== (options.name === "AES-GCM" ? 12 : 16)) invalid("AES 的 IV 或计数器长度错误");
+  }
   const algorithm = `aes-${key.length * 8}-${options.name.slice(4).toLowerCase()}`;
   if (options.name === "AES-GCM") {
     const authTagLength = (options.tagBits ?? 128) / 8;
+    if (!Number.isInteger(authTagLength) || authTagLength < 12 || authTagLength > 16) invalid("GCM 标签长度错误");
+    if (!encrypt && data.length < authTagLength) throw new SourceError("CRYPTO_FAILED", "认证标签缺失");
     const mode = algorithm as CipherGCMTypes;
     if (encrypt) {
       const cipher = createCipheriv(mode, key, options.iv, { authTagLength });
@@ -583,6 +621,8 @@ function compression(method: string, args: readonly unknown[]): Uint8Array {
   const limit = method === "compression.compress" ? MAX_BYTES : options.maxOutputBytes ?? MAX_BYTES;
   if (!Number.isInteger(limit) || limit < 0 || limit > MAX_BYTES) throw new SourceError("INVALID_ARGUMENT", "输出字节限制无效");
   const settings = { level: options.level, maxOutputLength: Math.max(1, limit) };
+  if (method === "compression.compress" && options.level != null &&
+      (!Number.isInteger(options.level) || options.level < 0 || options.level > 9)) invalid("压缩等级应在 0–9 之间");
   const compress = { gzip: gzipSync, zlib: deflateSync, "deflate-raw": deflateRawSync };
   const decompress = { gzip: gunzipSync, zlib: inflateSync, "deflate-raw": inflateRawSync, brotli: brotliDecompressSync };
   const formats = method === "compression.compress" ? compress : decompress;

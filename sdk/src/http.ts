@@ -1,4 +1,4 @@
-import type { TextEncoding } from "./binary.js";
+import type { JsonParseOptions, TextEncoding } from "./binary.js";
 import { wrapDomDocument, type DomDocument, type DomDocumentRef, type DomOptions, type DomQueries, type DomResult } from "./dom.js";
 import { callNative } from "./internal/bridge.js";
 
@@ -7,7 +7,7 @@ export type RequestBody = string | Uint8Array
   | { kind: "form"; fields: readonly (readonly [name: string, value: string])[] };
 
 /** 插件请求沿用宿主 Cookie 仓库和会话时限。 */
-export interface HttpRequestInit {
+export interface HttpRequestInit extends JsonParseOptions {
   method?: string;
   headers?: Record<string, string>;
   body?: RequestBody;

@@ -19,6 +19,12 @@ export type CipherOptions =
   | { name: "ChaCha20-Poly1305"; nonce: Uint8Array; additionalData?: Uint8Array }
   | { name: "RC4" };
 
+/** 批次内共用一把密钥，每项独立指定算法和 IV / nonce，按输入顺序返回。 */
+export interface CipherBatchItem {
+  cipher: CipherOptions;
+  data: Uint8Array;
+}
+
 /** 插件自行管理的临时密钥。不要把私钥和共享秘密写入日志。 */
 export interface EcdhKeyPair {
   /** P-256 固定 32 字节大端标量。 */
@@ -90,6 +96,14 @@ export const crypto = {
   },
   decrypt(options: CipherOptions, key: Uint8Array, data: Uint8Array): Promise<Uint8Array> {
     return callNative("crypto.decrypt", [options, key, data]);
+  },
+  /** 一次最多 4096 项。调用方必须保证同一密钥下的 nonce 不重复，包括不同批次之间。 */
+  encryptBatch(key: Uint8Array, items: readonly CipherBatchItem[]): Promise<Uint8Array[]> {
+    return callNative("crypto.encryptBatch", [key, items]);
+  },
+  /** 任一项解密或认证失败时拒绝整个批次，不返回部分明文。 */
+  decryptBatch(key: Uint8Array, items: readonly CipherBatchItem[]): Promise<Uint8Array[]> {
+    return callNative("crypto.decryptBatch", [key, items]);
   },
   /** 用 SPKI 或 PKCS#1 公钥加密短消息，支持 DER 字节或 PUBLIC KEY / RSA PUBLIC KEY PEM。 */
   rsaEncrypt(options: RsaOptions, publicKey: Uint8Array | string, data: Uint8Array): Promise<Uint8Array> {

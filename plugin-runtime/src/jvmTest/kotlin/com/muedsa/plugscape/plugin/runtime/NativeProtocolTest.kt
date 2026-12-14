@@ -72,6 +72,63 @@ class NativeProtocolTest {
         }
     }
 
+    @Test
+    fun `字段提取按位转换有符号数和浮点值并保留字节与布尔值`() = runTest {
+        val packet = (
+            "08ffffffffffffffffff0110ffffffffffffffffff01180321ffffffffffffffff" +
+                "2dffffffff31000000000000f83f380142020102"
+            ).hexToByteArray()
+        val fields = listOf("int32", "int64", "sint64", "sfixed64", "sfixed32", "double", "bool", "bytes")
+            .mapIndexed { index, type -> type to mapOf("field" to index + 1, "type" to type) }.toMap()
+        val result = NativeProtoWire.extract(packet, fields)
+        assertEquals(-1, result["int32"])
+        assertEquals("-1", result["int64"])
+        assertEquals("-2", result["sint64"])
+        assertEquals("-1", result["sfixed64"])
+        assertEquals(-1, result["sfixed32"])
+        assertEquals(1.5, result["double"])
+        assertEquals(true, result["bool"])
+        assertContentEquals(byteArrayOf(1, 2), result["bytes"] as ByteArray)
+    }
+
+    @Test
+    fun `批次数量和原始字段总量均不可拆分绕过`() = runTest {
+        val empty = ByteArray(0)
+        val items = List(4097) { empty }
+        expectFailure("LIMIT_EXCEEDED") { protobuf.call("decodeRawBatch", listOf(items)) }
+        expectFailure("LIMIT_EXCEEDED") { NativeDom().call("cleanTextBatch", listOf(items)) }
+        expectFailure("LIMIT_EXCEEDED") { NativeCrypto.call("decryptBatch", listOf(ByteArray(32), items)) }
+        val full = ByteArray(16_384 * 2) { if (it % 2 == 0) 8 else 0 }
+        expectFailure("LIMIT_EXCEEDED") { NativeProtoWire.decodeBatch(listOf(full, byteArrayOf(8, 0))) }
+        // 前两项填充后恰好 8 MiB，第三项空明文也会产生一整块 PKCS#7 填充。
+        val data = ByteArray(NATIVE_BYTES_LIMIT / 2 - 1)
+        val item = mapOf("cipher" to mapOf("name" to "AES-ECB"), "data" to data)
+        expectFailure("LIMIT_EXCEEDED") {
+            NativeCrypto.call("encryptBatch", listOf(ByteArray(16), listOf(item, item, item + ("data" to empty))))
+        }
+    }
+
+    @Test
+    fun `嵌套消息和 packed 子区间必须独立完整并遵守提取预算`() = runTest {
+        val field = mapOf("field" to 1, "type" to "string")
+        val nested = mapOf("child" to mapOf("field" to 1, "type" to "message", "fields" to mapOf("s" to field)))
+        val packed = mapOf("array" to mapOf("field" to 1, "type" to "fixed32", "repeated" to true))
+        // 截断处后还有其他字段。解码器不能借用外层消息的字节补齐子消息。
+        for ((rules, hex) in listOf(nested to "0a020a011002", packed to "0a030102031002")) {
+            expectFailure("PARSE") { protobuf.call("extract", listOf(hex.hexToByteArray(), rules)) }
+        }
+        expectFailure("INVALID_ARGUMENT") {
+            NativeProtoWire.extract(ByteArray(0), mapOf("a" to field, "b" to field))
+        }
+        expectFailure("LIMIT_EXCEEDED") {
+            NativeProtoWire.extract(ByteArray(0), (1..257).associate { "k$it" to (field + ("field" to it)) })
+        }
+        val tooMany = NativeProtoWire.encode(listOf(mapOf("field" to 1, "type" to "bytes", "value" to ByteArray(16384))))
+        expectFailure("LIMIT_EXCEEDED") {
+            NativeProtoWire.extract(tooMany, mapOf("a" to mapOf("field" to 1, "type" to "uint32", "repeated" to true)))
+        }
+    }
+
     private suspend fun expectFailure(code: String, action: suspend () -> Unit) {
         assertEquals(code, assertFailsWith<NativeCallError> { action() }.code)
     }

@@ -1,10 +1,34 @@
 # 插件原生数据 API
 
-在 Android 手机、Android TV 和桌面端，SDK 可以把 HTML、XML 和字节数据交给宿主处理。下面的方法都返回 Promise。已有网页请求时可用 `http.fetchDom` 一次完成请求和提取。已有文本或字节时调用 `dom`、`codec`、`bytes`、`compression`、`crypto` 或 `protobuf`。这些计算和包内资源读取无需额外权限，发起网络请求仍需 `network`。
+在 Android 手机、Android TV 和桌面端，SDK 可以把 HTML、XML 和字节数据交给宿主处理。下面的方法都返回 Promise。已有网页请求时可用 `http.fetchDom` 一次完成请求和提取。已有文本或字节时调用 `dom`、`json`、`codec`、`bytes`、`compression`、`crypto` 或 `protobuf`。需要连续转换时可用 `binary.transform`。这些计算和包内资源读取无需额外权限，发起网络请求仍需 `network`。
 
 原生桥接受 `Uint8Array` 以及可表示为普通数值、字符串、数组与对象的数据。单次参数或结果的字节预算为 8 MiB，结构还有嵌套和项目数限制。以分页、有限选择器结果和小批次处理数据。 [SDK 导出](../sdk/src/index.ts) · [宿主桥](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/PluginNativeBridge.kt)
 
 ## DOM 解析
+
+### 批量清洗标题和简介
+
+`dom.cleanTextBatch(inputs, options?)` 按输入顺序返回字符串数组，空字符串仍占一个位置，单次最多 4096 项。用于把接口中的 HTML 片段转换成纯文本。请勿把结果直接作为可信 HTML 渲染。
+
+~~~ts
+import { dom } from "@plugscape/sdk";
+
+export async function cleanTitles() {
+  const titles = await dom.cleanTextBatch([" <em>海贼</em>王 ", "Tom &amp; Jerry", "第一季&nbsp;完结"]);
+  // titles 为 ["海贼王", "Tom & Jerry", "第一季 完结"]
+  const [description] = await dom.cleanTextBatch(["第一行<br>第二行"], { normalizeWhitespace: false });
+  return { titles, description };
+}
+~~~
+
+以下四个开关均默认开启。
+
+| 选项 | 效果 |
+| --- | --- |
+| `stripTags` | 读取 HTML 片段中的文本，排除 script 和 style 内容，`<br>` 产生换行 |
+| `decodeEntities` | 解码一层 HTML 实体，`&lt;b&gt;` 得到字面文字 `<b>` |
+| `normalizeWhitespace` | 将连续空白、换行和不换行空格折叠成一个空格 |
+| `trim` | 移除首尾空白 |
 
 ### 一次提取列表和嵌套数据
 
@@ -157,6 +181,23 @@ export function sampleComments() {
 
 [DOM 类型](../sdk/src/dom.ts) · [宿主选择器实现](../plugin-runtime/src/jvmAndroidShared/kotlin/com/muedsa/plugscape/plugin/runtime/NativeDom.kt)
 
+## JSON 大整数
+
+`json.parse(input, options?)` 接受原始 JSON 文本或 UTF-8 字节，返回 `Promise<unknown>`。默认与 JS 数字行为一致。设置 `largeInteger: "string"` 时，超出 ±9007199254740991 的十进制整数字面量会按原文返回字符串。负数、嵌套数组和超过 64 位的整数都适用。带小数点或指数的数值继续按 `number` 返回。
+
+~~~ts
+import { http, json } from "@plugscape/sdk";
+
+export async function readMediaIds(url: string) {
+  const local = await json.parse('{"id":9007199254740993,"page":1}', { largeInteger: "string" });
+  // local 为 { id: "9007199254740993", page: 1 }
+  const response = await http.fetch(url, { responseType: "json", largeInteger: "string" });
+  return { local, remote: response.json };
+}
+~~~
+
+要保留 ID 精度，必须在第一次解析时开启。经过 `JSON.parse` 或其他浮点转换后丢失的数字无法恢复。非法 JSON 或传给 `json.parse` 的无效 UTF-8 字节会抛出 `PARSE`。示例中的网络请求需要 `network` 权限。
+
 ## 文本编码与压缩
 
 `codec.encodeText(text, encoding?, { fatal? })` 返回 `Uint8Array`，`codec.decodeText(bytes, encoding?, { fatal? })` 返回字符串。编码默认 `utf-8`，也支持 `utf-16le`、`utf-16be`、`us-ascii`、`iso-8859-1`、`gbk`、`gb18030` 和 `big5`。`fatal: true` 使转换遇到不合法的数据时报错。选择 `http.fetch` 的 `charset: "auto"` 可根据 BOM 和响应头识别文本。
@@ -249,6 +290,44 @@ export async function readPacket() {
 - `bytes.xor(data, key)` 按 `key[i % key.length]` 循环异或，密钥不能为空。重复异或只适合兼容数据格式，不提供保密性。
 - `bytes.permuteBlocks(data, order)` 以 `order.length` 为块长。每块的第 `i` 个输出字节取自该块的第 `order[i]` 个输入字节，下标从 0 开始。块长限 1–256，必须列出全部下标且不能重复。输入末尾有残块时抛出 `INVALID_ARGUMENT`，调用方应按协议先分离尾部。
 
+## 连续处理
+
+`binary.transform(input, steps)` 在一次宿主调用内处理一个字符串或 `Uint8Array`。下面模拟站点返回的 Base64 文本，解密解压后只将最终 JSON 传回插件。
+
+~~~ts
+import { binary, crypto } from "@plugscape/sdk";
+
+export async function readEncryptedPacket() {
+  const key = await crypto.randomBytes(32);
+  const cipher = { name: "AES-GCM", iv: await crypto.randomBytes(12) } as const;
+  // 本地构造一份测试响应，实际使用时从协议获得密文、密钥和 IV。
+  const packet = await binary.transform('{"id":9007199254740993}', [
+    { op: "encodeText" },
+    { op: "compress", format: "zlib" },
+    { op: "encrypt", cipher, key },
+    { op: "base64Encode", padding: false },
+  ]);
+  return binary.transform(packet, [
+    { op: "base64Decode" },
+    { op: "decrypt", cipher, key },
+    { op: "decompress", format: "zlib", maxOutputBytes: 1024 * 1024 },
+    { op: "parseJson", largeInteger: "string" },
+  ]);
+}
+~~~
+
+| `op` | 参数和结果 |
+| --- | --- |
+| `encodeText` / `decodeText` | 可选 `encoding`、`fatal`。字符串与字节互转 |
+| `base64Encode` / `base64Decode` | 可选 `alphabet`、`padding`、`ignoreWhitespace`。字节与 Base64 文本互转 |
+| `encrypt` / `decrypt` | `cipher` 使用 `CipherOptions`，`key` 为密钥字节。返回字节 |
+| `compress` / `decompress` | 指定 `format`，压缩可选 `level`，解压可选 `maxOutputBytes`。返回字节 |
+| `xor` / `permuteBlocks` | 分别传 `key` 或 `order`，返回字节 |
+| `parseJson` | 接收文本或 UTF-8 字节，可选 `largeInteger` |
+| `decodeRaw` / `extract` | 接收 Protobuf 字节，`extract` 还需传入 `fields` 提取规则 |
+
+每次允许 1–16 步。`parseJson`、`decodeRaw`、`extract` 仅可作为最后一步。每步输入应与上一步输出匹配，遇错立即停止。中间结果也受 8 MiB 限制。只允许表中的操作，无法调用网络、存储或自定义 JS 回调。选项或顺序错误抛出 `INVALID_ARGUMENT`，超出限制抛出 `LIMIT_EXCEEDED`。其他错误码与各单步 API 一致。
+
 ## 摘要、签名与加解密
 
 | 方法 | 参数规则 |
@@ -261,6 +340,7 @@ export async function readPacket() {
 | `crypto.ecdh("P-256", privateKey, peerPublicKey)` | 输入本方私钥和对端公钥，返回 32 字节共享秘密 |
 | `crypto.hkdf("SHA-256", ikm, options)` | 用 RFC 5869 的 Extract 和 Expand 派生指定长度的字节 |
 | `crypto.encrypt(options, key, data)`、`crypto.decrypt(options, key, data)` | 对称加解密，选项见下表 |
+| `crypto.encryptBatch(key, items)`、`crypto.decryptBatch(key, items)` | 使用同一把密钥处理多条独立消息，每项传入 `{ cipher, data }` |
 | `crypto.rsaEncrypt(options, publicKey, data)` | 公钥加密短消息，可选 OAEP 或 PKCS#1 v1.5 |
 | `crypto.rsaDecrypt(options, privateKey, data)` | 私钥解密，仅支持 OAEP |
 | `crypto.rsaDecryptPkcs1v15(privateKey, data)` | 旧协议专用，解密一个 RSAES-PKCS1-v1_5 密文块 |
@@ -309,6 +389,27 @@ AES 密钥使用 16、24 或 32 字节。`encryptAndRead(note, await crypto.rand
 | `AES-CTR` | `counter` 为 16 字节 |
 | `ChaCha20-Poly1305` | 32 字节密钥、12 字节 `nonce`，可选 `additionalData`，末尾固定附加 16 字节标签 |
 | `RC4` | 无额外选项，密钥 1–256 字节 |
+
+### 批量对称加解密
+
+一次最多 4096 条消息，输入、输出分别按整批累计 8 MiB 预算。每条消息有独立的 `cipher`，不会延续上一项的 IV、计数器或认证状态。同一密钥下的 GCM 和 ChaCha20-Poly1305 加密必须保证 nonce 唯一，包括不同批次。结果与输入一一对应，空批次返回 `[]`。任一条失败会拒绝整个批次，不返回部分明文。
+
+~~~ts
+import { codec, crypto } from "@plugscape/sdk";
+
+export async function readBatch() {
+  const key = await crypto.randomBytes(32);
+  // 这里用一次性密钥和两个不同的计数值构造一组测试消息。
+  const items = await Promise.all(["第一集", "第二集"].map(async (title, index) => {
+    const iv = new Uint8Array(12);
+    iv[11] = index;
+    return { cipher: { name: "AES-GCM", iv } as const, data: await codec.encodeText(title) };
+  }));
+  const encrypted = await crypto.encryptBatch(key, items);
+  const decrypted = await crypto.decryptBatch(key, encrypted.map((data, i) => ({ cipher: items[i].cipher, data })));
+  return Promise.all(decrypted.map(data => codec.decodeText(data)));
+}
+~~~
 
 ### P-256 密钥协商和 HKDF
 
@@ -538,6 +639,51 @@ export async function episodeList() {
 ~~~
 
 原始接口只解析一层，不推断符号、ZigZag、浮点数或文本。不要对未知的 `bytes` 递归解码。解码遇到截断、溢出、非法标记或 group 时抛出 `PARSE`，编码输入不合法时抛出 `INVALID_ARGUMENT`。字段数量、参数或结果超限时抛出 `LIMIT_EXCEEDED`。重新编码会使用标准变长整数表示，若协议需要对原始报文验签，应保留原始字节。 [完整测试](../testing/test/protocol.test.ts)
+
+### 批量解码与按字段提取
+
+已经拿到多条独立消息时，`protobuf.decodeRawBatch(inputs)` 会按顺序返回 `ProtoRawField[][]`，每项的规则与 `decodeRaw` 一致。单次最多 4096 条消息，合计不超过 16384 个字段。一条损坏时整个批次以 `PARSE` 失败。
+
+拿到包含嵌套列表的整包响应时，`protobuf.extract(data, fields)` 可以直接跳过未声明的字段，只返回指定的内容。下例构造两条视频消息，分别演示这两种读取方式。
+
+~~~ts
+import { binary, codec, protobuf, type ProtoFields } from "@plugscape/sdk";
+
+export async function readVideos() {
+  const messages = await Promise.all(["第一集", "第二集"].map(async (title, index) =>
+    protobuf.encodeRaw([
+      { field: 1, type: "varint", value: index + 1 },
+      { field: 2, type: "bytes", value: await codec.encodeText(title) },
+    ]),
+  ));
+  const raw = await protobuf.decodeRawBatch(messages);
+  const packet = await protobuf.encodeRaw(messages.map(value => ({ field: 1, type: "bytes", value })));
+  const fields = {
+    videos: { field: 1, type: "message", repeated: true, fields: {
+      id: { field: 1, type: "uint64" },
+      title: { field: 2, type: "string" },
+    } },
+  } as const satisfies ProtoFields;
+  const page = await protobuf.extract(packet, fields);
+  // page.videos[0] 为 { id: "1", title: "第一集" }
+  const packed = await binary.transform(packet, [{ op: "compress", format: "gzip" }]);
+  const samePage = await binary.transform(packed, [
+    { op: "decompress", format: "gzip" }, { op: "extract", fields },
+  ]);
+  return { raw, page, samePage };
+}
+~~~
+
+| 规则中的 `type` | 返回值 |
+| --- | --- |
+| `string`、`bytes`、`bool` | 严格 UTF-8 字符串、`Uint8Array`、布尔值 |
+| `int32`、`uint32`、`sint32`、`fixed32`、`sfixed32`、`float`、`double` | `number`。`sint32` 使用 ZigZag |
+| `int64`、`uint64`、`sint64`、`fixed64`、`sfixed64` | 始终为十进制字符串，即使原值很小。`sint64` 使用 ZigZag |
+| `message` | 按 `fields` 递归提取的对象 |
+
+字段号范围与 `decodeRaw` 相同，同层不能重复声明同一个字段号。未出现的单值字段省略，出现多次取最后一次。`repeated: true` 总是返回数组，按报文顺序追加，数值和布尔值兼容 packed 与普通形式。声明与实际 wire type 不匹配、子消息截断或文本非法时抛出 `PARSE`。
+
+提取规则最多 256 个字段，最多嵌套 12 层子消息。整包共用 16384 项读取预算，包括跳过的字段、packed 段的标签和其中的每个值。规则较长时使用 `as const satisfies ProtoFields` 可以保留返回类型推断。 [测试示例](../testing/test/processing.test.ts)
 
 ### 使用描述集
 

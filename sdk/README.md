@@ -73,8 +73,10 @@ pnpm exec esbuild src/index.ts --bundle --platform=browser --format=esm --target
 | `home`、`getChannel`、`search`、`catalog`、详情与取流、弹幕 | [内容与播放](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_CONTENT.md) |
 | `getPage`、`onPageEvent`、自动设置、认证与详情动作 | [设置与交互页面](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_PAGES.md) |
 | `http`、`cookies`、`ws`、`settings`、`storage`、`secrets`、`log` 和 `SourceError` | [宿主 API](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_HOST_API.md) |
-| `dom`、`codec`、`Base64` 自定义字符表、`bytes`、`compression`、`assets` | [原生数据 API](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_NATIVE_API.md) |
-| `protobuf` 原始字段编解码、描述集与嵌套消息 | [Protobuf](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_NATIVE_API.md#protobuf) |
+| `dom` 批量文本清洗、`json` 大整数、`codec`、`Base64` 自定义字符表、`bytes`、`compression`、`assets` | [原生数据 API](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_NATIVE_API.md) |
+| `binary.transform` 一次完成解码、解密、解压和结构化解析 | [连续处理](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_NATIVE_API.md#连续处理) |
+| `protobuf` 原始字段编解码、批量解码、嵌套字段提取和描述集 | [Protobuf](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_NATIVE_API.md#protobuf) |
+| `crypto.encryptBatch`、`crypto.decryptBatch` | [批量对称加解密](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_NATIVE_API.md#批量对称加解密) |
 | `crypto` 摘要、HMAC、P-256 ECDH、HKDF、AES、ChaCha20-Poly1305、RSA 加解密与签名验签 | [摘要、签名与加解密](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_NATIVE_API.md#摘要签名与加解密) |
 | `createMockHost`、请求 fixture、页面测试 | [测试工具](https://github.com/muedsa/plugscape/tree/main/testing) |
 | 完整的 TypeScript 示例 | [Simple 示例](https://github.com/muedsa/plugscape/tree/main/examples/simple) |

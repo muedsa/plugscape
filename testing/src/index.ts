@@ -3,6 +3,8 @@ import {
   builtinNative, decodeText, MAX_BYTES, missing, MockCookies, MockSockets, toHeader,
   type MockNativeHandlers, type MockWebSocketFactory,
 } from "./native.js";
+import { parseJson } from "./processing.js";
+import { checkBridgeBudget } from "./binary.js";
 
 export type { MockNativeHandlers, MockWebSocket, MockWebSocketEvent, MockWebSocketFactory } from "./native.js";
 
@@ -218,11 +220,9 @@ export function createMockHost(options: MockHostOptions = {}): MockHost {
     const charset = auto ? detectEncoding(data, declared) : init.charset ?? "utf-8";
     const text = decodeText(data, charset, false, auto);
     if (responseType === "text") return { ...metadata, text };
-    try {
-      return { ...metadata, json: JSON.parse(text) };
-    } catch {
-      throw new SourceError("PARSE", "response is not valid JSON");
-    }
+    const result = { ...metadata, json: parseJson(text, init.largeInteger) };
+    checkBridgeBudget({ value: result });
+    return result;
   }
 
   globals.__plugscape_call = async (method: string, payload: string | readonly unknown[]) => {

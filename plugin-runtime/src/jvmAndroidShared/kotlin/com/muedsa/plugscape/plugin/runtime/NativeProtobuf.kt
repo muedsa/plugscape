@@ -23,6 +23,8 @@ internal class NativeProtobuf {
         when (operation) {
             "encodeRaw" -> NativeProtoWire.encode(args.firstOrNull().nativeList("fields"))
             "decodeRaw" -> NativeProtoWire.decode(args.firstOrNull().nativeBytes("data"))
+            "decodeRawBatch" -> NativeProtoWire.decodeBatch(args.firstOrNull().nativeBatch())
+            "extract" -> NativeProtoWire.extract(args.firstOrNull().nativeBytes("data"), args.getOrNull(1).nativeObject("fields"))
             else -> schemaCall(operation, args)
         }
     } catch (_: InvalidProtocolBufferException) {
