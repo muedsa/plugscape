@@ -1,6 +1,6 @@
 # 插件原生数据 API
 
-在 Android 手机、Android TV 和桌面端，SDK 可以把 HTML、XML 和字节数据交给宿主处理。下面的方法都返回 Promise。已有网页请求时可用 `http.fetchDom` 一次完成请求和提取。已有文本或字节时调用 `dom`、`json`、`codec`、`bytes`、`compression`、`crypto` 或 `protobuf`。需要连续转换时可用 `binary.transform`。这些计算和包内资源读取无需额外权限，发起网络请求仍需 `network`。
+在 Android 手机、Android TV 和桌面端，SDK 可以把 HTML、XML、播放清单和字节数据交给宿主处理。下面的方法都返回 Promise。已有网页请求时可用 `http.fetchDom` 一次完成请求和提取。已有文本或字节时调用 `dom`、`json`、`hls`、`codec`、`bytes`、`checksum`、`compression`、`crypto` 或 `protobuf`。需要连续转换时可用 `binary.transform`。这些计算和包内资源读取无需额外权限，发起网络请求仍需 `network`。
 
 原生桥接受 `Uint8Array` 以及可表示为普通数值、字符串、数组与对象的数据。单次参数或结果的字节预算为 8 MiB，结构还有嵌套和项目数限制。以分页、有限选择器结果和小批次处理数据。 [SDK 导出](../sdk/src/index.ts) · [宿主桥](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/PluginNativeBridge.kt)
 
@@ -198,6 +198,46 @@ export async function readMediaIds(url: string) {
 
 要保留 ID 精度，必须在第一次解析时开启。经过 `JSON.parse` 或其他浮点转换后丢失的数字无法恢复。非法 JSON 或传给 `json.parse` 的无效 UTF-8 字节会抛出 `PARSE`。示例中的网络请求需要 `network` 权限。
 
+## HLS 播放清单
+
+`hls.parse(text, options?)` 解析已有的 M3U8 文本。它不会请求子清单、分片、密钥或外部音轨。请求播放清单需要 `network` 权限。若只需自动选流，可以直接把主清单 URL 交给播放器。需要展示清晰度、合并同档 CDN 或获取当前窗口时长时，再读取清单。
+
+~~~ts
+import { hls, http, SourceError } from "@plugscape/sdk";
+
+export async function inspectHls(url: string) {
+  const response = await http.fetch(url);
+  if (response.status < 200 || response.status >= 300) {
+    throw new SourceError("NETWORK", "读取播放清单失败，HTTP " + response.status);
+  }
+  const list = await hls.parse(response.text, {
+    baseUrl: response.finalUrl,
+    includeSegments: false,
+  });
+  if (list.type === "media") {
+    return { live: list.live, windowMs: list.durationMs, segmentCount: list.segmentCount };
+  }
+  return list.variants.map(v => ({
+    url: v.url,
+    label: v.attributes["BILI-DISPLAY"] ?? (v.height ? v.height + "p" : "默认"),
+    group: v.attributes["BILI-QN"],
+    bandwidth: v.bandwidth,
+    audio: list.audioTracks.filter(track => track.groupId === v.audioGroupId),
+  }));
+}
+~~~
+
+`baseUrl` 要求 HTTP 或 HTTPS 地址。用重定向后的 `finalUrl` 可以正确处理相对路径、`//cdn.example/v.m3u8` 和仅带查询参数的 `?token=...`。省略时返回清单中的原始 URI。相对路径不会自动继承主清单的查询参数。地址可能指向其他域名，请按源站约定决定是否携带认证请求头。
+
+| `type` | 返回内容 |
+| --- | --- |
+| `master` | `variants` 按 `EXT-X-STREAM-INF` 出现顺序排列，包含 `url`、`attributes` 以及可用的 `width`、`height`、`bandwidth`（bit/s）、`frameRate`、`codecs` 和 `audioGroupId`。`audioTracks` 来自 `EXT-X-MEDIA:TYPE=AUDIO`，包括 `groupId`、`name`、`isDefault`、`autoSelect`、`attributes` 和可选的 `language`、`url`。内置音频可以没有独立 URL。 |
+| `media` | `live` 表示未出现 `EXT-X-ENDLIST`。`durationMs` 是当前清单中 `segmentCount` 个完整 `EXTINF` 分片的累计时长。直播时它只代表当前窗口。默认返回 `segments`，每项有 `url`、`durationMs`，可选 `title`、`discontinuity`。设置 `includeSegments: false` 后省略整个数组。 |
+
+`attributes` 保留去掉外层引号的字符串，支持引号中的逗号和站点扩展字段。音轨的 `attributes.URI` 保留原始值，`url` 使用解析后的地址。多个变体共用同一档清晰度时由插件决定如何归组。分片按微秒累计后取整到毫秒，逐项取整再求和可能略有差异。解析范围限于表中信息，忽略 `EXT-X-PART`、密钥和字节范围等其他标签，不能用分片数组重建完整的播放清单。
+
+清单应以 `#EXTM3U` 开头，允许 UTF-8 BOM。主清单与媒体标签混用、缺少对应 URI、属性引号未闭合或分片时长无效会抛出 `PARSE`。一行和基准地址各限 65536 个字符，变体与音轨合计最多 4096 项。属性和编码列表各自限单行 128 项、整份 16384 项。返回明细时最多 16384 个分片，只取摘要时最多 100000 个。展开后的 URL 和其他返回字段仍共用桥接预算。[类型定义](../sdk/src/hls.ts)
+
 ## 文本编码与压缩
 
 `codec.encodeText(text, encoding?, { fatal? })` 返回 `Uint8Array`，`codec.decodeText(bytes, encoding?, { fatal? })` 返回字符串。编码默认 `utf-8`，也支持 `utf-16le`、`utf-16be`、`us-ascii`、`iso-8859-1`、`gbk`、`gb18030` 和 `big5`。`fatal: true` 使转换遇到不合法的数据时报错。选择 `http.fetch` 的 `charset: "auto"` 可根据 BOM 和响应头识别文本。
@@ -290,6 +330,65 @@ export async function readPacket() {
 - `bytes.xor(data, key)` 按 `key[i % key.length]` 循环异或，密钥不能为空。重复异或只适合兼容数据格式，不提供保密性。
 - `bytes.permuteBlocks(data, order)` 以 `order.length` 为块长。每块的第 `i` 个输出字节取自该块的第 `order[i]` 个输入字节，下标从 0 开始。块长限 1–256，必须列出全部下标且不能重复。输入末尾有残块时抛出 `INVALID_ARGUMENT`，调用方应按协议先分离尾部。
 
+## 直播二进制分包
+
+一条 WebSocket 消息可能包含多个协议包，也可能只有半个包。`bytes.splitFrames(data, options)` 按顺序返回 `{ frames, remaining }`，每个完整包包含独立的 `header` 和 `body` 字节。宿主不保存连接状态。为每条连接单独保留 `remaining`，收到下一段后先拼接，重连时新建接收器。
+
+~~~ts
+import { bytes, type FrameOptions } from "@plugscape/sdk";
+
+// B 站格式的长度字段包含包头。偏移 4 处的两个字节给出实际包头长度。
+export const bili: FrameOptions = {
+  headerSize: 16, lengthOffset: 0, lengthType: "uint32", endian: "big",
+  headerLength: { offset: 4, type: "uint16" },
+  lengthIncludesHeader: true, maxFrameSize: 1024 * 1024,
+};
+
+// 斗鱼格式的长度字段不计自身的 4 字节，正文末尾的 0x00 留给插件处理。
+export const douyu: FrameOptions = {
+  headerSize: 12, lengthType: "uint32", endian: "little", lengthAdjustment: 4,
+};
+
+export function createPacketReader(options: FrameOptions) {
+  let remaining: Uint8Array = new Uint8Array();
+  return async (chunk: Uint8Array) => {
+    const input = remaining.length ? await bytes.concat([remaining, chunk]) : chunk;
+    const result = await bytes.splitFrames(input, options);
+    remaining = result.remaining;
+    return result.frames;
+  };
+}
+~~~
+
+在 `socket.onMessage(async data => { ... })` 中检查 `data instanceof Uint8Array`，再调用同一个接收器。SDK 会等待异步回调结束。插件可用 `DataView` 读取包头中的版本与命令字。若正文是压缩包，先按协议用 `compression.decompress` 解压，再独立分包，限制解压大小与递归深度。不要将内部包的剩余字节拼到外层连接。
+
+| 选项 | 规则 |
+| --- | --- |
+| `headerSize` | 必填，固定包头字节数，至少 1。指定 `headerLength` 时作为最小包头长度 |
+| `lengthType`、`lengthOffset` | 必填的无符号类型为 `uint8`、`uint16`、`uint24` 或 `uint32`。偏移从每个包开头计，默认 0 |
+| `headerLength` | 可选的 `{ offset, type }`，读出的值包含整个包头。所有长度字段须位于固定包头内 |
+| `endian` | 默认 `big`，可选 `little`，同时作用于两个长度字段 |
+| `lengthIncludesHeader`、`lengthAdjustment` | 默认 `true` 和 `0`。总包长等于字段原值加调整量。设为 `false` 时还会加上实际包头长度。调整量为正负 8 MiB 以内的整数 |
+| `maxFrameSize` | 单包总长度上限，默认 1 MiB，最大 8 MiB。输入缓冲和选项仍共用桥接预算 |
+
+单次最多 4096 个完整包。参数错误抛出 `INVALID_ARGUMENT`。不完整的尾包原样返回，包长小于包头等错误抛出 `PARSE`，超限抛出 `LIMIT_EXCEEDED`。失败时整批拒绝，丢弃当前接收器并按协议重新同步。分包过程不验证站点命令字、重复长度字段或终止符。
+
+## 校验和
+
+`checksum.calculate(algorithm, data)` 支持标准 `CRC32` 和 `Adler32`，返回 0 到 4294967295 的无符号数。空输入分别得到 0 和 1。校验和可以检查传输错误，需要认证来源时请使用协议规定的 HMAC 或签名。
+
+~~~ts
+import { checksum, codec } from "@plugscape/sdk";
+
+export async function packetChecksums() {
+  const data = await codec.encodeText("123456789");
+  const crc = await checksum.calculate("CRC32", data);
+  const adler = await checksum.calculate("Adler32", data);
+  return [crc, adler].map(value => value.toString(16).padStart(8, "0"));
+  // ["cbf43926", "091e01de"]
+}
+~~~
+
 ## 连续处理
 
 `binary.transform(input, steps)` 在一次宿主调用内处理一个字符串或 `Uint8Array`。下面模拟站点返回的 Base64 文本，解密解压后只将最终 JSON 传回插件。
@@ -339,6 +438,7 @@ export async function readEncryptedPacket() {
 | `crypto.generateEcdhKeyPair("P-256")` | 生成一对临时密钥，返回 `{ privateKey, publicKey }` |
 | `crypto.ecdh("P-256", privateKey, peerPublicKey)` | 输入本方私钥和对端公钥，返回 32 字节共享秘密 |
 | `crypto.hkdf("SHA-256", ikm, options)` | 用 RFC 5869 的 Extract 和 Expand 派生指定长度的字节 |
+| `crypto.pbkdf2(hash, password, options)` | 按 RFC 8018 使用原始口令字节、盐、迭代次数和输出长度派生密钥 |
 | `crypto.encrypt(options, key, data)`、`crypto.decrypt(options, key, data)` | 对称加解密，选项见下表 |
 | `crypto.encryptBatch(key, items)`、`crypto.decryptBatch(key, items)` | 使用同一把密钥处理多条独立消息，每项传入 `{ cipher, data }` |
 | `crypto.rsaEncrypt(options, publicKey, data)` | 公钥加密短消息，可选 OAEP 或 PKCS#1 v1.5 |
@@ -437,6 +537,25 @@ export async function agree() {
 ~~~
 
 `crypto.hkdf` 的 `ikm` 是原始密钥材料。`length` 按字节计，允许 0–8160。`salt` 缺省或为空时等效于 32 字节全零，`info` 缺省为空，最多 1024 字节。与已有协议对接时按其约定选择参数。设计新协议时为不同方向和用途分配不同的 `info`。不要记录私钥、共享秘密或派生的密钥。
+
+### PBKDF2 口令派生
+
+`crypto.pbkdf2(hash, password, { salt, iterations, length })` 返回 `Uint8Array`。`password` 和 `salt` 都是原始字节，可以包含零字节。文本口令先按协议编码，宿主不会自动做字符转换或 Unicode 规范化。对接现有协议时应复用对方指定的盐和参数。自己生成盐时请使用随机字节，并保存盐与参数供下次派生使用。不要记录口令或派生密钥。
+
+~~~ts
+import { codec, crypto } from "@plugscape/sdk";
+
+export async function deriveMediaKey(password: string, salt: Uint8Array) {
+  const input = await codec.encodeText(password, "utf-8");
+  try {
+    return await crypto.pbkdf2("SHA-256", input, { salt, iterations: 600_000, length: 32 });
+  } finally {
+    input.fill(0);
+  }
+}
+~~~
+
+`SHA-1`、`SHA-256`、`SHA-384`、`SHA-512` 的摘要长度分别是 20、32、48、64 字节。SHA-1 用于兼容旧协议。盐最多 65536 字节，`length` 取 1–1024 字节，`iterations` 必须为正整数。每次调用的 `iterations × ceil(length / 摘要长度)` 最多 2000000，超过预算会抛出 `LIMIT_EXCEEDED`。例如用 SHA-256 派生 33 字节要计算两块。高迭代次数会占用设备 CPU，避免对列表中的每一项重复派生同一把密钥。
 
 ### ChaCha20-Poly1305
 

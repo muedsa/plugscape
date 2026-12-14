@@ -65,6 +65,24 @@ pnpm exec esbuild src/index.ts --bundle --platform=browser --format=esm --target
 
 选择「插件源 → 安装插件」，安装后在插件内搜索「示例」。两个搜索开关默认开启。只提供浏览入口的插件应显式关闭这两项。
 
+## 解析 HLS 与直播数据
+
+以下接口需要 App 内嵌的 SDK 和开发时安装的 SDK 都提供对应方法。本地解析不需要网络权限。下面的函数接收已经取得的播放清单，传入重定向后的 URL，提取可供展示的清晰度或当前窗口的播放信息。
+
+~~~ts
+import { hls } from "@plugscape/sdk";
+
+export async function playlistInfo(text: string, finalUrl: string) {
+  const list = await hls.parse(text, { baseUrl: finalUrl, includeSegments: false });
+  if (list.type === "master") {
+    return list.variants.map(({ url, height, bandwidth }) => ({ url, height, bandwidth }));
+  }
+  return { live: list.live, windowMs: list.durationMs, count: list.segmentCount };
+}
+~~~
+
+需要处理二进制弹幕时，用 `bytes.splitFrames` 拆出完整包，把 `remaining` 留给同一连接的下一条消息。`checksum.calculate` 提供 CRC32 和 Adler32 校验。按口令派生密钥时可使用 `crypto.pbkdf2`。测试包已内置这些方法，可以提供固定输入直接断言结果。
+
 ## 能力文档
 
 | 开发内容 | 参考 |
@@ -75,6 +93,9 @@ pnpm exec esbuild src/index.ts --bundle --platform=browser --format=esm --target
 | `http`、`cookies`、`ws`、`settings`、`storage`、`secrets`、`log` 和 `SourceError` | [宿主 API](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_HOST_API.md) |
 | `dom` 批量文本清洗、`json` 大整数、`codec`、`Base64` 自定义字符表、`bytes`、`compression`、`assets` | [原生数据 API](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_NATIVE_API.md) |
 | `binary.transform` 一次完成解码、解密、解压和结构化解析 | [连续处理](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_NATIVE_API.md#连续处理) |
+| `hls.parse` 解析主清单、音轨、分片和直播窗口 | [HLS 播放清单](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_NATIVE_API.md#hls-播放清单) |
+| `bytes.splitFrames` 解析长度字段并保留半包，`checksum.calculate` 校验原始字节 | [直播二进制分包](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_NATIVE_API.md#直播二进制分包) · [校验和](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_NATIVE_API.md#校验和) |
+| `crypto.pbkdf2` 以口令、盐和迭代次数派生密钥 | [PBKDF2 口令派生](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_NATIVE_API.md#pbkdf2-口令派生) |
 | `protobuf` 原始字段编解码、批量解码、嵌套字段提取和描述集 | [Protobuf](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_NATIVE_API.md#protobuf) |
 | `crypto.encryptBatch`、`crypto.decryptBatch` | [批量对称加解密](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_NATIVE_API.md#批量对称加解密) |
 | `crypto` 摘要、HMAC、P-256 ECDH、HKDF、AES、ChaCha20-Poly1305、RSA 加解密与签名验签 | [摘要、签名与加解密](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_NATIVE_API.md#摘要签名与加解密) |

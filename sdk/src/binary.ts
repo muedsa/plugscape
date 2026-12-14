@@ -78,8 +78,47 @@ export class Base64 {
   }
 }
 
-/** 所有操作都返回新的字节数组，输入视图的偏移和长度会保留。 */
+export type FrameLengthType = "uint8" | "uint16" | "uint24" | "uint32";
+
+/** 面向有长度前缀的二进制协议。偏移从每个包的起点计算，长度单位均为字节。 */
+export interface FrameOptions {
+  /** 固定包头长度。设置 headerLength 后，此值表示允许的最小包头长度。 */
+  headerSize: number;
+  /** 包长字段必须完整位于固定包头内，偏移默认为 0。 */
+  lengthOffset?: number;
+  lengthType: FrameLengthType;
+  /** 两个长度字段共用字节序，默认大端。 */
+  endian?: "big" | "little";
+  /** 默认 true。为 false 时，包长字段仅表示正文长度，宿主会加上实际包头长度。 */
+  lengthIncludesHeader?: boolean;
+  /** 额外加到总包长的有符号偏移，默认 0。例如长度不含自身的 4 字节时填 4。 */
+  lengthAdjustment?: number;
+  /** 有扩展包头时，从固定部分读出完整包头长度，包含固定部分自身。 */
+  headerLength?: { offset: number; type: FrameLengthType };
+  /** 单个完整包的上限，默认 1 MiB，最大 8 MiB。 */
+  maxFrameSize?: number;
+}
+
+export interface FrameResult {
+  /** 按输入顺序返回完整包，正文保留协议可能使用的终止符。 */
+  frames: { header: Uint8Array; body: Uint8Array }[];
+  /** 尚未凑齐一包的尾部。由插件在同一连接下次收到数据时拼接，断线时丢弃。 */
+  remaining: Uint8Array;
+}
+
+export const checksum = {
+  /** 返回 0 到 0xffffffff 的无符号整数。仅用于校验传输差错，不能代替消息认证。 */
+  calculate(algorithm: "CRC32" | "Adler32", data: Uint8Array): Promise<number> {
+    return callNative("checksum.calculate", [algorithm, data]);
+  },
+};
+
+/** 操作不会修改输入，只读取视图内的字节。 */
 export const bytes = {
+  /** 无状态分包，每次最多 4096 个完整包。长度非法或超限时整次调用失败。 */
+  splitFrames(data: Uint8Array, options: FrameOptions): Promise<FrameResult> {
+    return callNative("bytes.splitFrames", [data, options]);
+  },
   /** 按顺序拼接，空列表得到空数组。 */
   concat(parts: readonly Uint8Array[]): Promise<Uint8Array> {
     return callNative("bytes.concat", [parts]);

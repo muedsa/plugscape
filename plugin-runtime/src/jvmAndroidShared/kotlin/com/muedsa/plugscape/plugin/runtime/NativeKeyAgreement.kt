@@ -74,6 +74,58 @@ internal object NativeKeyAgreement {
         return bytes.copyInto(ByteArray(32), 32 - count, bytes.size - count)
     }
 
+    /**
+     * RFC 8018 的口令是任意字节。PBEKeySpec 要求先转为字符，旧 Android 提供者对编码和
+     * SHA-2 的支持也不一致，因此直接复用平台 HMAC，逐块计算 U1 xor ... xor Uc。
+     */
+    suspend fun pbkdf2(args: List<Any?>): ByteArray {
+        val algorithm = "Hmac" + NativeCrypto.hashName(args.getOrNull(0), allowMd5 = false).replace("-", "")
+        val password = args.getOrNull(1).nativeBytes("password")
+        val options = args.getOrNull(2).nativeObject("options")
+        val salt = options["salt"].nativeBytes("salt")
+        if (salt.size > 65_536) nativeLimit("PBKDF2 盐超过 65536 字节")
+        val iterations = options["iterations"].nativeInt("iterations", 1..Int.MAX_VALUE)
+        val length = options["length"].nativeInt("length", 1..1024)
+        val context = currentCoroutineContext()
+        context.ensureActive()
+        // 初始化前读取 macLength 可能提前选定提供者。先让 Android 根据软件密钥选择实现。
+        val mac = Mac.getInstance(algorithm)
+        // SecretKeySpec 拒绝零长度密钥。HMAC 将短密钥右补零，空口令与单个零字节等效。
+        mac.init(SecretKeySpec(password.takeIf { it.isNotEmpty() } ?: byteArrayOf(0), algorithm))
+        val size = mac.macLength
+        val blocks = (length + size - 1) / size
+        // 长度和迭代数都合法时，乘积仍可能极大。使用 Long 在进入迭代前判断总工作量。
+        if (blocks.toLong() * iterations > 2_000_000L) nativeLimit("PBKDF2 的 HMAC 总次数超过 2000000")
+        val result = ByteArray(length)
+        val u = ByteArray(size)
+        var complete = false
+        try {
+            for (block in 1..blocks) {
+                context.ensureActive()
+                val offset = (block - 1) * size
+                val count = minOf(size, length - offset)
+                mac.update(salt)
+                // PBKDF2 的块编号从 1 开始，按无符号 32 位大端写入。
+                for (shift in 24 downTo 0 step 8) mac.update((block ushr shift).toByte())
+                mac.doFinal(u, 0)
+                u.copyInto(result, offset, 0, count)
+                for (round in 1 until iterations) {
+                    if (round and 255 == 0) context.ensureActive()
+                    mac.update(u)
+                    mac.doFinal(u, 0)
+                    for (i in 0 until count) {
+                        result[offset + i] = (result[offset + i].toInt() xor u[i].toInt()).toByte()
+                    }
+                }
+            }
+            complete = true
+            return result
+        } finally {
+            u.fill(0)
+            if (!complete) result.fill(0)
+        }
+    }
+
     suspend fun hkdf(args: List<Any?>): ByteArray {
         if (args.getOrNull(0) != "SHA-256") nativeArgument("HKDF 仅支持 SHA-256")
         val ikm = args.getOrNull(1).nativeBytes("ikm")

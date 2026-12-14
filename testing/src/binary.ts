@@ -1,4 +1,4 @@
-import { SourceError, type ProtoField, type ProtoRawField } from "@plugscape/sdk";
+import { SourceError, type FrameResult, type ProtoField, type ProtoRawField } from "@plugscape/sdk";
 
 export const MAX_BYTES = 8 * 1024 * 1024;
 const FIELD_LIMIT = 16_384;
@@ -54,6 +54,13 @@ export function objectArg(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+export function integerArg(value: unknown, min: number, max: number): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
+    invalid(`需要 ${min} 到 ${max} 的整数`);
+  }
+  return value;
+}
+
 export function binaryOperation(method: string, args: readonly unknown[]): unknown {
   if (method === "protobuf.encodeRaw") return encodeRaw(args[0]);
   if (method === "protobuf.decodeRaw") return decodeRaw(bytes(args[0]));
@@ -69,6 +76,7 @@ export function binaryOperation(method: string, args: readonly unknown[]): unkno
     return new Uint8Array(Buffer.concat(parts));
   }
   const data = bytes(args[0]);
+  if (method === "bytes.splitFrames") return splitFrames(data, objectArg(args[1]));
   if (method === "bytes.xor") {
     const key = bytes(args[1]);
     if (!key.length) invalid("异或密钥不能为空");
@@ -85,6 +93,57 @@ export function binaryOperation(method: string, args: readonly unknown[]): unkno
     seen.add(index);
   }
   return Uint8Array.from(data, (_, i) => data[i - i % order.length + order[i % order.length]]);
+}
+
+function fieldWidth(type: unknown): number {
+  switch (type) {
+    case "uint8": return 1;
+    case "uint16": return 2;
+    case "uint24": return 3;
+    case "uint32": return 4;
+    default: invalid("不支持的长度字段类型");
+  }
+}
+
+function splitFrames(data: Uint8Array, options: Record<string, unknown>): FrameResult {
+  const max = integerArg(options.maxFrameSize ?? 1024 * 1024, 1, MAX_BYTES);
+  const fixed = integerArg(options.headerSize, 1, max);
+  const width = fieldWidth(options.lengthType);
+  const offset = integerArg(options.lengthOffset ?? 0, 0, fixed - width);
+  const header = options.headerLength == null ? null : objectArg(options.headerLength);
+  const headerWidth = header ? fieldWidth(header.type) : 0;
+  const headerOffset = header ? integerArg(header.offset, 0, fixed - headerWidth) : 0;
+  const endian = options.endian ?? "big";
+  if (endian !== "big" && endian !== "little") invalid("endian 应为 big 或 little");
+  const includesHeader = options.lengthIncludesHeader ?? true;
+  if (typeof includesHeader !== "boolean") invalid("lengthIncludesHeader 必须是布尔值");
+  const adjustment = integerArg(options.lengthAdjustment ?? 0, -MAX_BYTES, MAX_BYTES);
+  const input = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  const read = (pos: number, size: number) =>
+    endian === "little" ? input.readUIntLE(pos, size) : input.readUIntBE(pos, size);
+  const frames: FrameResult["frames"] = [];
+  let start = 0;
+  while (input.length - start >= offset + width) {
+    const available = input.length - start;
+    const length = read(start + offset, width) + adjustment;
+    const minimum = includesHeader ? length : length + fixed;
+    if (minimum < fixed) throw new SourceError("PARSE", "包长小于包头");
+    if (minimum > max) throw new SourceError("LIMIT_EXCEEDED", "单包超过 maxFrameSize");
+    if (available < headerOffset + headerWidth) break;
+    const actual = header ? read(start + headerOffset, headerWidth) : fixed;
+    const total = includesHeader ? length : length + actual;
+    if (actual < fixed || total < actual) throw new SourceError("PARSE", "包头长度无效");
+    if (total > max) throw new SourceError("LIMIT_EXCEEDED", "单包超过 maxFrameSize");
+    if (available < total) break;
+    if (frames.length >= 4096) throw new SourceError("LIMIT_EXCEEDED", "单次分包超过 4096 个");
+    // Buffer.slice 共享内存，显式复制以模拟宿主交付的独立 Uint8Array。
+    frames.push({
+      header: new Uint8Array(input.subarray(start, start + actual)),
+      body: new Uint8Array(input.subarray(start + actual, start + total)),
+    });
+    start += total;
+  }
+  return { frames, remaining: new Uint8Array(input.subarray(start)) };
 }
 
 // 仅在模拟宿主内部用 BigInt，进出 SDK 的值与 Kotlin 端一致，避免 JSON 或 JS Number 损失精度。

@@ -12,6 +12,7 @@ export * from "./cookies.js";
 export * from "./crypto.js";
 export { dom, type CleanTextOptions, type DomDocument, type DomField, type DomNode, type DomOptions, type DomQuery, type DomQueries, type DomResult, type DomRow } from "./dom.js";
 export * from "./errors.js";
+export * from "./hls.js";
 export * from "./http.js";
 export * from "./media.js";
 export * from "./pages.js";

@@ -1,5 +1,8 @@
 package com.muedsa.plugscape.plugin.runtime
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -127,6 +130,65 @@ class NativeProtocolTest {
         expectFailure("LIMIT_EXCEEDED") {
             NativeProtoWire.extract(tooMany, mapOf("a" to mapOf("field" to 1, "type" to "uint32", "repeated" to true)))
         }
+    }
+
+    @Test
+    fun `长清单可以仅取摘要但地址展开和编码列表仍受限制`() = runTest {
+        val text = "#EXTM3U\n" + "#EXTINF:1,\na\n".repeat(16_385)
+        expectFailure("PARSE") { NativeHls.parse(listOf("")) }
+        expectFailure("LIMIT_EXCEEDED") { NativeHls.parse(listOf("#EXTM3U" + " ".repeat(65536))) }
+        expectFailure("LIMIT_EXCEEDED") { NativeHls.parse(listOf(text)) }
+        val summary = NativeHls.parse(listOf(text, mapOf("includeSegments" to false)))
+        assertEquals(16_385, summary["segmentCount"])
+        assertEquals(16_385_000L, summary["durationMs"])
+        assertEquals(false, summary.containsKey("segments"))
+        val base = "https://example.test/" + "a".repeat(64_000) + "/index.m3u8"
+        val many = "#EXTM3U\n" + "#EXTINF:1,\na\n".repeat(140)
+        expectFailure("LIMIT_EXCEEDED") { NativeHls.parse(listOf(many, mapOf("baseUrl" to base))) }
+        val codecs = List(128) { "a" }.joinToString(",")
+        val variants = "#EXTM3U\n" + "#EXT-X-STREAM-INF:CODECS=\"$codecs\"\nv.m3u8\n".repeat(129)
+        expectFailure("LIMIT_EXCEEDED") { NativeHls.parse(listOf(variants)) }
+        for (line in listOf("#EXTINF:-1,", "#EXTINF:NaN,", "#EXT-X-STREAM-INF:CODECS=\"missing", "#EXT-X-STREAM-INF:A=1,A=2")) {
+            expectFailure("PARSE") { NativeHls.parse(listOf("#EXTM3U\n$line\nv")) }
+        }
+    }
+
+    @Test
+    fun `每一处半包续接都还原原始数据并且限制超大包和批次`() = runTest {
+        val options = mapOf("headerSize" to 2, "lengthType" to "uint8", "headerLength" to mapOf("offset" to 1, "type" to "uint8"))
+        val stream = "0503ab12340202".hexToByteArray()
+        suspend fun split(data: ByteArray) = NativeBinary.call("bytes.splitFrames", listOf(data, options)).nativeObject("result")
+        for (cut in 0..stream.size) {
+            val first = split(stream.copyOfRange(0, cut))
+            val second = split(first["remaining"].nativeBytes("remaining") + stream.copyOfRange(cut, stream.size))
+            val frames = first["frames"].nativeList("frames") + second["frames"].nativeList("frames")
+            assertEquals(2, frames.size)
+            assertContentEquals("0503ab".hexToByteArray(), frames[0].nativeObject("frame")["header"].nativeBytes("header"))
+            assertContentEquals("1234".hexToByteArray(), frames[0].nativeObject("frame")["body"].nativeBytes("body"))
+            assertContentEquals(ByteArray(0), frames[1].nativeObject("frame")["body"].nativeBytes("body"))
+            assertContentEquals(ByteArray(0), second["remaining"].nativeBytes("remaining"))
+        }
+        expectFailure("LIMIT_EXCEEDED") { split(ByteArray(4097 * 2) { 2 }) }
+        expectFailure("PARSE") { split(byteArrayOf(4, 1)) }
+        // 第一种只有长度字段，已知最短包头也放不下。第二种需要读完动态长度才知道超限。
+        val config = options + mapOf("lengthIncludesHeader" to false, "maxFrameSize" to 5)
+        for (prefix in listOf(byteArrayOf(4), byteArrayOf(3, 3))) {
+            expectFailure("LIMIT_EXCEEDED") { NativeBinary.call("bytes.splitFrames", listOf(prefix, config)) }
+        }
+    }
+
+    @Test
+    fun `口令派生拒绝超大工作量并尊重已取消的调用`() = runTest {
+        val options = mapOf("length" to 32, "iterations" to 1, "salt" to ByteArray(0))
+        suspend fun derive(config: NativeObject) = NativeCrypto.call("pbkdf2", listOf("SHA-256", ByteArray(0), config))
+        expectFailure("INVALID_ARGUMENT") { derive(options + ("iterations" to 1.5)) }
+        expectFailure("INVALID_ARGUMENT") { derive(options + ("iterations" to 0)) }
+        expectFailure("LIMIT_EXCEEDED") { derive(options + ("salt" to ByteArray(65_537))) }
+        expectFailure("LIMIT_EXCEEDED") { derive(options + mapOf("iterations" to Int.MAX_VALUE, "length" to 1024)) }
+        launch {
+            cancel()
+            assertFailsWith<CancellationException> { derive(options) }
+        }.join()
     }
 
     private suspend fun expectFailure(code: String, action: suspend () -> Unit) {

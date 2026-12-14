@@ -42,6 +42,15 @@ export interface HkdfOptions {
   info?: Uint8Array;
 }
 
+export interface Pbkdf2Options {
+  /** 协议指定的原始盐值，最多 65536 字节。新协议应使用随机盐。 */
+  salt: Uint8Array;
+  /** 正整数。迭代次数乘以所需摘要块数不能超过 2,000,000。 */
+  iterations: number;
+  /** 输出长度，单位为字节，允许 1–1024。 */
+  length: number;
+}
+
 export interface RsaOaep {
   /** 省略时使用 OAEP。失败后不会尝试其他填充。 */
   padding?: "oaep";
@@ -89,6 +98,10 @@ export const crypto = {
   /** RFC 5869 的 Extract 与 Expand 两步，ikm 是原始密钥材料。 */
   hkdf(hash: "SHA-256", ikm: Uint8Array, options: HkdfOptions): Promise<Uint8Array> {
     return callNative("crypto.hkdf", [hash, ikm, options]);
+  },
+  /** RFC 8018 PBKDF2-HMAC。密码按原始字节处理，文本密码请先用协议指定的编码转换。 */
+  pbkdf2(hash: Sha, password: Uint8Array, options: Pbkdf2Options): Promise<Uint8Array> {
+    return callNative("crypto.pbkdf2", [hash, password, options]);
   },
   /** CBC、ECB 默认 PKCS#7。GCM 接受 12 字节 nonce 并返回密文拼接认证标签。 */
   encrypt(options: CipherOptions, key: Uint8Array, data: Uint8Array): Promise<Uint8Array> {

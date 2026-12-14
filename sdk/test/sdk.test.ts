@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { Base64, SourceError, binary, codec, crypto, dom, http, json, protobuf, storage } from "../src/index";
+import { Base64, SourceError, binary, bytes, checksum, codec, crypto, dom, hls, http, json, protobuf, storage } from "../src/index";
 
 const globals = globalThis as Record<string, unknown>;
 
@@ -8,6 +8,27 @@ afterEach(() => {
 });
 
 describe("sdk bridge", () => {
+  it("HLS、分包、校验和派生各使用一次原生调用，保留字节视图和参数顺序", async () => {
+    const calls: unknown[] = [];
+    globals.__plugscape_call = (method: string, args: unknown[]) => {
+      calls.push([method, args]);
+      return { value: method === "checksum.calculate" ? 0 : null };
+    };
+    const data = Uint8Array.of(9, 1).subarray(1);
+    const frame = { headerSize: 1, lengthType: "uint8" } as const;
+    const derive = { salt: data, iterations: 1, length: 32 };
+    await hls.parse("#EXTM3U", { includeSegments: false });
+    await bytes.splitFrames(data, frame);
+    expect(await checksum.calculate("CRC32", data)).toBe(0);
+    await crypto.pbkdf2("SHA-256", data, derive);
+    expect(calls).toEqual([
+      ["hls.parse", ["#EXTM3U", { includeSegments: false }]],
+      ["bytes.splitFrames", [data, frame]],
+      ["checksum.calculate", ["CRC32", data]],
+      ["crypto.pbkdf2", ["SHA-256", data, derive]],
+    ]);
+  });
+
   it("连续处理和批次各只调用一次宿主，原始数据不会在 JS 侧展开或转为 JSON", async () => {
     const data = Uint8Array.of(9, 8, 1).subarray(1);
     const fields = { id: { field: 1, type: "uint64" } } as const;

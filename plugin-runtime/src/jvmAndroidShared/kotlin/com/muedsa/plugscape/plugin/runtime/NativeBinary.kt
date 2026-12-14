@@ -10,6 +10,9 @@ import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
+import java.util.zip.Adler32
+import java.util.zip.CRC32
+import java.util.zip.Checksum
 import java.util.zip.Deflater
 import java.util.zip.DeflaterOutputStream
 import java.util.zip.GZIPInputStream
@@ -41,6 +44,8 @@ internal object NativeBinary {
     }
 
     suspend fun call(operation: String, args: List<Any?>): Any = when (operation) {
+        "checksum.calculate" -> checksum(args.firstOrNull(), args.getOrNull(1).nativeBytes("data"))
+        "bytes.splitFrames" -> splitFrames(args.firstOrNull().nativeBytes("data"), args.getOrNull(1).nativeObject("options"))
         "bytes.concat" -> concat(args.firstOrNull().nativeList("parts"))
         "bytes.xor" -> xor(args.firstOrNull().nativeBytes("data"), args.getOrNull(1).nativeBytes("key"))
         "bytes.permuteBlocks" -> permute(args.firstOrNull().nativeBytes("data"), args.getOrNull(1).nativeList("order"))
@@ -49,6 +54,81 @@ internal object NativeBinary {
         "compression.compress" -> compress(args)
         "compression.decompress" -> decompress(args)
         else -> throw NativeCallError("UNIMPLEMENTED", "未知的二进制方法")
+    }
+
+    private suspend fun checksum(algorithm: Any?, data: ByteArray): Long {
+        val checksum: Checksum = when (algorithm) {
+            "CRC32" -> CRC32()
+            "Adler32" -> Adler32()
+            else -> nativeArgument("校验算法应为 CRC32 或 Adler32")
+        }
+        val context = currentCoroutineContext()
+        for (offset in data.indices step 65_536) {
+            context.ensureActive()
+            checksum.update(data, offset, minOf(65_536, data.size - offset))
+        }
+        // 直接使用 Long 交给 JS，避免高位为 1 时转成负数。
+        return checksum.value
+    }
+
+    private fun fieldWidth(type: Any?) = when (type) {
+        "uint8" -> 1
+        "uint16" -> 2
+        "uint24" -> 3
+        "uint32" -> 4
+        else -> nativeArgument("长度字段应为 uint8、uint16、uint24 或 uint32")
+    }
+
+    /** 只按声明的长度分包，不解压、不解释命令字。跨消息的半包由插件按连接单独保存。 */
+    private suspend fun splitFrames(data: ByteArray, options: NativeObject): NativeObject {
+        val maxSize = options["maxFrameSize"]?.nativeInt("maxFrameSize", 1..NATIVE_BYTES_LIMIT) ?: 1024 * 1024
+        val fixed = options["headerSize"].nativeInt("headerSize", 1..maxSize)
+        val width = fieldWidth(options["lengthType"])
+        val offset = (options["lengthOffset"] ?: 0).nativeInt("lengthOffset", 0..fixed - width)
+        val header = options["headerLength"]?.nativeObject("headerLength")
+        val headerWidth = if (header == null) 0 else fieldWidth(header["type"])
+        val headerOffset = if (header == null) 0 else header["offset"].nativeInt("headerLength.offset", 0..fixed - headerWidth)
+        val little = when (options["endian"]) {
+            null, "big" -> false
+            "little" -> true
+            else -> nativeArgument("endian 应为 big 或 little")
+        }
+        val includesHeader = options.optionalBoolean("lengthIncludesHeader", true)
+        val adjustment = options["lengthAdjustment"]?.nativeInt("lengthAdjustment", -NATIVE_BYTES_LIMIT..NATIVE_BYTES_LIMIT) ?: 0
+        // 长度字段是无符号数，使用 Long 完成所有加减和范围校验后才可作为数组下标。
+        fun read(start: Int, count: Int): Long {
+            var value = 0L
+            for (i in 0 until count) {
+                val index = start + if (little) count - 1 - i else i
+                value = (value shl 8) or (data[index].toLong() and 255L)
+            }
+            return value
+        }
+
+        val context = currentCoroutineContext()
+        val frames = mutableListOf<NativeObject>()
+        var start = 0
+        while (data.size - start >= offset + width) {
+            context.ensureActive()
+            val available = data.size - start
+            val length = read(start + offset, width) + adjustment
+            // 长度字段已到齐时就拒绝不可能满足的声明，避免为超大或损坏的包一直累积数据。
+            val minimum = if (includesHeader) length else length + fixed
+            if (minimum < fixed) throw NativeCallError("PARSE", "包长小于包头")
+            if (minimum > maxSize) nativeLimit("单包超过 maxFrameSize")
+            if (available < headerOffset + headerWidth) break
+            val actual = if (header == null) fixed.toLong() else read(start + headerOffset, headerWidth)
+            val total = if (includesHeader) length else length + actual
+            if (actual < fixed || total < actual) throw NativeCallError("PARSE", "包头长度无效")
+            if (total > maxSize) nativeLimit("单包超过 maxFrameSize")
+            if (available < total) break
+            if (frames.size >= NATIVE_BATCH_LIMIT) nativeLimit("单次分包超过 $NATIVE_BATCH_LIMIT 个")
+            val body = start + actual.toInt()
+            val end = start + total.toInt()
+            frames += mapOf("header" to data.copyOfRange(start, body), "body" to data.copyOfRange(body, end))
+            start = end
+        }
+        return mapOf("frames" to frames, "remaining" to data.copyOfRange(start, data.size))
     }
 
     /** 先合计真实长度，只为最终结果分配一次空间，避免多段反复相加产生临时数组。 */

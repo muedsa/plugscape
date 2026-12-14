@@ -38,6 +38,7 @@ internal object NativeCrypto {
             "randomBytes" -> ByteArray(args.getOrNull(0).nativeInt("length", 0..65_536)).also(randomness::nextBytes)
             "generateEcdhKeyPair", "ecdh" -> NativeKeyAgreement.ecdh(operation == "generateEcdhKeyPair", args)
             "hkdf" -> NativeKeyAgreement.hkdf(args)
+            "pbkdf2" -> NativeKeyAgreement.pbkdf2(args)
             "encrypt", "decrypt" -> cipher(operation == "encrypt", args)
             "encryptBatch", "decryptBatch" -> {
                 val key = args.getOrNull(0).nativeBytes("key")

@@ -1,9 +1,9 @@
 import {
   constants, createCipheriv, createDecipheriv, createECDH, createHash, createHmac, createPrivateKey,
-  createPublicKey, hkdfSync, privateDecrypt, publicEncrypt, randomBytes, sign, verify, type CipherGCMTypes, type KeyObject,
+  createPublicKey, hkdfSync, pbkdf2Sync, privateDecrypt, publicEncrypt, randomBytes, sign, verify, type CipherGCMTypes, type KeyObject,
 } from "node:crypto";
 import {
-  brotliDecompressSync, deflateRawSync, deflateSync, gunzipSync, gzipSync,
+  brotliDecompressSync, crc32, deflateRawSync, deflateSync, gunzipSync, gzipSync,
   inflateRawSync, inflateSync,
 } from "node:zlib";
 import {
@@ -11,7 +11,8 @@ import {
   type HkdfOptions, type TextEncoding, type WebSocketOptions,
 } from "@plugscape/sdk";
 
-import { MAX_BYTES, batch, binaryOperation, bytes, checkBridgeBudget, invalid, objectArg } from "./binary.js";
+import { MAX_BYTES, batch, binaryOperation, bytes, checkBridgeBudget, integerArg, invalid, objectArg } from "./binary.js";
+import { parseHls } from "./hls.js";
 import { cleanTextBatch, parseJson, transform } from "./processing.js";
 
 export { MAX_BYTES };
@@ -218,6 +219,19 @@ export function builtinNative(method: string, args: readonly unknown[]): unknown
 }
 
 function computeNative(method: string, args: readonly unknown[]): unknown {
+  if (method === "hls.parse") return parseHls(args[0], objectArg(args[1] ?? {}));
+  if (method === "checksum.calculate") {
+    const data = bytes(args[1]);
+    if (args[0] === "CRC32") return crc32(data);
+    if (args[0] !== "Adler32") invalid("校验算法应为 CRC32 或 Adler32");
+    // RFC 1950，低位为字节累加值，高位为累加值之和。乘法保留无符号结果。
+    let a = 1, b = 0;
+    for (const value of data) {
+      a = (a + value) % 65521;
+      b = (b + a) % 65521;
+    }
+    return b * 65536 + a;
+  }
   if (method === "json.parse") return parseJson(args[0], objectArg(args[1] ?? {}).largeInteger);
   if (method === "binary.transform") return transform(args[0], args[1], computeNative);
   if (method === "dom.cleanTextBatch") return cleanTextBatch(args[0], args[1]);
@@ -339,6 +353,20 @@ function crypto(method: string, args: readonly unknown[]): unknown {
     }
     if (method === "crypto.generateEcdhKeyPair" || method === "crypto.ecdh") {
       return ecdh(method === "crypto.generateEcdhKeyPair", args);
+    }
+    if (method === "crypto.pbkdf2") {
+      const hash = hashName(args[0], false);
+      const password = bytes(args[1]);
+      const options = objectArg(args[2]);
+      const salt = bytes(options.salt);
+      if (salt.length > 65_536) throw new SourceError("LIMIT_EXCEEDED", "PBKDF2 盐超过 65536 字节");
+      const iterations = integerArg(options.iterations, 1, 0x7fffffff);
+      const length = integerArg(options.length, 1, 1024);
+      const size = createHash(hash).digest().length;
+      if (Math.ceil(length / size) * iterations > 2_000_000) {
+        throw new SourceError("LIMIT_EXCEEDED", "PBKDF2 的 HMAC 总次数超过 2000000");
+      }
+      return new Uint8Array(pbkdf2Sync(password, salt, iterations, length, hash));
     }
     if (method === "crypto.hkdf") {
       const options = args[2] as HkdfOptions;

@@ -136,6 +136,7 @@ it("按详情按钮提交作品上下文并处理两种结果", async () => {
 | 插件资源 | 用 `assets: { "目录/文件": Uint8Array }` 提供字节，插件调用 `assets.readBytes()`。也可以测试资源缺失。 |
 | 加密、解压和文本编码 | 测试工具提供基于 Node.js 的实现，可断言散列、密文或解码后的结果。用 `native` 中的同名处理器替换实现以模拟特定故障。 |
 | 原始字节和 Protobuf 字段 | 内置 `bytes`、`Base64`、`binary.transform`、`protobuf.encodeRaw`、`decodeRaw`、`decodeRawBatch` 和 `extract`，可直接断言报文和提取结果。 |
+| 播放清单、直播分包和校验 | 内置 `hls.parse`、`bytes.splitFrames`、`checksum.calculate`、`crypto.pbkdf2`。使用固定清单、分段报文和标准测试向量验证结果。 |
 | DOM 和带描述集的 Protobuf | `dom.cleanTextBatch` 可直接调用。其他 DOM 查询和 `protobuf.load` 在 `native` 中提供固定处理器，例如 `"dom.extract"`。处理器接收调用参数数组，适合断言 HTML、选择器和解析参数。 |
 | WebSocket | `websocket(url, options)` 返回模拟连接。用 `next()` 依次交付消息和关闭事件，用 `send()` 检查插件发出的数据。 |
 | 日志 | 插件通过 SDK 的 `log.info()` 等方法记录内容，测试读取 `host.log.entries`。 |
@@ -246,6 +247,62 @@ it("解析大整数 ID 并清洗标题", async () => {
 ~~~
 
 测试包使用 `node-html-parser` 与 `entities` 清洗 HTML，宿主使用 Jsoup，畸形 HTML 的容错可能有差异。批量对称加解密和连续处理复用测试包内置算法，包括旧协议 RC4。要模拟整批失败，请替换顶层方法，例如 `"binary.transform"`，单步 fixture 不会覆盖其内部操作。 [批量加解密、嵌套 Protobuf 与边界用例](https://github.com/muedsa/plugscape/blob/main/testing/test/processing.test.ts)
+
+### HLS、分包、校验和口令派生
+
+这些方法可直接通过 `createMockHost()` 调用，无需配置 `native`。测试清单时用 `finalUrl` 模拟重定向，测试二进制协议时刻意把一条报文拆成两段，再让下一段包含另一个完整包。以下例子可以保存为 `test/streaming.test.ts`。
+
+~~~ts
+import { bytes, checksum, codec, crypto, hls, http } from "@plugscape/sdk";
+import { createMockHost } from "@plugscape/testing";
+import { expect, it } from "vitest";
+
+it("重定向后的清单和跨消息的二进制包", async () => {
+  const host = createMockHost({
+    http: () => ({
+      finalUrl: "https://cdn.example/room/master.m3u8",
+      text: '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,CODECS="avc1,mp4a"\nlow/index.m3u8',
+    }),
+  });
+  try {
+    const response = await http.fetch("https://api.example/play");
+    const list = await hls.parse(response.text, { baseUrl: response.finalUrl });
+    if (list.type !== "master") throw new Error("应返回主清单");
+    expect(list.variants[0].url).toBe("https://cdn.example/room/low/index.m3u8");
+    expect(list.variants[0].codecs).toEqual(["avc1", "mp4a"]);
+    expect(host.http.requests).toHaveLength(1);
+
+    const options = { lengthType: "uint16", headerSize: 2 } as const;
+    const first = await bytes.splitFrames(Uint8Array.of(0, 4, 65), options);
+    expect(first.frames).toHaveLength(0);
+    const input = await bytes.concat([first.remaining, Uint8Array.of(66, 0, 3, 67)]);
+    const second = await bytes.splitFrames(input, options);
+    expect(second.frames.map(frame => Array.from(frame.body))).toEqual([[65, 66], [67]]);
+    expect(second.remaining).toHaveLength(0);
+    await expect(bytes.splitFrames(Uint8Array.of(0, 1), options)).rejects.toMatchObject({ code: "PARSE" });
+  } finally {
+    host.restore();
+  }
+});
+
+it("用已知向量校验原始字节和 PBKDF2", async () => {
+  const host = createMockHost();
+  try {
+    const data = await codec.encodeText("123456789");
+    expect(await checksum.calculate("CRC32", data)).toBe(0xcbf43926);
+    expect(await checksum.calculate("Adler32", data)).toBe(0x091e01de);
+    // 固定口令、盐和低迭代次数仅用于验证测试向量。
+    const key = await crypto.pbkdf2("SHA-256", await codec.encodeText("password"), {
+      salt: await codec.encodeText("salt"), iterations: 2, length: 32,
+    });
+    expect(Buffer.from(key).toString("hex")).toBe("ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43");
+  } finally {
+    host.restore();
+  }
+});
+~~~
+
+建议再覆盖不同截断位置、长度异常、直播窗口更新和缺少音轨 URI。测试包通过 Node 的 URL 解析器补全地址，App 使用 OkHttp。遇到非标准地址或签名针对特定转义形式的站点，应在目标 App 上核验最终 URL。[更多边界用例](https://github.com/muedsa/plugscape/blob/main/testing/test/streaming.test.ts)
 
 ### 密钥协商与二进制协议
 
