@@ -45,10 +45,13 @@ import com.muedsa.plugscape.plugin.runtime.update.PluginUpdateCoordinator
 import com.muedsa.plugscape.plugin.runtime.update.ReleaseUpdateChecker
 import com.muedsa.plugscape.plugin.runtime.update.SqlPluginUpdateStore
 import com.muedsa.plugscape.ui.App
+import com.muedsa.plugscape.ui.screens.settings.AppDataDirectory
 import com.muedsa.plugscape.ui.screens.sources.PluginZipImport
+import java.awt.Desktop
 import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
+import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
@@ -66,6 +69,7 @@ fun main() {
     val status = runBlockingSmoke()
 
     File(dataDir).mkdirs()
+    val dataDirectory = AppDataDirectory(dataDir) { openDataDirectory(File(dataDir)) }
     val shaderDirectory = File(dataDir, "shaders").apply { mkdirs() }.absolutePath
     val driver = JdbcSqliteDriver("jdbc:sqlite:${File(dataDir, "plugscape.db").absolutePath}")
     val database = PluginDatabase(driver)
@@ -261,6 +265,7 @@ fun main() {
                 updateMessage = managementMessage ?: checkMessage,
                 settings = settings,
                 appUpdater = appUpdater,
+                dataDirectory = dataDirectory,
                 onRecoverSourceState = { pluginId ->
                     manager.recoverPluginState(pluginId)
                     refresh()
@@ -385,6 +390,24 @@ private fun choosePluginZip(owner: Frame): File? {
         dialog.file?.let { File(dialog.directory, it) }
     } finally {
         dialog.dispose()
+    }
+}
+
+/** 系统文件管理器可能需要冷启动，避免阻塞 Compose 窗口的事件线程。 */
+private suspend fun openDataDirectory(directory: File): Unit = withContext(Dispatchers.IO) {
+    check(directory.isDirectory) { "应用数据目录不可用" }
+    val desktop = if (Desktop.isDesktopSupported()) Desktop.getDesktop() else null
+    if (desktop?.isSupported(Desktop.Action.OPEN) == true) {
+        desktop.open(directory)
+        return@withContext
+    }
+
+    // 部分 Linux 桌面没有 AWT 的 GTK 集成，仍可通过 xdg-open 使用默认文件管理器。
+    check(System.getProperty("os.name").equals("Linux", ignoreCase = true)) { "系统不支持打开目录" }
+    val process = ProcessBuilder("xdg-open", directory.absolutePath).inheritIO().start()
+    // 有些文件管理器会一直占用启动进程。只检查立即返回的失败，不等待用户关闭窗口。
+    if (process.waitFor(2, TimeUnit.SECONDS)) {
+        check(process.exitValue() == 0) { "xdg-open 退出码 ${process.exitValue()}" }
     }
 }
 

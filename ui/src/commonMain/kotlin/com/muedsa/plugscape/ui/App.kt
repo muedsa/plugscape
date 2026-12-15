@@ -67,6 +67,7 @@ import com.muedsa.plugscape.ui.screens.media.MediaTarget
 import com.muedsa.plugscape.ui.screens.pages.PluginPageRoute
 import com.muedsa.plugscape.ui.screens.pages.PluginSettingWrites
 import com.muedsa.plugscape.ui.screens.search.SearchScreen
+import com.muedsa.plugscape.ui.screens.settings.AppDataDirectory
 import com.muedsa.plugscape.ui.screens.settings.SettingsScreen
 import com.muedsa.plugscape.ui.screens.sources.InstallPluginDialog
 import com.muedsa.plugscape.ui.screens.sources.OpenedPluginZipDialog
@@ -127,6 +128,7 @@ fun App(
     onRecoverSourceState: (suspend (String) -> Unit)? = null,
     onSetSourceGlobalSearch: (suspend (String, Boolean) -> Unit)? = null,
     npmInstallRegistry: String? = null,
+    dataDirectory: AppDataDirectory? = null,
 ) {
     val scope = rememberCoroutineScope()
     val sources = inventory.installed
@@ -365,7 +367,7 @@ fun App(
                                 active = baseActive && installRequest == null,
                             )
 
-                            AppTab.SETTINGS -> SettingsScreen(settings, isTv, appUpdater, onUpdateSettings)
+                            AppTab.SETTINGS -> SettingsScreen(settings, isTv, appUpdater, dataDirectory, onUpdateSettings)
                         }
                     }
                     if (isTv) {

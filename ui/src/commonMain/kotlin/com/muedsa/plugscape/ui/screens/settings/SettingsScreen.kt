@@ -8,8 +8,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -19,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -40,8 +43,12 @@ import com.muedsa.plugscape.ui.components.PlugscapeTextField
 import com.muedsa.plugscape.ui.components.rememberTvFocus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
+
+/** 由宿主绑定当前使用的目录，界面只展示路径并请求打开，不自行推算平台路径。 */
+class AppDataDirectory(val path: String, val open: suspend () -> Unit)
 
 /** 每次交互只修改对应字段，由宿主在最新快照上合并并持久化。 */
 @Composable
@@ -49,6 +56,7 @@ internal fun ColumnScope.SettingsScreen(
     settings: AppSettings,
     isTv: Boolean,
     appUpdater: AppUpdateGateway?,
+    dataDirectory: AppDataDirectory?,
     onUpdateSettings: (AppSettings.() -> AppSettings) -> Unit,
 ) {
     var saveError by remember { mutableStateOf<String?>(null) }
@@ -75,6 +83,11 @@ internal fun ColumnScope.SettingsScreen(
             SettingSwitch("启动后自动检查应用更新", settings.autoCheckAppUpdates, isTv) {
                 update { copy(autoCheckAppUpdates = it) }
             }
+            Spacer(Modifier.height(4.dp))
+        }
+
+        dataDirectory?.let {
+            DataDirectoryControl(it)
             Spacer(Modifier.height(4.dp))
         }
 
@@ -174,6 +187,53 @@ internal fun ColumnScope.SettingsScreen(
         )
     }
     saveError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+}
+
+@Composable
+private fun DataDirectoryControl(directory: AppDataDirectory) {
+    val scope = rememberCoroutineScope()
+    var opening by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("应用数据", style = MaterialTheme.typography.titleMedium)
+            SelectionContainer {
+                Text(
+                    directory.path,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (failed) {
+                Text("无法打开文件管理器，请复制上方路径手动打开。", color = MaterialTheme.colorScheme.error)
+            }
+        }
+        OutlinedButton(
+            enabled = !opening,
+            onClick = {
+                scope.launch {
+                    if (opening) return@launch
+                    opening = true
+                    failed = false
+                    try {
+                        runCatchingCancellable { directory.open() }.onFailure { failure ->
+                            logFailure("Settings", failure) { "打开应用数据目录失败" }
+                            failed = true
+                        }
+                    } finally {
+                        opening = false
+                    }
+                }
+            },
+        ) {
+            Text("打开数据目录")
+        }
+    }
 }
 
 /** 文件名正在编辑时留在文本框内，整组校验成功才保存到桌面设置。 */
