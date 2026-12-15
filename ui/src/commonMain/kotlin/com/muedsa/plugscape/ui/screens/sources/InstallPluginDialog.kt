@@ -65,10 +65,11 @@ internal fun InstallPluginDialog(
         }
     }
 
+    // 按标签展示顺序加入可用的安装方式，首次打开时默认选中第一项。
     val modes = buildList {
-        if (canPickFile || onInstallUrl != null) add(InstallMode.URL)
         if (releasePicker != null && onInstallRelease != null) add(InstallMode.RELEASE)
         if (onInstallNpm != null) add(InstallMode.NPM)
+        if (canPickFile || onInstallUrl != null) add(InstallMode.URL)
     }
     var selectedMode by remember { mutableStateOf<InstallMode?>(null) }
     val current = selectedMode?.takeIf { it in modes } ?: modes.firstOrNull() ?: return
@@ -274,7 +275,7 @@ private fun PluginSourceNotice() {
 }
 
 private enum class InstallMode(val label: String) {
-    URL("URL"),
     RELEASE("发布附件"),
     NPM("NPM"),
+    URL("URL"),
 }
