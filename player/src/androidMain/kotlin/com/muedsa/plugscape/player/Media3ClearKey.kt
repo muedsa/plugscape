@@ -56,36 +56,43 @@ private class LocalClearKeyCallback(private val responses: ClearKeyResponses) : 
 
 internal class ClearKeyRequestException(message: String) : IOException(message)
 
-/** Media3 已负责旧版 Android 的 Base64 差异。这里统一按 ClearKey 的无填充 Base64URL 生成 JWK。 */
-internal class ClearKeyResponses(drm: ClearKeyDrm) {
-    private val codec = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT_OPTIONAL)
-    private val keys = drm.keys.associate { entry ->
-        entry.kid?.let { codec.encode(it.hexToByteArray()) } to codec.encode(entry.key.hexToByteArray())
-    }
+/** MediaDrm 请求和非分片 MP4 的 tenc 共用同一套匹配规则。每个播放源单独绑定匿名密钥。 */
+internal class ClearKeyLookup(drm: ClearKeyDrm) {
+    private val keys = drm.keys.associateBy { it.kid?.lowercase() }
     private var boundId: String? = null
 
-    // 各 DRM 会话可能并发请求。首次绑定和后续检查必须在同一个临界区内完成。
+    // 各 DRM 会话可能并发请求。批量请求必须整体检查，不能在发现第二个 KID 前就绑定第一个。
     @Synchronized
-    fun answer(request: ByteArray): ByteArray {
-        val ids = requestedIds(request)
+    fun keyFor(id: String, multipleIds: Boolean = false): ByteArray {
         val anonymous = keys[null]
         if (anonymous != null) {
-            val id = ids.singleOrNull()
-            if (id == null || (boundId != null && boundId != id)) {
+            if (multipleIds || (boundId != null && boundId != id)) {
                 throw ClearKeyRequestException("媒体使用多个 KID，请为每把 ClearKey 指定 kid")
             }
             boundId = id
         }
+        val entry = anonymous ?: keys[id]
+            ?: throw ClearKeyRequestException("找不到与媒体 KID 匹配的 ClearKey 密钥")
+        return entry.key.hexToByteArray()
+    }
+}
+
+/** Media3 已负责旧版 Android 的 Base64 差异。这里统一按 ClearKey 的无填充 Base64URL 生成 JWK。 */
+internal class ClearKeyResponses(drm: ClearKeyDrm) {
+    private val codec = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT_OPTIONAL)
+    private val keys = ClearKeyLookup(drm)
+
+    fun answer(request: ByteArray): ByteArray {
+        val ids = requestedIds(request)
         return buildJsonObject {
             put("type", "temporary")
             putJsonArray("keys") {
                 for (id in ids) {
-                    val key = anonymous ?: keys[id]
-                        ?: throw ClearKeyRequestException("找不到与媒体 KID 匹配的 ClearKey 密钥")
+                    val key = keys.keyFor(id, multipleIds = ids.size > 1)
                     addJsonObject {
                         put("kty", "oct")
-                        put("kid", id)
-                        put("k", key)
+                        put("kid", codec.encode(id.hexToByteArray()))
+                        put("k", codec.encode(key))
                     }
                 }
             }
@@ -101,7 +108,7 @@ internal class ClearKeyResponses(drm: ClearKeyDrm) {
                 require(value is JsonPrimitive && value.isString)
                 val bytes = codec.decode(value.content)
                 require(bytes.size == 16)
-                codec.encode(bytes)
+                bytes.toHexString()
             }
         } catch (_: IllegalArgumentException) {
             // JSON 和 Base64 解析异常可能携带原文，不传递给播放器日志。

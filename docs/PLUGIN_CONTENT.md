@@ -285,15 +285,17 @@ export function separatedStreams(
 ~~~ts
 import type { PlaybackDescriptor } from "@plugscape/sdk";
 
-export function singleKeyPlayback(url: string, key: string): PlaybackDescriptor {
+export function singleKeyPlayback(url: string, key: string, kind: "mp4" | "dash"): PlaybackDescriptor {
   return {
     url,
-    kind: "dash",
+    kind,
     drm: { type: "clearkey", keys: [{ key }] },
   };
 }
 
-const sample = singleKeyPlayback("https://example.test/movie.mpd", "00112233445566778899aabbccddeeff");
+const testKey = "00112233445566778899aabbccddeeff";
+const mp4 = singleKeyPlayback("https://example.test/movie.mp4", testKey, "mp4");
+const dash = singleKeyPlayback("https://example.test/movie.mpd", testKey, "dash");
 ~~~
 
 **多密钥**的媒体必须为每把密钥提供 `kid`，例如同一个 DASH 清单内的视频和音频使用不同密钥。每个 `key` 和 `kid` 均为 16 字节，写成 32 个十六进制字符，大小写不限。不要带 `0x`、空格或 UUID 连字符。`keys` 不能为空，大小写不同的同一个 KID 也算重复。即使只有一把密钥，只要已知 KID，就建议一起填写。
@@ -333,11 +335,20 @@ export function protectedPlayback(): PlaybackDescriptor {
 
 | 平台 | 播放条件 |
 | --- | --- |
-| Android 手机与 TV | 推荐使用带 `cenc:default_KID` 的 DASH 清单，或包含通用 PSSH 和加密采样信息的分片 MP4。需要设备支持 ClearKey，普通非分片 MP4 不能保证可用。省略 `kid` 时，首次请求须只有一个唯一 KID。同一路后续请求其他 KID 会失败。 |
+| Android 手机与 TV，非分片 MP4 | 使用 `kind: "mp4"`。宿主从 `tenc` 读取 KID，按 `senc` 记录在内存中解密，再交给 Media3 解析。不要求文件包含 PSSH。 |
+| Android 手机与 TV，DASH 与分片 MP4 | 由 Media3 和系统 MediaDrm 处理，需要设备支持 ClearKey。推荐带 `cenc:default_KID` 的 DASH 清单，或包含通用 PSSH 和加密采样信息的分片 MP4。 |
 | Windows | 随包 libmpv 使用 FFmpeg 的 MP4 或 DASH 解密选项。无 `kid` 时使用该格式的默认密钥。视频和独立音轨使用同类解复用器且密钥不同时，须分别填写 KID。 |
 | Linux 与 macOS | 取决于系统 libmpv 链接的 FFmpeg。单密钥省略 `kid` 需要 `decryption_key` 或 `cenc_decryption_key`，指定 KID 则需要支持 `decryption_keys` 或 `cenc_decryption_keys` 的版本。 |
 
-宿主只在播放会话内使用 `drm`，不会把它写入观看进度。不要把真实密钥放入 `Episode.extras`、URL、请求头、插件日志或示例仓库。开启 HTTP 调试时，插件请求的原始响应也可能包含敏感数据，请在分享日志前检查。 [Android 实现](../player/src/androidMain/kotlin/com/muedsa/plugscape/player/Media3ClearKey.kt) · [桌面实现](../player/src/jvmMain/kotlin/com/muedsa/plugscape/player/MpvClearKey.kt)
+#### Android 如何匹配密钥
+
+省略 `kid` 时，宿主把密钥绑定到该播放源遇到的第一个 KID。同一文件内的音视频共用一个 KID 时，传一把密钥即可。若首次请求包含多个 KID，或后续轨道使用其他 KID，需要传入完整的 `{ kid, key }` 列表。外置 `audio` 和切换后的备用地址各自匹配。显式提供的 KID 必须与媒体一致。AES-CTR 不校验密钥内容，如果 KID 匹配却仍出现 NAL 长度或解码错误，请核对该地址实际使用的 `key`。
+
+#### Android 非分片 MP4 的范围
+
+支持 `cenc`（AES-CTR）整样本和子样本加密，要求每条加密轨道有固定的样本描述、`tenc` 和内嵌在 `stbl` 中的 `senc`，每个样本的 IV 为 8 或 16 字节。支持 `moov` 位于文件开头或末尾。建议服务器支持 HTTP Range，以便读取尾部索引和拖动进度。暂不支持同一轨道轮换 KID、仅靠 `saio`/`saiz` 定位外部加密记录或 `cbcs`。为限制内存占用，`moov` 最大为 32 MiB，最多 16 条加密轨道，加密样本合计最多 100 万个。
+
+宿主只在播放会话内使用 `drm`，不会把它写入观看进度。不要把真实密钥放入 `Episode.extras`、URL、请求头、插件日志或示例仓库。开启 HTTP 调试时，插件请求的原始响应也可能包含敏感数据，请在分享日志前检查。 [Android 密钥匹配](../player/src/androidMain/kotlin/com/muedsa/plugscape/player/Media3ClearKey.kt) · [非分片 MP4 读取](../player/src/androidMain/kotlin/com/muedsa/plugscape/player/CencMp4DataSource.kt) · [样本索引与解密](../player/src/androidMain/kotlin/com/muedsa/plugscape/player/CencMp4Index.kt) · [桌面实现](../player/src/jvmMain/kotlin/com/muedsa/plugscape/player/MpvClearKey.kt)
 
 ### 直播与进度
 

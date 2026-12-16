@@ -1,6 +1,7 @@
 package com.muedsa.plugscape.player
 
 import android.content.Context
+import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -21,6 +22,7 @@ import androidx.media3.common.Timeline
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DecoderReuseEvaluation
@@ -279,8 +281,17 @@ class Media3PlayerController(
         // 主视频和外置音轨各自绑定入口与凭据，换源后由新工厂处理对应地址的子请求。
         val http = PlaybackHttpClient(url, headers, httpDebugEnabled)
         val dataSourceFactory = OkHttpDataSource.Factory(http).setDefaultRequestProperties(http.defaultHeaders)
-        val factory = DefaultMediaSourceFactory(Media3HttpDebugDataSource.factory(dataSourceFactory, httpDebugEnabled))
-        val mediaItem = MediaItem.Builder().setMediaId(mediaId).setUri(url).apply {
+        val upstream = Media3HttpDebugDataSource.factory(dataSourceFactory, httpDebugEnabled)
+        val uri = Uri.parse(url)
+        // 普通 MP4 的解析器会直接读取 NAL 长度，需要在此之前处理整样本加密。
+        // 和 DefaultMediaSourceFactory 一样识别扩展名，避免把 kind=other 的清单及其分片当作单个文件。
+        val source = if (drm != null && (kind == StreamKind.MP4 || kind == StreamKind.OTHER) &&
+            Util.inferContentType(uri) == C.CONTENT_TYPE_OTHER
+        ) {
+            CencMp4DataSource.factory(upstream, drm)
+        } else upstream
+        val factory = DefaultMediaSourceFactory(source)
+        val mediaItem = MediaItem.Builder().setMediaId(mediaId).setUri(uri).apply {
             if (drm != null) {
                 setDrmConfiguration(MediaItem.DrmConfiguration.Builder(C.CLEARKEY_UUID).setMultiSession(true).build())
                 factory.setDrmSessionManagerProvider { drm.sessionManager() }
