@@ -276,6 +276,69 @@ export function separatedStreams(
 
 对于单轨 fMP4，每个 URL 应包含可独立加载的初始化及索引信息。带有清单的 DASH 流使用 `kind: "dash"`。 [Android 媒体源](../player/src/androidMain/kotlin/com/muedsa/plugscape/player/PlayerSurface.android.kt) · [桌面播放器](../player/src/jvmMain/kotlin/com/muedsa/plugscape/player/MpvPlayerController.kt)
 
+### CENC 与 ClearKey
+
+当插件已获授权使用 CENC AES-CTR 的内容密钥时，在 `resolvePlay` 返回值中填写 `drm`。普通流直接省略该字段。此接口只在本地使用给定的密钥，不访问授权服务器，不处理 Widevine、PlayReady、FairPlay 或 HLS 的 AES-128 密钥请求。
+
+**单密钥**的媒体可以省略 `kid`。下面的示例使用虚构的测试值，实际开发时在取流阶段传入当前播放所需的密钥。
+
+~~~ts
+import type { PlaybackDescriptor } from "@plugscape/sdk";
+
+export function singleKeyPlayback(url: string, key: string): PlaybackDescriptor {
+  return {
+    url,
+    kind: "dash",
+    drm: { type: "clearkey", keys: [{ key }] },
+  };
+}
+
+const sample = singleKeyPlayback("https://example.test/movie.mpd", "00112233445566778899aabbccddeeff");
+~~~
+
+**多密钥**的媒体必须为每把密钥提供 `kid`，例如同一个 DASH 清单内的视频和音频使用不同密钥。每个 `key` 和 `kid` 均为 16 字节，写成 32 个十六进制字符，大小写不限。不要带 `0x`、空格或 UUID 连字符。`keys` 不能为空，大小写不同的同一个 KID 也算重复。即使只有一把密钥，只要已知 KID，就建议一起填写。
+
+主地址、每个备用地址和独立音轨各自声明完整的 `drm`。下面的主地址用一个 DASH 清单包含两条轨道，第一条备用地址用两个单独的 fMP4，第二条备用地址未加密。切到普通流时不会沿用主地址的密钥或音轨。
+
+~~~ts
+import type { ClearKey, ClearKeyDrm, PlaybackDescriptor } from "@plugscape/sdk";
+
+export function protectedPlayback(): PlaybackDescriptor {
+  const video: ClearKey = {
+    kid: "0123456789abcdef0123456789abcdef",
+    key: "00112233445566778899aabbccddeeff",
+  };
+  const audio: ClearKey = {
+    kid: "0123456789abcdef0123456789abcdea",
+    key: "112233445566778899aabbccddeeff00",
+  };
+  const drm = (...keys: ClearKey[]): ClearKeyDrm => ({ type: "clearkey", keys });
+  return {
+    url: "https://example.test/movie.mpd",
+    kind: "dash",
+    drm: drm(video, audio),
+    alternatives: [
+      {
+        id: "split", label: "分轨", url: "https://example.test/video.mp4",
+        kind: "mp4", drm: drm(video),
+        audio: { url: "https://example.test/audio.m4a", kind: "mp4", drm: drm(audio) },
+      },
+      {
+        id: "clear", label: "普通线路", url: "https://example.test/clear.mp4", kind: "mp4",
+      },
+    ],
+  };
+}
+~~~
+
+| 平台 | 播放条件 |
+| --- | --- |
+| Android 手机与 TV | 推荐使用带 `cenc:default_KID` 的 DASH 清单，或包含通用 PSSH 和加密采样信息的分片 MP4。需要设备支持 ClearKey，普通非分片 MP4 不能保证可用。省略 `kid` 时，首次请求须只有一个唯一 KID。同一路后续请求其他 KID 会失败。 |
+| Windows | 随包 libmpv 使用 FFmpeg 的 MP4 或 DASH 解密选项。无 `kid` 时使用该格式的默认密钥。视频和独立音轨使用同类解复用器且密钥不同时，须分别填写 KID。 |
+| Linux 与 macOS | 取决于系统 libmpv 链接的 FFmpeg。单密钥省略 `kid` 需要 `decryption_key` 或 `cenc_decryption_key`，指定 KID 则需要支持 `decryption_keys` 或 `cenc_decryption_keys` 的版本。 |
+
+宿主只在播放会话内使用 `drm`，不会把它写入观看进度。不要把真实密钥放入 `Episode.extras`、URL、请求头、插件日志或示例仓库。开启 HTTP 调试时，插件请求的原始响应也可能包含敏感数据，请在分享日志前检查。 [Android 实现](../player/src/androidMain/kotlin/com/muedsa/plugscape/player/Media3ClearKey.kt) · [桌面实现](../player/src/jvmMain/kotlin/com/muedsa/plugscape/player/MpvClearKey.kt)
+
 ### 直播与进度
 
 取流返回 `live: true`。播放器为直播隐藏进度条，将播放操作换成「同步直播」，并从可用的最新位置重新加载流。直播不写点播进度。如果整个作品需要禁止记录，例如持续更新的节目入口，也在详情中设 `disableProgress: true`。

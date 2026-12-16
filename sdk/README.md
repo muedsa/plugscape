@@ -89,6 +89,7 @@ export async function playlistInfo(text: string, finalUrl: string) {
 | --- | --- |
 | `init`、清单、入口、打包 | [插件开发指南](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_DEVELOPMENT.md) |
 | `home`、`getChannel`、`search`、`catalog`、详情与取流、弹幕 | [内容与播放](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_CONTENT.md) |
+| `resolvePlay` 返回 `drm`、单密钥与多密钥、备用地址和独立音轨 | [CENC 与 ClearKey](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_CONTENT.md#cenc-与-clearkey) |
 | `getPage`、`onPageEvent`、自动设置、认证与详情动作 | [设置与交互页面](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_PAGES.md) |
 | `http`、`cookies`、`ws`、`settings`、`storage`、`secrets`、`log` 和 `SourceError` | [宿主 API](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_HOST_API.md) |
 | `dom` 批量文本清洗、`json` 大整数、`codec`、`Base64` 自定义字符表、`bytes`、`compression`、`assets` | [原生数据 API](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_NATIVE_API.md) |

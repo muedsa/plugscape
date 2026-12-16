@@ -6,6 +6,7 @@ Plugscape 插件是一个 JavaScript ESM bundle，根目录的 `plugin.json` 说
 | --- | --- |
 | 生成一个能安装、搜索和播放的插件 | [从零创建插件](#从零创建插件) |
 | 提供首页、渠道、目录、搜索、详情、多线路、分轨或弹幕 | [内容与播放](PLUGIN_CONTENT.md) |
+| 给 DASH、分片 MP4 或独立音轨指定已知的播放密钥 | [CENC 与 ClearKey](PLUGIN_CONTENT.md#cenc-与-clearkey) |
 | 实现设置、表单、登录、验证码、扫码和详情按钮 | [设置与交互页面](PLUGIN_PAGES.md) |
 | 请求 HTTP、管理 Cookie、存储数据或使用 WebSocket | [宿主 API](PLUGIN_HOST_API.md) |
 | 使用原生 DOM、哈希、加解密、压缩或 Protobuf | [原生数据 API](PLUGIN_NATIVE_API.md) |

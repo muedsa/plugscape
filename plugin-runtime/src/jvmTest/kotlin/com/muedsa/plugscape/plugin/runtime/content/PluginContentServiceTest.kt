@@ -36,9 +36,72 @@ import okio.Path.Companion.toPath
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class PluginContentServiceTest {
+
+    @Test
+    fun clearKeySurvivesThePluginBridgeButInvalidPayloadsStayOutOfErrors() = runBlocking {
+        val root = Files.createTempDirectory("plugscape-clearkey").toFile()
+        val manager = DefaultPluginManager(root.resolve("data").absolutePath)
+        val service = PluginContentService(manager)
+        try {
+            val source = root.resolve("source").apply { mkdirs() }
+            source.resolve("plugin.json").writeText(
+                """
+                {
+                  "id": "com.test.clearkey", "name": "密钥测试", "version": "1.0.0",
+                  "apiVersion": "1.0", "entry": "main.js"
+                }
+                """.trimIndent(),
+            )
+            val fixture = "00112233445566778899aabbccddeeff"
+            source.resolve("main.js").writeText(
+                """
+                import { defineSource } from "@plugscape/sdk";
+                export default defineSource({
+                  init() {},
+                  search() { return { items: [] }; },
+                  resolvePlay(episode) {
+                    const key = "$fixture";
+                    const url = "https://example.test/video.mp4";
+                    const video = { key, kid: "0123456789abcdef0123456789abcdef" };
+                    const audio = { key: "112233445566778899AABBCCDDEEFF00", kid: "0123456789abcdef0123456789abcdea" };
+                    if (episode.id === "missing") return { url, drm: { keys: [video] } };
+                    if (episode.id === "bad") return { url, drm: { type: "clearkey", keys: [video] }, kind: "invalid" };
+                    return {
+                      url, kind: "mp4", drm: { type: "clearkey", keys: [{ key }] },
+                      audio: { url: "https://example.test/audio.m4a", kind: "mp4", drm: { type: "clearkey", keys: [audio] } },
+                      alternatives: [{
+                        id: "backup", label: "备用", url: "https://example.test/video.mpd", kind: "dash",
+                        drm: { type: "clearkey", keys: [video, audio] }
+                      }]
+                    };
+                  }
+                });
+                """.trimIndent(),
+            )
+            val plugin = manager.installFromDirectory(source.absolutePath)
+            val play = service.resolvePlay(plugin, Episode("valid", "正片"), null)
+            assertEquals(fixture, play.drm?.keys?.single()?.key)
+            assertNull(play.drm?.keys?.single()?.kid)
+            assertEquals("112233445566778899AABBCCDDEEFF00", play.audio?.drm?.keys?.single()?.key)
+            assertEquals(2, play.alternatives.single().drm?.keys?.size)
+            assertFalse(play.toString().contains(fixture))
+            for (id in listOf("missing", "bad")) {
+                val error = assertFailsWith<IllegalArgumentException> {
+                    service.resolvePlay(plugin, Episode(id, "无效"), null)
+                }
+                assertFalse(error.toString().contains(fixture))
+                assertNull(error.cause)
+            }
+        } finally {
+            service.close()
+            root.deleteRecursively()
+        }
+    }
 
     @Test
     fun danmakuFlagsControlStaticAndLiveCallsAndCancellationRunsCleanup() = runBlocking {

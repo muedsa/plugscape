@@ -46,6 +46,7 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -282,19 +283,24 @@ class PluginContentService(
         episode: Episode,
         lineId: String?,
         routeId: String?,
-    ): PlaybackDescriptor = call(
-        plugin = plugin,
-        method = "resolvePlay",
-        args = buildJsonArray {
-            add(json.encodeToJsonElement(episode))
-            add(
-                buildJsonObject {
-                    if (lineId != null) put("lineId", lineId)
-                    if (routeId != null) put("routeId", routeId)
-                },
-            )
-        }.toString(),
-    )
+    ): PlaybackDescriptor = try {
+        call(
+            plugin = plugin,
+            method = "resolvePlay",
+            args = buildJsonArray {
+                add(json.encodeToJsonElement(episode))
+                add(
+                    buildJsonObject {
+                        if (lineId != null) put("lineId", lineId)
+                        if (routeId != null) put("routeId", routeId)
+                    },
+                )
+            }.toString(),
+        )
+    } catch (_: SerializationException) {
+        // 详情页会展示异常消息。解码错误可能包含带密钥的原始 JSON，不将原文或异常链带出取流边界。
+        throw IllegalArgumentException("插件返回的播放地址或密钥配置格式错误")
+    }
 
     override suspend fun danmaku(plugin: InstalledPlugin, episode: Episode): List<DanmakuComment> =
         withContext(Dispatchers.IO) {

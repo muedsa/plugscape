@@ -1,6 +1,21 @@
 /** 播放流类别，由宿主按平台交给相应播放器。 */
 export type StreamKind = "hls" | "dash" | "mp4" | "flv" | "other";
 
+/** CENC AES-CTR 的一把内容密钥。两个字段均为 32 个十六进制字符，大小写不限，不带前缀或连字符。 */
+export interface ClearKey {
+  /** 媒体中的密钥 ID。只有一个密钥且整路流只使用它时可以省略。 */
+  kid?: string;
+  /** 已获授权的 128 位内容密钥。只在取流时提供，不要放入剧集、请求头或日志。 */
+  key: string;
+}
+
+/** 本地 ClearKey 播放配置。宿主不会向媒体清单中的授权服务请求密钥。 */
+export interface ClearKeyDrm {
+  type: "clearkey";
+  /** 至少一项。多密钥必须逐项指定不同的 kid，音视频分轨时建议始终指定。 */
+  keys: ClearKey[];
+}
+
 /** 播放时间轴上的可跳过片段，例如片头或片尾。 */
 export interface SkipSegment {
   /** 相对于媒体起点的起始位置，单位为毫秒。 */
@@ -28,6 +43,8 @@ export interface ExternalAudio {
   kind?: StreamKind;
   /** 音频请求使用的完整请求头，省略时使用空请求头。 */
   headers?: Record<string, string>;
+  /** 独立音轨自己的密钥配置，省略时不继承视频配置。 */
+  drm?: ClearKeyDrm;
 }
 
 /** 播放页可切换的备用媒体地址，使用和主地址相同的时间轴。 */
@@ -42,6 +59,8 @@ export interface Alternative {
   headers?: Record<string, string>;
   /** 此备用地址对应的独立音轨。省略时从本地址读取内置音轨。 */
   audio?: ExternalAudio;
+  /** 只对本备用地址生效，省略时不继承主地址的密钥。 */
+  drm?: ClearKeyDrm;
 }
 
 /**
@@ -67,6 +86,8 @@ export interface PlaybackDescriptor {
   alternatives?: Alternative[];
   /** 此主地址对应的独立音轨。播放器会同步载入视频和音频。 */
   audio?: ExternalAudio;
+  /** 主地址的 CENC 配置。建议明确填写 kind 为 dash 或 mp4。 */
+  drm?: ClearKeyDrm;
 }
 
 /** 一条与视频时间轴对齐的弹幕。 */

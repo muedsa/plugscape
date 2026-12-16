@@ -1,5 +1,6 @@
 package com.muedsa.plugscape.plugin.api
 
+import kotlinx.serialization.Required
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -180,12 +181,52 @@ data class SubtitleTrack(
     val headers: Map<String, String> = emptyMap(),
 )
 
-/** 独立音轨与其对应的视频使用同一时间轴，并携带自己的请求头。 */
+/** CENC 的标识和内容密钥均为 16 字节。只允许 ASCII 十六进制，避免原生选项混入分隔符。 */
+private fun String.isClearKeyHex(): Boolean =
+    length == 32 && all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+
+@Serializable
+data class ClearKey(
+    val key: String,
+    val kid: String? = null,
+) {
+    init {
+        require(key.isClearKeyHex()) { "ClearKey 的 key 必须为 32 个十六进制字符" }
+        require(kid == null || kid.isClearKeyHex()) { "ClearKey 的 kid 必须为 32 个十六进制字符" }
+    }
+
+    // 播放描述、备用地址等外层数据类的自动 toString 也不能展开密钥。
+    override fun toString(): String = "ClearKey(已隐藏)"
+}
+
+/** 每个媒体源独立声明。Kotlin 调用方可以使用默认类型，插件 JSON 必须显式声明协议。 */
+@Serializable
+data class ClearKeyDrm(
+    val keys: List<ClearKey>,
+    @Required val type: String = "clearkey",
+) {
+    init {
+        require(type == "clearkey") { "仅支持 clearkey 类型的播放密钥" }
+        require(keys.isNotEmpty()) { "ClearKey 至少需要一把密钥" }
+        if (keys.size > 1) {
+            val ids = mutableSetOf<String>()
+            for (entry in keys) {
+                val kid = requireNotNull(entry.kid) { "ClearKey 有多把密钥时必须逐项提供 kid" }
+                require(ids.add(kid.lowercase())) { "ClearKey 的 kid 不能重复" }
+            }
+        }
+    }
+
+    override fun toString(): String = "ClearKeyDrm(密钥数量=${keys.size})"
+}
+
+/** 独立音轨与其对应的视频使用同一时间轴，分别声明请求头和密钥。 */
 @Serializable
 data class ExternalAudio(
     val url: String,
     val kind: StreamKind = StreamKind.OTHER,
     val headers: Map<String, String> = emptyMap(),
+    val drm: ClearKeyDrm? = null,
 )
 
 /** 同一剧集的备用播放组合，可为这个地址指定对应的音轨。 */
@@ -197,6 +238,7 @@ data class PlaybackAlternative(
     val kind: StreamKind,
     val headers: Map<String, String> = emptyMap(),
     val audio: ExternalAudio? = null,
+    val drm: ClearKeyDrm? = null,
 )
 
 /** 插件声明的流格式，用于向宿主提供播放来源提示。 */
@@ -226,6 +268,7 @@ enum class StreamKind {
  * @property skipSegments 插件建议的跳过区间，具体支持由播放器和界面决定。
  * @property alternatives 播放页内可选择的备用地址，切换后仍按原剧集记录观看进度。
  * @property audio 主地址对应的独立音轨，随视频一起载入和释放。
+ * @property drm 只用于当前主地址的本地解密，不随进度保存。
  */
 @Serializable
 data class PlaybackDescriptor(
@@ -239,4 +282,5 @@ data class PlaybackDescriptor(
     val subtitles: List<SubtitleTrack> = emptyList(),
     val alternatives: List<PlaybackAlternative> = emptyList(),
     val audio: ExternalAudio? = null,
+    val drm: ClearKeyDrm? = null,
 )

@@ -34,6 +34,7 @@ import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.ui.PlayerView
 import com.muedsa.plugscape.core.httpOriginForLog
 import com.muedsa.plugscape.core.logFailure
+import com.muedsa.plugscape.plugin.api.ClearKeyDrm
 import com.muedsa.plugscape.plugin.api.PlaybackDescriptor
 import com.muedsa.plugscape.plugin.api.StreamKind
 import kotlinx.coroutines.CoroutineScope
@@ -118,6 +119,8 @@ class Media3PlayerController(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val keyError = generateSequence<Throwable>(error) { it.cause }.take(8)
+                    .filterIsInstance<ClearKeyRequestException>().firstOrNull()
                 logFailure("Player/Media3", error) {
                     val origin = player.currentMediaItem?.localConfiguration?.uri?.toString()?.let(::httpOriginForLog)
                     val status = generateSequence<Throwable>(error) { it.cause }.take(8)
@@ -144,7 +147,7 @@ class Media3PlayerController(
                         playing = false,
                         buffering = false,
                         ready = false,
-                        error = error.message ?: "视频播放失败",
+                        error = keyError?.message ?: error.message ?: "视频播放失败",
                         playWhenReady = player.playWhenReady,
                         recovery = recovery,
                     )
@@ -240,13 +243,13 @@ class Media3PlayerController(
     override suspend fun load(descriptor: PlaybackDescriptor, playWhenReady: Boolean) {
         val mediaId = (++loadSequence).toString()
         _mediaInfo.value = PlaybackMediaInfo()
-        val videoSource = mediaSource(mediaId, descriptor.url, descriptor.kind, descriptor.headers)
+        val videoSource = mediaSource(mediaId, descriptor.url, descriptor.kind, descriptor.headers, descriptor.drm)
         val audio = descriptor.audio
         requiresExternalAudio = audio != null
         val source = if (audio == null) {
             videoSource
         } else {
-            val audioSource = mediaSource("$mediaId-audio", audio.url, audio.kind, audio.headers)
+            val audioSource = mediaSource("$mediaId-audio", audio.url, audio.kind, audio.headers, audio.drm)
             // 组合共用视频时间轴。明确选择外置音轨，避免主地址自带音轨时被 Media3 自动选中。
             MergingMediaSource(
                 FilteringMediaSource(videoSource, C.TRACK_TYPE_VIDEO),
@@ -266,11 +269,22 @@ class Media3PlayerController(
         player.prepare()
     }
 
-    private fun mediaSource(mediaId: String, url: String, kind: StreamKind, headers: Map<String, String>): MediaSource {
+    private fun mediaSource(
+        mediaId: String,
+        url: String,
+        kind: StreamKind,
+        headers: Map<String, String>,
+        drm: ClearKeyDrm?,
+    ): MediaSource {
         // 主视频和外置音轨各自绑定入口与凭据，换源后由新工厂处理对应地址的子请求。
         val http = PlaybackHttpClient(url, headers, httpDebugEnabled)
         val dataSourceFactory = OkHttpDataSource.Factory(http).setDefaultRequestProperties(http.defaultHeaders)
+        val factory = DefaultMediaSourceFactory(Media3HttpDebugDataSource.factory(dataSourceFactory, httpDebugEnabled))
         val mediaItem = MediaItem.Builder().setMediaId(mediaId).setUri(url).apply {
+            if (drm != null) {
+                setDrmConfiguration(MediaItem.DrmConfiguration.Builder(C.CLEARKEY_UUID).setMultiSession(true).build())
+                factory.setDrmSessionManagerProvider { drm.sessionManager() }
+            }
             // 签名链接可能没有文件扩展名，显式标明 HLS 和 DASH 清单类型。
             when (kind) {
                 StreamKind.HLS -> setMimeType(MimeTypes.APPLICATION_M3U8)
@@ -278,8 +292,7 @@ class Media3PlayerController(
                 else -> Unit
             }
         }.build()
-        return DefaultMediaSourceFactory(Media3HttpDebugDataSource.factory(dataSourceFactory, httpDebugEnabled))
-            .createMediaSource(mediaItem)
+        return factory.createMediaSource(mediaItem)
     }
 
     override fun play() {

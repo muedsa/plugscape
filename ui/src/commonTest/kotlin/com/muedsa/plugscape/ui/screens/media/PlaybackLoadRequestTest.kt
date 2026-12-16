@@ -2,6 +2,8 @@ package com.muedsa.plugscape.ui.screens.media
 
 import com.muedsa.plugscape.player.PlaybackRecovery
 import com.muedsa.plugscape.player.PlayerState
+import com.muedsa.plugscape.plugin.api.ClearKey
+import com.muedsa.plugscape.plugin.api.ClearKeyDrm
 import com.muedsa.plugscape.plugin.api.ExternalAudio
 import com.muedsa.plugscape.plugin.api.PlaybackAlternative
 import com.muedsa.plugscape.plugin.api.PlaybackDescriptor
@@ -13,6 +15,27 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class PlaybackLoadRequestTest {
+
+    @Test
+    fun switchingAndRetryingUseOnlyTheSelectedVideoAndAudioKeys() {
+        fun drm(digit: String) = ClearKeyDrm(listOf(ClearKey(digit.repeat(32))))
+        val first = primary.copy(drm = drm("1"), audio = primary.audio?.copy(drm = drm("2")))
+        val second = alternative.copy(drm = drm("3"), audio = alternative.audio?.copy(drm = drm("4")))
+        val request = PlaybackLoadRequest(startPositionMs = 0L, addressIndex = 1)
+        val switched = request.descriptor(first, second)
+        assertEquals(drm("3"), switched.drm)
+        assertEquals(drm("4"), switched.audio?.drm)
+        val retried = request.reconnect(PlayerState(positionMs = 12L), 12L).descriptor(first, second)
+        assertEquals(switched.drm, retried.drm)
+        assertEquals(switched.audio?.drm, retried.audio?.drm)
+
+        val clear = request.descriptor(first, alternative)
+        assertNull(clear.drm)
+        assertNull(clear.audio?.drm)
+        val returned = request.descriptor(first, null)
+        assertEquals(drm("1"), returned.drm)
+        assertEquals(drm("2"), returned.audio?.drm)
+    }
 
     @Test
     fun changesAddressAndPreservesPositionAndPlaybackState() {

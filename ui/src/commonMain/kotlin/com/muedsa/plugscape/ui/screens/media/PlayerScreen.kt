@@ -1026,6 +1026,8 @@ internal data class PlaybackLoadRequest(
         headers = alternative?.headers ?: primary.headers,
         // 备用地址可能自带内置音轨。切换时用该组合声明的音轨，包括显式清空的情况。
         audio = if (alternative == null) primary.audio else alternative.audio,
+        // 备用地址没有声明 DRM 时就是普通流，不能回退到主地址的密钥。
+        drm = if (alternative == null) primary.drm else alternative.drm,
         startPositionMs = startPositionMs,
     )
 }

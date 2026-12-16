@@ -255,6 +255,11 @@ internal class MpvPlayerController(
                 }
             }
         }
+        // FFmpeg 找不到 KID 时可能只返回 EOF，容器仍有宽高和编码信息。等本批属性事件处理完，
+        // 再根据视频输出是否真的建立过判断，避免自动退出播放页并把解码失败记成已看完。
+        if (next.ended && active.clearKeyVideo && !active.videoOutputSeen && nextInfo.video.codec != null) {
+            throw MpvUnavailable("加密视频未能解码，请检查 ClearKey 密钥、KID 和 FFmpeg 版本")
+        }
         val buffering = (!active.fileLoaded || active.waitingForCache || active.seeking) && !next.ended
         _state.value = next.copy(
             playing = active.fileLoaded && !active.paused && !next.ended,
@@ -322,6 +327,7 @@ private enum class MpvProperty(val propertyName: String, val format: Int) {
     EOF("eof-reached", 3),
     WIDTH("dwidth", 4),
     HEIGHT("dheight", 4),
+    VIDEO_OUTPUT("vo-configured", 3),
 }
 
 private class MpvPlaybackSession(
@@ -332,6 +338,7 @@ private class MpvPlaybackSession(
     private val shadersActive: Boolean,
     private val relays: List<PlaybackHttpRelay>,
     private val requiresExternalAudio: Boolean,
+    val clearKeyVideo: Boolean,
     val httpStream: Boolean,
     val playUrl: String,
     var paused: Boolean,
@@ -340,6 +347,8 @@ private class MpvPlaybackSession(
     var prepared = false
     var waitingForCache = false
     var seeking = false
+    var videoOutputSeen = false
+        private set
     private var videoWidth = 0
     private var videoHeight = 0
     private var target: MpvRenderTarget? = null
@@ -390,6 +399,11 @@ private class MpvPlaybackSession(
             }
             MpvProperty.HEIGHT -> {
                 videoHeight = data?.getLong(0)?.toInt() ?: 0
+                current
+            }
+            MpvProperty.VIDEO_OUTPUT -> {
+                // 关闭输出、跳转和切换画质都可能暂时变为 false，仅在创建新播放会话时清零。
+                if (data?.getInt(0) == 1) videoOutputSeen = true
                 current
             }
         }
@@ -459,6 +473,7 @@ private class MpvPlaybackSession(
             var context: Pointer? = null
             var openGl: MpvOpenGlRenderer? = null
             try {
+                val clearKeyOptions = descriptor.mpvClearKeyOptions()
                 val videoUrl = playbackUrl(descriptor)
                 val audio = descriptor.audio
                 val audioUrl = audio?.let { playbackUrl(PlaybackDescriptor(it.url, it.kind, it.headers)) }
@@ -475,6 +490,11 @@ private class MpvPlaybackSession(
                 for ((name, value) in options) {
                     api.checkStatus(api.mpv_set_option_string(player, name, value), "配置 $name")
                 }
+                if (clearKeyOptions != null) {
+                    // 设置在本次播放独占的原生句柄上。错误提示只含操作名，绝不输出选项值。
+                    val status = api.mpv_set_option_string(player, "demuxer-lavf-o", clearKeyOptions)
+                    if (status < 0) throw MpvUnavailable("当前 libmpv 无法设置 CENC 解密选项")
+                }
                 audioUrl?.let { api.setAudioFile(player, it) }
                 if (descriptor.startPositionMs > 0 && !descriptor.live) {
                     val position = (descriptor.startPositionMs / 1000.0).toString()
@@ -482,6 +502,7 @@ private class MpvPlaybackSession(
                 }
                 api.checkStatus(api.mpv_initialize(player), "初始化 mpv")
                 for (property in MpvProperty.entries) {
+                    if (property == MpvProperty.VIDEO_OUTPUT && descriptor.drm == null) continue
                     val id = property.ordinal + 1L
                     val status = api.mpv_observe_property(player, id, property.propertyName, property.format)
                     api.checkStatus(status, "观察 ${property.propertyName}")
@@ -517,6 +538,7 @@ private class MpvPlaybackSession(
                 return MpvPlaybackSession(
                     api, player, renderContext, openGl, shadersActive, relays,
                     requiresExternalAudio = audioUrl != null,
+                    clearKeyVideo = descriptor.drm != null,
                     httpStream = descriptor.url.isHttpStream() || audio?.url?.isHttpStream() == true,
                     playUrl = videoUrl,
                     paused = !playWhenReady,
