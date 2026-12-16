@@ -1,0 +1,33 @@
+Plugscape Windows x64 HEIC 图片解码组件
+
+windows-x64.zip 仅包含下列两个动态库，由上游发布的源码直接构建，未修改源码。
+Plugscape 通过 JNA 动态加载这两个库。可以退出应用后，在资源目录的 heif 子目录中
+替换为兼容的 x64 DLL。下列源码链接、构建参数和 licenses 目录中的授权文本随应用分发。
+
+heif.dll
+  libheif 1.23.7，LGPL-3.0-or-later
+  Copyright (c) Dirk Farin 及其他 libheif 贡献者
+  源码 https://github.com/strukturag/libheif/releases/download/v1.23.7/libheif-1.23.7.tar.gz
+  源码 SHA-256 f7483e818503ea6224c8863e4a56ac02c7089021a98472c811c12aa19faf2475
+  DLL SHA-256 02b2228d11eff502667a0325628d2a8516d74d027bf22dd4f039ff74c4c9a3da
+  授权文本 licenses/libheif-COPYING.txt
+
+libde265.dll
+  libde265 1.1.3，LGPL-3.0-or-later
+  Copyright (c) struktur AG、Dirk Farin 及其他 libde265 贡献者
+  源码 https://github.com/strukturag/libde265/releases/download/v1.1.3/libde265-1.1.3.tar.gz
+  源码 SHA-256 554228bd17788c99a7e63b37ab5634722190e6e2bf60c1dcb01cef328e133905
+  DLL SHA-256 6db58402251dd9be8c6691ec75d5c9af9b85030a2e34e540443a819797cb7844
+  作者和授权文本 licenses/libde265-AUTHORS.txt、licenses/libde265-COPYING.txt
+
+重建方法（PowerShell，Visual Studio 2022、MSVC 19.41、Windows SDK 10.0.26100、CMake 3.29）
+
+将两个源码包解压到同一工作目录，按顺序执行以下命令。ENABLE_DECODER 控制的是
+libde265 的示例程序。libheif 直接链接 libde265，关闭运行时插件加载。
+
+  $prefix = Join-Path $PWD 'install'
+  cmake -S libde265-1.1.3 -B de-build -G "Visual Studio 17 2022" -A x64 "-DCMAKE_INSTALL_PREFIX=$prefix" -DBUILD_SHARED_LIBS=ON -DENABLE_DECODER=OFF -DENABLE_SDL=OFF -DENABLE_ENCODER=OFF
+  cmake --build de-build --config Release --target INSTALL --parallel 4
+  cmake -S libheif-1.23.7 -B heif-build -G "Visual Studio 17 2022" -A x64 "-DCMAKE_INSTALL_PREFIX=$prefix" "-DCMAKE_PREFIX_PATH=$prefix" -DBUILD_SHARED_LIBS=ON -DWITH_EXAMPLES=OFF -DWITH_GDK_PIXBUF=OFF -DBUILD_TESTING=OFF -DBUILD_DOCUMENTATION=OFF -DENABLE_PLUGIN_LOADING=OFF -DWITH_LIBDE265=ON -DWITH_LIBDE265_PLUGIN=OFF -DWITH_X265=OFF -DWITH_X264=OFF -DWITH_OpenH264_DECODER=OFF -DWITH_AOM_DECODER=OFF -DWITH_AOM_ENCODER=OFF -DWITH_LIBSHARPYUV=OFF -DENABLE_PARALLEL_TILE_DECODING=OFF
+  cmake --build heif-build --config Release --target INSTALL --parallel 4
+  Compress-Archive -LiteralPath "$prefix/bin/heif.dll","$prefix/bin/libde265.dll" -DestinationPath windows-x64.zip

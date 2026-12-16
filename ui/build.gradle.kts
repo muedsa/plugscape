@@ -47,6 +47,8 @@ kotlin {
             // 桌面图片请求复用插件运行时使用的 Ktor Java 引擎。
             implementation(libs.coil.networkKtor)
             implementation(libs.ktor.client.java)
+            // 仅在桌面端通过 JNA 调用 libheif，Android 沿用系统图片解码器。
+            implementation(libs.jna.core)
             implementation(libs.zxing.core)
         }
         commonMain.dependencies {
@@ -72,4 +74,16 @@ kotlin {
 
 compose.resources {
     packageOfResClass = "com.muedsa.plugscape.ui.resources"
+}
+
+// Windows 的解码回归测试直接使用分发包中的 DLL，无需先构建桌面应用，也不依赖 PATH。
+if (System.getProperty("os.name").startsWith("Windows", ignoreCase = true)) {
+    val testResources = tasks.named<ProcessResources>("jvmTestProcessResources") {
+        from(zipTree(rootProject.layout.projectDirectory.file("desktopApp/packaging/heif/windows-x64.zip"))) {
+            into("heif")
+        }
+    }
+    tasks.named<Test>("jvmTest") {
+        systemProperty("compose.application.resources.dir", testResources.get().destinationDir.absolutePath)
+    }
 }

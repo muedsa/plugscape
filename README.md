@@ -61,6 +61,21 @@ Plugscape 桌面版使用 libmpv 播放视频，要求客户端 ABI 2（mpv 0.35
 Anime4K_Clamp_Highlights.glsl;Anime4K_Restore_CNN_M.glsl;Anime4K_Upscale_CNN_x2_M.glsl;Anime4K_AutoDownscalePre_x2.glsl;Anime4K_AutoDownscalePre_x4.glsl;Anime4K_Upscale_CNN_x2_S.glsl
 ~~~
 
+## HEIC 封面和背景图
+
+插件可以直接返回图片地址和请求头。桌面端根据文件头识别 HEIC 并显示静态主图，地址无需包含 `.heic` 后缀。为限制解码时的内存占用，桌面端只处理不超过 16 MiB、主图不超过 16,777,216 像素的 HEIC 文件。
+
+| 平台 | 如何启用 HEIC |
+| --- | --- |
+| Windows x64 | 应用已附带 `heif.dll` 和 `libde265.dll`，无需安装系统图片扩展。 |
+| Debian 12 | 运行 `sudo apt install libheif1`。 |
+| Ubuntu 24.04 | 运行 `sudo apt install libheif1 libheif-plugin-libde265`。 |
+| Fedora | 启用 RPM Fusion Free 后运行 `sudo dnf install libheif libheif-freeworld`。 |
+| macOS | 用与 Plugscape 同架构的 Homebrew 运行 `brew install libheif`。 |
+| Android 手机和 TV | 使用系统图片解码器。Android 8.0 及以上通常支持 HEIC，具体取决于设备。Android 7.x 不保证支持。 |
+
+其他 Linux 发行版请安装提供 `libheif.so.1` 的包及 HEVC 解码后端，建议使用 libheif 1.15.1 或更新的 1.x 版本。安装后重启 Plugscape。缺少这一依赖只影响 HEIC 图片，其他格式的封面和视频播放可继续使用。需要兼容旧 Android 设备时，插件可优先选择 JPEG 或 WebP 地址。
+
 ## 试用 Simple 插件
 
 从仓库里的 TypeScript 示例构建 ZIP，在应用中打开「插件源 → 安装插件」导入。安装后可以从「插件源」进入示例首页，也可以在应用首页点击「管理渠道」订阅示例栏目。双线路作品可用来验证续播，播放页的「播放地址」可用来验证主备流切换。 [Simple 打包和安装步骤](docs/PLUGIN_INSTALL.md#打包并安装-simple)
@@ -77,6 +92,7 @@ Windows 日志位于 `%APPDATA%\Plugscape\logs`，Linux 和 macOS 位于 `~/.plu
 | Node.js 24、pnpm 12.4.2 | 构建 SDK、测试工具和示例插件 |
 | Android SDK API 37 | 构建手机与 TV 共用的 APK。应用的最低 Android API 为 24 |
 | libmpv | 桌面播放依赖。 [各平台安装方法](#桌面端播放依赖) |
+| libheif | 桌面端显示 HEIC 图片时使用。 [各平台安装方法](#heic-封面和背景图) |
 
 可以通过 Android Studio 的 SDK Manager 安装 Android SDK。用 `ANDROID_HOME` 指定 SDK 目录，或在仓库根目录的本地 `local.properties` 中设置 `sdk.dir`。
 
@@ -122,7 +138,7 @@ bash ./gradlew :androidApp:assembleDebug
 
 调试 APK 位于 `androidApp/build/outputs/apk/debug/`，文件名为 `plugscape-<版本号>-debug.apk`。调试密钥由 Android Gradle Plugin 管理。构建 Release 时，在仓库根目录的 `keystore.properties` 中填写 `muedsa.signingConfig.` 前缀下的 `storeFile`、`storePassword`、`keyAlias` 和 `keyPassword`。`storeFile` 的相对路径以 `androidApp/` 为基准。
 
-Windows 可用以下命令生成 x64 桌面分发目录。Gradle 自动从仓库内的原生库归档准备播放资源。首次下载 WiX 时使用该参数关闭 Gradle 配置缓存。
+Windows 可用以下命令生成 x64 桌面分发目录。Gradle 自动从仓库内的原生库归档准备视频播放和 HEIC 图片解码所需的 DLL 及许可文件。首次下载 WiX 时使用该参数关闭 Gradle 配置缓存。
 
 ~~~powershell
 .\gradlew.bat :desktopApp:createDistributable --no-configuration-cache
@@ -168,4 +184,4 @@ pnpm run typecheck
 
 ## 许可证
 
-Plugscape 采用 GNU General Public License v3.0（`GPL-3.0-only`）。弹幕渲染库 tdanmaku 使用 GPLv3。Windows 桌面包附带 libmpv 的 LGPL 构建及 Vulkan loader 的许可文件。 [项目许可证](LICENSE) · [tdanmaku 源码和重建方法](docs/DESIGN.md#弹幕依赖的来源与构建) · [Windows 原生库来源与许可](desktopApp/packaging/mpv/NOTICE.txt)
+Plugscape 采用 GNU General Public License v3.0（`GPL-3.0-only`）。弹幕渲染库 tdanmaku 使用 GPLv3。Windows 桌面包附带 libmpv 的 LGPL 构建、Vulkan loader、libheif 和 libde265 及其许可文件。 [项目许可证](LICENSE) · [tdanmaku 源码和重建方法](docs/DESIGN.md#弹幕依赖的来源与构建) · [Windows 播放组件来源与许可](desktopApp/packaging/mpv/NOTICE.txt) · [HEIC 解码库来源、许可与重建方法](desktopApp/packaging/heif/NOTICE.txt)

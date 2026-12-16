@@ -72,9 +72,17 @@ if (isWindows) {
         }
         into(desktopResources.map { it.dir("windows-x64/mpv") })
     }
+    val heifResources = tasks.register<Sync>("prepareWindowsHeifResources") {
+        // 保持解码器和播放组件各自的 DLL 搜索目录，更新其中一组时不会覆盖另一组。
+        from(zipTree(layout.projectDirectory.file("packaging/heif/windows-x64.zip")))
+        from("packaging/heif") {
+            include("NOTICE.txt", "licenses/**")
+        }
+        into(desktopResources.map { it.dir("windows-x64/heif") })
+    }
     // Compose 为开发运行、应用目录和安装包使用同一个资源准备任务。
     tasks.matching { it.name == "prepareAppResources" }.configureEach {
-        dependsOn(mpvResources)
+        dependsOn(mpvResources, heifResources)
     }
 }
 
@@ -96,7 +104,7 @@ compose.desktop {
     application {
         mainClass = "com.muedsa.plugscape.MainKt"
 
-        // JNA 通过反射绑定 libmpv 的结构体和回调，桌面 Release 保留完整依赖。
+        // JNA 通过反射绑定 libmpv 和 libheif 的结构体与函数，桌面 Release 保留完整依赖。
         buildTypes.release.proguard.isEnabled.set(false)
 
         jvmArgs += listOf(

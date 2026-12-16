@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import coil3.ImageLoader
+import coil3.PlatformContext
 import coil3.annotation.ExperimentalCoilApi
 import coil3.compose.LocalPlatformContext
 import coil3.network.ktor3.KtorNetworkFetcherFactory
@@ -19,7 +20,6 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.Url
 import io.ktor.util.AttributeKey
 
-@OptIn(ExperimentalCoilApi::class)
 @Composable
 internal actual fun rememberAppImageLoader(httpDebugLogging: Boolean): ImageLoader {
     val context = LocalPlatformContext.current
@@ -27,10 +27,7 @@ internal actual fun rememberAppImageLoader(httpDebugLogging: Boolean): ImageLoad
     // 图片加载器及连接池随应用组合销毁。切换调试开关时复用原来的缓存。
     val client = remember(context) { createDesktopImageHttpClient { enabled } }
     val loader = remember(context, client) {
-        ImageLoader.Builder(context)
-            .components { add(KtorNetworkFetcherFactory(client)) }
-            .logMediaImages { enabled }
-            .build()
+        createDesktopImageLoader(context, client) { enabled }
     }
     DisposableEffect(loader, client) {
         onDispose {
@@ -40,6 +37,19 @@ internal actual fun rememberAppImageLoader(httpDebugLogging: Boolean): ImageLoad
     }
     return loader
 }
+
+@OptIn(ExperimentalCoilApi::class)
+internal fun createDesktopImageLoader(
+    context: PlatformContext,
+    client: HttpClient,
+    debugEnabled: () -> Boolean,
+): ImageLoader = ImageLoader.Builder(context)
+    .components {
+        add(KtorNetworkFetcherFactory(client))
+        add(DesktopHeifDecoder.Factory)
+    }
+    .logMediaImages(debugEnabled)
+    .build()
 
 internal fun createDesktopImageHttpClient(debugEnabled: () -> Boolean): HttpClient = HttpClient(Java) {
     install(ImageRedirectCookies)
