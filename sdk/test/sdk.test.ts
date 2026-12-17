@@ -110,6 +110,25 @@ describe("sdk bridge", () => {
     expect(response.json).toEqual({ ok: true });
   });
 
+  it("按请求传递字节上限，结构化正文和 DOM 查询也保留该选项", async () => {
+    const url = "https://example.test/item";
+    const calls: unknown[] = [];
+    globals.__plugscape_call = (method: string, [target, options]: unknown[]) => {
+      calls.push([method, target, options]);
+      return { value: { status: 200, text: "", document: null } };
+    };
+    await http.fetch(url, { method: "POST", body: { kind: "json", value: {} }, maxResponseBytes: 256 });
+    await http.fetchDom(url, { request: { maxResponseBytes: 512 } });
+    await http.fetch(url);
+    expect(calls).toEqual([
+      ["http.fetch", url, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", maxResponseBytes: 256,
+      }],
+      ["http.fetchDom", url, { maxResponseBytes: 512 }],
+      ["http.fetch", url, {}],
+    ]);
+  });
+
   it("maps a host error envelope to SourceError", async () => {
     globals.__plugscape_call = async () =>
       JSON.stringify({

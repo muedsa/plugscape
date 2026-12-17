@@ -4,7 +4,7 @@ import {
   type MockNativeHandlers, type MockWebSocketFactory,
 } from "./native.js";
 import { parseJson } from "./processing.js";
-import { checkBridgeBudget } from "./binary.js";
+import { checkBridgeBudget, integerArg } from "./binary.js";
 
 export type { MockNativeHandlers, MockWebSocket, MockWebSocketEvent, MockWebSocketFactory } from "./native.js";
 
@@ -17,6 +17,8 @@ export interface MockRequest {
   redirect: NonNullable<HttpRequestInit["redirect"]>;
   /** SDK 请求的响应模式，直接读取 DOM 的请求为 `dom`。 */
   responseType: NonNullable<HttpRequestInit["responseType"]> | "dom";
+  /** 本次请求实际使用的正文上限，插件未指定时为 8 MiB。 */
+  maxResponseBytes: number;
   ipFamily: NonNullable<HttpRequestInit["ipFamily"]>;
 }
 
@@ -154,6 +156,7 @@ export function createMockHost(options: MockHostOptions = {}): MockHost {
 
   async function request(method: string, args: readonly unknown[]): Promise<unknown> {
     const init = (args[1] ?? {}) as HttpRequestInit;
+    const maxResponseBytes = integerArg(init.maxResponseBytes ?? MAX_BYTES, 1, MAX_BYTES);
     const url = String(args[0]);
     const headers = { ...init.headers };
     const explicitKey = Object.keys(headers).find((name) => name.toLowerCase() === "cookie") ?? "Cookie";
@@ -165,15 +168,11 @@ export function createMockHost(options: MockHostOptions = {}): MockHost {
     const input: MockRequest = {
       method: (init.method ?? "GET").toUpperCase(), url, headers,
       body: init.body instanceof Uint8Array ? new Uint8Array(init.body) : typeof init.body === "string" ? init.body : undefined,
-      redirect: init.redirect ?? "follow", responseType, ipFamily: init.ipFamily ?? "auto",
+      redirect: init.redirect ?? "follow", responseType, maxResponseBytes, ipFamily: init.ipFamily ?? "auto",
     };
     requests.push(input);
     if (!httpHandler) throw new SourceError("NETWORK", `mock host has no http handler for ${url}`);
     const response = await httpHandler(input);
-    const raw = response.body ?? response.text ?? (JSON.stringify(response.json) ?? "");
-    const data = typeof raw === "string" ? Buffer.from(raw, "utf8") : Buffer.from(raw);
-    if (data.length > MAX_BYTES) throw new SourceError("PARSE", `response body exceeds ${MAX_BYTES} bytes`);
-
     const entries = Object.entries(response.headers ?? {}).map(([name, value]) =>
       [name, typeof value === "string" ? [value] : [...value]] as const,
     );
@@ -200,6 +199,16 @@ export function createMockHost(options: MockHostOptions = {}): MockHost {
         if (!(cause instanceof SourceError)) throw cause;
       }
     }
+    // HEAD 和 304 只返回元数据，此时 Content-Length 可以是整个视频的大小。
+    // 其他响应同时检查声明长度和实际字节数，避免按字符串长度计数或先解析超限的 JSON、DOM。
+    const noBody = input.method === "HEAD" || metadata.status === 304;
+    const declaredLength = headerValues["content-length"]?.[0];
+    const raw = noBody ? "" : response.body ?? response.text ?? (JSON.stringify(response.json) ?? "");
+    if ((!noBody && declaredLength != null && Number(declaredLength) > maxResponseBytes)
+      || Buffer.byteLength(raw) > maxResponseBytes) {
+      throw new SourceError("PARSE", `response body exceeds ${maxResponseBytes} bytes`);
+    }
+    const data = typeof raw === "string" ? Buffer.from(raw, "utf8") : Buffer.from(raw);
     if (responseType === "bytes") return { ...metadata, bytes: new Uint8Array(data) };
     const declared = /charset\s*=\s*"?([^";\s]+)/i.exec(headerValues["content-type"]?.[0] ?? "")?.[1];
     if (responseType === "dom") {

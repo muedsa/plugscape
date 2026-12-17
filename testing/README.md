@@ -145,6 +145,36 @@ HTTP 处理器可以同步或异步返回响应，省略状态码时使用 200�
 
 建议分别覆盖正常数据、空结果、错误响应和插件状态变更。按你的插件功能补充清单校验、分页游标、播放线路、登录重试或实时连接。Node.js 测试用于确认插件契约与业务逻辑，真机测试用于确认宿主权限、页面交互和播放器行为。 [插件开发指南](../docs/PLUGIN_DEVELOPMENT.md)
 
+### 测试 Range 与响应上限
+
+模拟宿主会在 `request.maxResponseBytes` 中提供本次请求的有效上限，默认 8 MiB。可以用同一个地址分别模拟返回一个字节和忽略 Range 的情况。模拟响应无需生成完整视频，只要声明超限的 `Content-Length` 即可。HEAD 和 304 响应只读取元数据。
+
+~~~ts
+import { http } from "@plugscape/sdk";
+import { createMockHost } from "@plugscape/testing";
+import { expect, it } from "vitest";
+
+it("只读取视频的第一个字节，拒绝超限的完整响应", async () => {
+  const host = createMockHost({
+    http: (request) => {
+      expect(request.headers.Range).toBe("bytes=0-0");
+      expect(request.maxResponseBytes).toBe(1024);
+      return { status: 206, headers: { "Content-Range": "bytes 0-0/98765432" }, body: Uint8Array.of(42) };
+    },
+  });
+  try {
+    const probe = () => http.fetch("https://fixture.example/video", {
+      headers: { Range: "bytes=0-0" }, responseType: "bytes", maxResponseBytes: 1024,
+    });
+    expect((await probe()).bytes).toEqual(Uint8Array.of(42));
+    host.http.setHandler(() => ({ status: 200, headers: { "Content-Length": "98765432" } }));
+    await expect(probe()).rejects.toMatchObject({ code: "PARSE" });
+  } finally {
+    host.restore();
+  }
+});
+~~~
+
 ### 手动跳转、重复响应头和 Cookie
 
 第一次响应模拟一次登录跳转，返回多个 `Set-Cookie`。第二次请求检查路径匹配的会话 Cookie，通过 `setHandler` 模拟同一会话里的响应变化。

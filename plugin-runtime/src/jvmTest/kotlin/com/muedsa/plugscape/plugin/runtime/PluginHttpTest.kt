@@ -202,9 +202,119 @@ class PluginHttpTest {
                 """[304,["99999999"],0]""",
                 session.call("search", """[{"headers":{"If-None-Match":"\"v1\""}}]"""),
             )
+            assertEquals(
+                """[200,["99999999"],0]""",
+                session.call("search", """[{"method":"HEAD","maxResponseBytes":1}]"""),
+            )
+            assertEquals(
+                """[304,["99999999"],0]""",
+                session.call("search", """[{"headers":{"If-None-Match":"\"v1\""},"maxResponseBytes":1}]"""),
+            )
         } finally {
             server.stop(0)
             session.close()
+        }
+    }
+
+    @Test
+    fun rangeProbeUsesPerRequestLimitAndExposesCatchableErrors() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val session = PluginSession(
+            pluginId = "http-range",
+            entrySource = """
+                import { defineSource, http, SourceError } from "@plugscape/sdk";
+
+                export default defineSource({
+                  async search(path, maxResponseBytes, mode) {
+                    const url = "http://127.0.0.1:${server.address.port}/" + path;
+                    const request = { headers: { Range: "bytes=0-0" }, maxResponseBytes, timeoutMs: 5000 };
+                    try {
+                      if (mode === "dom") return (await http.fetchDom(url, { request })).status;
+                      const response = await http.fetch(url, { ...request, responseType: "bytes" });
+                      return [response.status, response.headerValues["content-range"], Array.from(response.bytes)];
+                    } catch (error) {
+                      if (!(error instanceof SourceError)) throw error;
+                      return [error.code, error.message];
+                    }
+                  },
+                });
+            """.trimIndent(),
+            permissions = setOf(PluginPermission.NETWORK),
+        )
+        try {
+            server.createContext("/") { exchange ->
+                exchange.use {
+                    if (exchange.requestURI.path == "/range" && exchange.requestHeaders.getFirst("Range") == "bytes=0-0") {
+                        exchange.responseHeaders.set("Content-Range", "bytes 0-0/99999999")
+                        exchange.sendResponseHeaders(206, 1)
+                        exchange.responseBody.write(42)
+                    } else {
+                        // 忽略 Range 的 200 响应可能有 Content-Length，也可能采用分块传输。
+                        val body = "你".encodeToByteArray()
+                        exchange.sendResponseHeaders(200, if (exchange.requestURI.path == "/chunked") 0 else body.size.toLong())
+                        exchange.responseBody.write(body)
+                    }
+                }
+            }
+            server.start()
+            session.initialize()
+            assertEquals("""[206,["bytes 0-0/99999999"],[42]]""", session.call("search", """["range",1]"""))
+            val exceeded = """["PARSE","response body exceeds 2 bytes"]"""
+            assertEquals(exceeded, session.call("search", """["ignored",2]"""))
+            assertEquals(exceeded, session.call("search", """["chunked",2]"""))
+            assertEquals(exceeded, session.call("search", """["ignored",2,"dom"]"""))
+            // 上限按字节计算，恰好等于上限可以通过，后续省略参数恢复默认值。
+            val full = """[200,null,[228,189,160]]"""
+            assertEquals(full, session.call("search", """["chunked",3]"""))
+            assertEquals(full, session.call("search", """["ignored"]"""))
+        } finally {
+            server.stop(0)
+            session.close()
+        }
+    }
+
+    @Test
+    fun invalidResponseLimitsAreRejectedBeforeSendingEitherBridgeRequest() = runBlocking {
+        val engine = MockEngine { respond("ok") }
+        val client = PluginHttpClient(HttpClient(engine))
+        val url = "https://example.test/video"
+        try {
+            for (value in listOf(0, -1, 1.5, "1", true, 8_388_609, Double.NaN, Double.POSITIVE_INFINITY)) {
+                val failure = assertFailsWith<NativeCallError> {
+                    client.fetch(url, mapOf("maxResponseBytes" to value)) { it }
+                }
+                assertEquals("INVALID_ARGUMENT", failure.code)
+            }
+            for (value in listOf("0", "-1", "1.5", "\"1\"", "true", "8388609")) {
+                val init = Json.parseToJsonElement("""{"maxResponseBytes":$value}""").jsonObject
+                val error = Json.parseToJsonElement(client.execute(url, init)).jsonObject
+                assertEquals("INVALID_ARGUMENT", error.getValue("code").jsonPrimitive.content)
+            }
+            assertTrue(engine.requestHistory.isEmpty())
+            assertEquals(200, client.fetch(url, mapOf("maxResponseBytes" to 8_388_608)) { it.status })
+        } finally {
+            client.close()
+            engine.close()
+        }
+    }
+
+    @Test
+    fun customLimitStopsReadingWithoutWaitingForEndOfStream() = runBlocking {
+        val body = ByteChannel(autoFlush = true)
+        val engine = MockEngine { respond(body) }
+        val client = PluginHttpClient(HttpClient(engine))
+        try {
+            // 不提供 Content-Length，也不结束响应。读到超出限制的首个字节后就必须失败。
+            body.writeFully(byteArrayOf(1, 2, 3))
+            val init = Json.parseToJsonElement("""{"maxResponseBytes":2}""").jsonObject
+            val raw = withTimeout(5.seconds) { client.execute("https://example.test/stream", init) }
+            val error = Json.parseToJsonElement(raw).jsonObject
+            assertEquals("PARSE", error.getValue("code").jsonPrimitive.content)
+            assertEquals("response body exceeds 2 bytes", error.getValue("message").jsonPrimitive.content)
+        } finally {
+            body.cancel(null)
+            client.close()
+            engine.close()
         }
     }
 

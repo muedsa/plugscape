@@ -26,9 +26,12 @@ import io.ktor.util.AttributeKey
 import io.ktor.websocket.ChannelOverflow
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
@@ -41,7 +44,7 @@ import kotlin.time.TimeSource
 /**
  * 插件会话使用的 HTTP 客户端。同一插件的内容与页面调用可共用 Cookie 存储。
  *
- * Ktor 负责单次请求超时。流式读取正文并限制为 8 MiB，随后按调用所需解码。
+ * Ktor 负责单次请求超时。按请求上限流式读取正文，最多 8 MiB，随后按调用所需解码。
  */
 class PluginHttpClient(
     client: HttpClient = createPlatformHttpClient(),
@@ -145,6 +148,7 @@ class PluginHttpClient(
             exchange(
                 url, method, headers?.mapValues { it.value.jsonPrimitive.contentOrNull }.orEmpty(),
                 bodyBytes ?: bodyText, timeoutMs, init["redirect"]?.jsonPrimitive?.contentOrNull == "manual", null,
+                responseByteLimit(init["maxResponseBytes"]),
             ) { response ->
                 buildJsonObject {
                     put("status", response.status)
@@ -157,8 +161,10 @@ class PluginHttpClient(
                     }
                 }.toString()
             }
-        } catch (_: ResponseBodyTooLarge) {
-            error("PARSE", "response body exceeds $MAX_BODY_BYTES bytes")
+        } catch (failure: NativeCallError) {
+            error(failure.code, failure.message.orEmpty())
+        } catch (failure: ResponseBodyTooLarge) {
+            error("PARSE", failure.message.orEmpty())
         }
     }
 
@@ -171,7 +177,18 @@ class PluginHttpClient(
             "manual" -> true
             else -> nativeArgument("redirect 应为 follow 或 manual")
         }
-        return exchange(url, method, headers, options["body"], timeout, manual, options["ipFamily"], transform)
+        return exchange(
+            url, method, headers, options["body"], timeout, manual, options["ipFamily"],
+            responseByteLimit(options["maxResponseBytes"]), transform,
+        )
+    }
+
+    /** JSON 桥和类型化桥共用参数校验。只允许收紧当前请求的限制，不改变其他并发请求。 */
+    private fun responseByteLimit(value: Any?): Long {
+        if (value == null || value === JsonNull) return NATIVE_BYTES_LIMIT.toLong()
+        // JSON 中的数字字符串也必须拒绝，避免与类型化调用的行为不同。
+        val number = if (value is JsonPrimitive && !value.isString) value.doubleOrNull else value
+        return number.nativeInt("maxResponseBytes", 1..NATIVE_BYTES_LIMIT).toLong()
     }
 
     private fun transport(family: Any?): Transport = when (family) {
@@ -188,6 +205,7 @@ class PluginHttpClient(
         timeoutMs: Long,
         manual: Boolean,
         family: Any?,
+        maxResponseBytes: Long,
         transform: (NativeResponse) -> T,
     ): T {
         val transport = transport(family)
@@ -232,12 +250,13 @@ class PluginHttpClient(
                     }
                 }
                 val bytes = try {
-                    measurePluginStage(timing != null, { bodyRead = it }) { response.readBoundedBody(MAX_BODY_BYTES) }
-                } catch (_: ResponseBodyTooLarge) {
+                    // 即使服务端忽略 Range 或未提供 Content-Length，也在解码正文前按实际字节数限制。
+                    measurePluginStage(timing != null, { bodyRead = it }) { response.readBoundedBody(maxResponseBytes) }
+                } catch (failure: ResponseBodyTooLarge) {
                     logFailure("Plugin/${pluginId ?: "HTTP"}") {
-                        "http.fetch $method ${httpOriginForLog(response.call.request.url.toString())} 响应超过 $MAX_BODY_BYTES 字节"
+                        "http.fetch $method ${httpOriginForLog(response.call.request.url.toString())} 响应超过 $maxResponseBytes 字节"
                     }
-                    throw ResponseBodyTooLarge(MAX_BODY_BYTES)
+                    throw failure
                 }
                 // 直接复用已读正文的长度。计时不复制缓冲区，也不需要读取任何额外内容。
                 bodyBytesRead = bytes.size
@@ -297,7 +316,6 @@ class PluginHttpClient(
     private companion object {
         val EXPLICIT_COOKIE = AttributeKey<ExplicitCookie>("PlugscapeExplicitCookie")
         const val DEFAULT_TIMEOUT_MS = 20_000L
-        const val MAX_BODY_BYTES = 8L * 1024 * 1024
     }
 }
 

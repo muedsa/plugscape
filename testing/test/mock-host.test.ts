@@ -110,6 +110,53 @@ describe("mock host", () => {
     }
   });
 
+  it("按字节限制 Range、文本和 DOM，允许恰好等于上限的响应", async () => {
+    const url = "https://fixture.example/media";
+    const host = createMockHost({
+      http: () => ({ status: 206, headers: { "Content-Range": "bytes 0-0/99999999" }, body: Uint8Array.of(42) }),
+    });
+    try {
+      const options = { headers: { Range: "bytes=0-0" }, responseType: "bytes", maxResponseBytes: 1 } as const;
+      await expect(http.fetch(url, options)).resolves.toMatchObject({ status: 206, bytes: Uint8Array.of(42) });
+      expect(host.http.requests[0]).toMatchObject({ headers: options.headers, maxResponseBytes: 1 });
+
+      // 服务端忽略 Range，即使实际正文很短，也要按声明的长度提前拒绝。
+      host.http.setHandler(() => ({ headers: { "Content-Length": "99999999" } }));
+      await expect(http.fetch(url, options)).rejects.toMatchObject({
+        code: "PARSE", message: "response body exceeds 1 bytes",
+      });
+      await expect(http.fetch(url, { method: "HEAD", maxResponseBytes: 1 })).resolves.toMatchObject({
+        text: "", headerValues: { "content-length": ["99999999"] },
+      });
+      host.http.setHandler(() => ({ status: 304, headers: { "content-length": "99999999" } }));
+      await expect(http.fetch(url, options)).resolves.toMatchObject({ status: 304, bytes: new Uint8Array() });
+
+      host.http.setHandler(() => ({ text: "你" }));
+      const tooLarge = { code: "PARSE", message: "response body exceeds 2 bytes" };
+      await expect(http.fetch(url, { maxResponseBytes: 2 })).rejects.toMatchObject(tooLarge);
+      await expect(http.fetch(url, { maxResponseBytes: 2, responseType: "json" })).rejects.toMatchObject(tooLarge);
+      await expect(http.fetchDom(url, { request: { maxResponseBytes: 2 } })).rejects.toMatchObject(tooLarge);
+      await expect(http.fetch(url, { maxResponseBytes: 3 })).resolves.toMatchObject({ text: "你" });
+      await expect(http.fetch(url)).resolves.toMatchObject({ text: "你" });
+      expect(host.http.requests.at(-1)?.maxResponseBytes).toBe(8 * 1024 * 1024);
+    } finally {
+      host.restore();
+    }
+  });
+
+  it("无效的响应上限在调用 HTTP 处理器之前被拒绝", async () => {
+    const host = createMockHost({ http: () => ({}) });
+    try {
+      for (const value of [0, -1, 1.5, NaN, Infinity, "1", 8 * 1024 * 1024 + 1]) {
+        await expect(http.fetch("https://fixture.example/", { maxResponseBytes: value as number }))
+          .rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      }
+      expect(host.http.requests).toHaveLength(0);
+    } finally {
+      host.restore();
+    }
+  });
+
   it("保留表单多值和 Set-Cookie，并将最终 HTML 地址交给 DOM fixture", async () => {
     const url = "https://example.com/auth/start";
     const finalUrl = "https://example.com/auth/challenge";

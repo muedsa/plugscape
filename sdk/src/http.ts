@@ -13,6 +13,12 @@ export interface HttpRequestInit extends JsonParseOptions {
   body?: RequestBody;
   /** 单次请求时限，默认 20,000 毫秒。 */
   timeoutMs?: number;
+  /**
+   * 单次响应正文的字节上限，取 1 到 8,388,608 的整数，默认 8 MiB。
+   * 可配合 Range 防止服务器忽略范围后返回大文件。超限抛出 PARSE，不返回截断的正文。
+   * HEAD 和 304 的 Content-Length 表示资源大小，不占用该额度。
+   */
+  maxResponseBytes?: number;
   /** manual 返回首跳，首跳的 Set-Cookie 仍会处理。 */
   redirect?: "follow" | "manual";
   responseType?: "text" | "json" | "bytes";

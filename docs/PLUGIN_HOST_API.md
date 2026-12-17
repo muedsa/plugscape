@@ -59,6 +59,7 @@ export function reportAfterCopy(items: string[]) {
 | `headers` | 请求头字典，如 `{ Accept: "application/json" }` |
 | `body` | 字符串、`Uint8Array`、`{ kind: "json", value }` 或 `{ kind: "form", fields }`。结构化正文在未显式指定 `Content-Type` 时自动填写 |
 | `timeoutMs` | 单次 HTTP 请求的超时，默认 `20000`，单位毫秒 |
+| `maxResponseBytes` | 本次响应正文的字节上限，取 `1` 到 `8_388_608` 之间的整数，默认 8 MiB。无效值会在发送请求前抛出 `INVALID_ARGUMENT` |
 | `redirect` | `"follow"` 默认跟随，`"manual"` 返回首跳 |
 | `responseType` | `"text"`（默认）、`"json"` 或 `"bytes"`，分别只返回对应的正文字段 |
 | `largeInteger` | JSON 响应默认使用 `"number"`。指定 `"string"` 后，超过 JS 安全范围的十进制整数保留为字符串，避免视频 ID 被舍入。详见 [JSON 大整数](PLUGIN_NATIVE_API.md#json-大整数) |
@@ -67,7 +68,43 @@ export function reportAfterCopy(items: string[]) {
 
 每种响应都带 `status`、`finalUrl`、`headers` 和 `headerValues`。`headers` 将同名多值以逗号合并，`headerValues` 使用小写键保留原始的值数组。希望读取多个 `Set-Cookie` 时用 `response.headerValues["set-cookie"]`。宿主会在返回前按选定的 `responseType` 处理正文，例如 JSON 在请求完成时已解析，其他正文字段不会随访问懒加载。异常 HTTP 状态仍提供响应，前提是正文可按所选类型读出。JSON 格式无法解析时会抛出 `PARSE`。
 
-响应体读取上限为 8 MiB。媒体文件应把地址交给播放器。执行单次 SDK 请求的超时与 App 插件执行预算独立，插件业务调用需要在两者可用的时间内完成。 [HTTP 客户端](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/PluginHttpClient.kt)
+媒体文件应把地址交给播放器。执行单次 SDK 请求的超时与 App 插件执行预算独立，插件业务调用需要在两者可用的时间内完成。 [HTTP 客户端](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/PluginHttpClient.kt)
+
+### HEAD、Range 与响应大小限制
+
+只想获取资源大小或最终地址时，可用 `method: "HEAD"`，读取 `response.headerValues["content-length"]?.[0]` 和 `response.finalUrl`。HEAD 和 304 没有响应正文，资源总大小可以超过 `maxResponseBytes`。服务端可能不支持 HEAD，也可能省略 `Accept-Ranges`，需要确认能否分段读取时可以发送一次 GET 探测。
+
+下面只请求第一个字节，并把响应正文限制为 1 KiB，给服务器的短错误提示留出空间。服务端忽略 Range 时，短响应仍可检查状态码，大响应会触发 `SourceError`。
+
+~~~ts
+import { http, SourceError } from "@plugscape/sdk";
+
+export async function probeRange(url: string) {
+  try {
+    const response = await http.fetch(url, {
+      headers: { Range: "bytes=0-0", "Accept-Encoding": "identity" },
+      responseType: "bytes",
+      maxResponseBytes: 1024,
+      timeoutMs: 5000,
+    });
+    const range = response.headerValues["content-range"]?.[0] ?? "";
+    if (response.status === 206 && response.bytes.length === 1 && /^bytes 0-0\/(\d+|\*)$/i.test(range)) {
+      return "supported";
+    }
+    if (response.status === 200) return "ignored";
+    if (response.status === 416) return "unsatisfiable";
+    return "unknown";
+  } catch (error) {
+    // 此处按 bytes 接收，无需解析 JSON。无法从超限异常推断具体 HTTP 状态。
+    if (error instanceof SourceError && error.code === "PARSE") return "too-large";
+    throw error;
+  }
+}
+~~~
+
+`Range` 决定向服务器请求哪个区间，`maxResponseBytes` 只限制宿主读取的正文。宿主会先检查 `Content-Length`，再按实际字节数检查未知长度或分块传输的响应。超限时抛出 `PARSE`，不返回截断内容。只要正文没有超限，`416` 等 HTTP 状态仍正常返回。请求 `206` 部分内容时，`Content-Range` 中的资源总大小不计入上限。
+
+上限在文本解码、JSON 和 DOM 解析前生效。例如 `http.fetchDom(url, { request: { maxResponseBytes: 256 * 1024 } })` 将 HTML 正文限制为 256 KiB。原生桥仍对包含响应头等元数据的完整返回值执行独立的[大小限制](PLUGIN_NATIVE_API.md)。
 
 ### JSON、文本、字节与表单
 

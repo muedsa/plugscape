@@ -73,8 +73,9 @@ private class NativeServices(
         throw NativeCallError("TIMEOUT", "HTTP 请求超时", error)
     } catch (cancelled: CancellationException) {
         throw cancelled
-    } catch (_: ResponseBodyTooLarge) {
-        throw NativeCallError("PARSE", "response body exceeds $NATIVE_BYTES_LIMIT bytes")
+    } catch (error: ResponseBodyTooLarge) {
+        // 透传本次请求的实际限制，插件可在读取二进制、文本、JSON 或 DOM 时统一捕获。
+        throw NativeCallError("PARSE", error.message.orEmpty())
     } catch (_: SerializationException) {
         throw NativeCallError("PARSE", "response is not valid JSON")
     } catch (error: IOException) {
