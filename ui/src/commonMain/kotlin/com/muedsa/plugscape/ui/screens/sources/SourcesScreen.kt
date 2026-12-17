@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -52,6 +53,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.muedsa.plugscape.core.InstalledPlugin
 import com.muedsa.plugscape.core.PluginInstallation
+import com.muedsa.plugscape.core.PluginReleaseCatalog
+import com.muedsa.plugscape.core.ReleaseRepositoryRef
 import com.muedsa.plugscape.core.SourceHealth
 import com.muedsa.plugscape.core.UnavailablePlugin
 import com.muedsa.plugscape.core.logFailure
@@ -84,10 +87,13 @@ internal fun ColumnScope.SourcesScreen(
     onCheckUpdates: () -> Unit,
     onInstall: (() -> Unit)?,
     onUpdateSource: ((String) -> Unit)?,
-    rebindableSources: Set<String>,
-    onRebindSource: (String) -> Unit,
+    releaseCatalog: PluginReleaseCatalog?,
+    onRebindSource: ((String, ReleaseRepositoryRef) -> Unit)?,
 ) {
     val compact = !isTv && isCompactWindow()
+    val origins = remember(sources, releaseCatalog) {
+        sources.associate { it.pluginId to it.installationSourceInfo(releaseCatalog) }
+    }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val headerRequester = remember { FocusRequester() }
@@ -189,6 +195,7 @@ internal fun ColumnScope.SourcesScreen(
 
                 SourceRow(
                     source = source,
+                    originLabel = origins.getValue(pluginId).label,
                     hasUpdate = source is InstalledPlugin && updateVersions[pluginId] != null,
                     isTv = isTv,
                     compact = compact,
@@ -218,8 +225,11 @@ internal fun ColumnScope.SourcesScreen(
     if (managedSource != null && removal == null) {
         val pluginId = managedSource.pluginId
         val updateVersion = updateVersions[pluginId]
+        val origin = origins.getValue(pluginId)
+        val repository = origin.rebindRepository
         SourceManagementDialog(
             source = managedSource,
+            origin = origin,
             updateVersion = updateVersion,
             isTv = isTv,
             onToggle = { enabled -> onToggleSource(pluginId, enabled) },
@@ -239,10 +249,10 @@ internal fun ColumnScope.SourcesScreen(
                     update(pluginId)
                 }
             },
-            onRebind = if (pluginId in rebindableSources) {
+            onRebind = if (repository != null && onRebindSource != null) {
                 {
                     closeManagement()
-                    onRebindSource(pluginId)
+                    onRebindSource(pluginId, repository)
                 }
             } else null,
             onRemove = onRemoveSource?.let {
@@ -320,6 +330,7 @@ internal fun ColumnScope.SourcesScreen(
 @Composable
 private fun SourceRow(
     source: PluginInstallation,
+    originLabel: String,
     hasUpdate: Boolean,
     isTv: Boolean,
     compact: Boolean,
@@ -364,11 +375,11 @@ private fun SourceRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "v${source.version}",
+                            text = "v${source.version} · $originLabel",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -377,14 +388,14 @@ private fun SourceRow(
                         )
                         if (health != SourceHealth.OK) {
                             Text(
-                                text = healthLabel(health),
+                                text = "· ${healthLabel(health)}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = healthColor(health),
                             )
                         }
                         if (hasUpdate) {
                             Text(
-                                text = "可更新",
+                                text = "· 可更新",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary,
                             )
@@ -407,6 +418,7 @@ private fun SourceRow(
 @Composable
 private fun SourceManagementDialog(
     source: PluginInstallation,
+    origin: InstallationSourceInfo,
     updateVersion: String?,
     isTv: Boolean,
     onToggle: (Boolean) -> Unit,
@@ -461,6 +473,10 @@ private fun SourceManagementDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    SourceDetail("安装来源", origin.label)
+                    origin.details.forEach { (label, value) -> SourceDetail(label, value) }
+                }
                 if (source is InstalledPlugin) {
                     ManagementSwitch("启用插件", source.enabled, onToggle, primaryFocus)
                     if (onToggleGlobalSearch != null) {
@@ -511,6 +527,24 @@ private fun SourceManagementDialog(
         },
         confirmButton = { TextButton(onClick = onDismiss, enabled = !recovering) { Text("关闭") } },
     )
+}
+
+/** 只读信息不新增遥控器焦点。长仓库名和镜像路径在值列内换行，避免挤掉左侧标签。 */
+@Composable
+private fun SourceDetail(label: String, value: String) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.widthIn(min = 60.dp).alignByBaseline(),
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.weight(1f).alignByBaseline(),
+        )
+    }
 }
 
 /** 整行承接键盘和遥控器焦点，右侧开关跟随同一个选中语义。 */

@@ -170,20 +170,6 @@ fun App(
     } else {
         null
     }
-    val repositoriesToRebind = remember(sources, releaseCatalog, onInstallRelease != null) {
-        if (releaseCatalog == null || onInstallRelease == null) {
-            emptyMap()
-        } else {
-            sources.mapNotNull { plugin ->
-                // 旧仓库安装有 ref，但还没有附件来源。仅为能识别平台和仓库的记录预填入口。
-                val url = plugin.sourceUrl ?: return@mapNotNull null
-                if (plugin.sourceRef == null || plugin.releaseOrigin != null) return@mapNotNull null
-                releaseCatalog.providers.firstNotNullOfOrNull { releaseCatalog.parseRepository(it.id, url) }
-                    ?.let { plugin.manifest.id to it }
-            }.toMap()
-        }
-    }
-
     fun startInstall(initialProgress: PluginInstallProgress, install: PluginInstallOperation) {
         if (installAttempt?.isRunning == true) return
         val attempt = PluginInstallAttempt(initialProgress, install)
@@ -350,12 +336,12 @@ fun App(
                                         }
                                     }
                                 },
-                                rebindableSources = repositoriesToRebind.keys,
-                                onRebindSource = { pluginId ->
-                                    repositoriesToRebind[pluginId]?.let { repository ->
+                                releaseCatalog = releaseCatalog,
+                                onRebindSource = if (onInstallRelease != null) {
+                                    { pluginId, repository ->
                                         installRequest = InstallRequest.Rebind(pluginId, repository)
                                     }
-                                },
+                                } else null,
                             )
 
                             AppTab.SEARCH -> SearchScreen(

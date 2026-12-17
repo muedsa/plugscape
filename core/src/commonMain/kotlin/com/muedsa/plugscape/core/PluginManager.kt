@@ -1,6 +1,7 @@
 package com.muedsa.plugscape.core
 
 import com.muedsa.plugscape.plugin.api.PluginManifest
+import io.ktor.http.Url
 import kotlinx.serialization.Serializable
 
 /** 宿主展示的源状态，用于区分可用、需登录、限流和禁用等情况。 */
@@ -15,13 +16,28 @@ enum class SourceHealth {
 
 /** 查询 npm 包元数据时使用的仓库基址和包名。基址保留镜像的路径前缀。 */
 @Serializable
-data class NpmOrigin(val registryUrl: String, val packageName: String)
+data class NpmOrigin(val registryUrl: String, val packageName: String) {
+    /** 私有镜像需要保留端口和路径前缀以便区分，但界面不能暴露账号、密码或查询参数。 */
+    fun displayRegistryUrl(): String? {
+        if (!registryUrl.startsWith("https://") && !registryUrl.startsWith("http://")) return null
+        val url = runCatching { Url(registryUrl) }.getOrNull() ?: return null
+        return buildString {
+            append(url.protocol.name).append("://").append(url.host)
+            if (url.port != url.protocol.defaultPort) append(':').append(url.port)
+            append(url.encodedPath.trimEnd('/'))
+        }
+    }
+}
 
-/** 管理页只需要安装身份。清单损坏时也能凭版本仓库中的 ID 定位、重装和删除插件。 */
+/** 管理页读取版本仓库中的身份和来源，清单损坏时仍能识别原来的安装渠道。 */
 sealed interface PluginInstallation {
     val pluginId: String
     val name: String
     val version: String
+    val sourceUrl: String?
+    val sourceRef: String?
+    val releaseOrigin: ReleaseOrigin?
+    val npmOrigin: NpmOrigin?
 }
 
 /** 不为异常记录伪造清单，防止它被当成内容源、搜索源或更新候选。 */
@@ -30,6 +46,10 @@ data class UnavailablePlugin(
     override val version: String,
     val reason: Reason,
     override val name: String = pluginId,
+    override val sourceUrl: String? = null,
+    override val sourceRef: String? = null,
+    override val releaseOrigin: ReleaseOrigin? = null,
+    override val npmOrigin: NpmOrigin? = null,
 ) : PluginInstallation {
     enum class Reason { PACKAGE, UNSUPPORTED_API, STATE }
 }
@@ -55,10 +75,10 @@ data class InstalledPlugin(
     val health: SourceHealth = SourceHealth.OK,
     override val version: String = manifest.version,
     val installPath: String = "",
-    val sourceUrl: String? = null,
-    val sourceRef: String? = null,
-    val releaseOrigin: ReleaseOrigin? = null,
-    val npmOrigin: NpmOrigin? = null,
+    override val sourceUrl: String? = null,
+    override val sourceRef: String? = null,
+    override val releaseOrigin: ReleaseOrigin? = null,
+    override val npmOrigin: NpmOrigin? = null,
 ) : PluginInstallation {
     override val pluginId: String get() = manifest.id
     override val name: String get() = manifest.name

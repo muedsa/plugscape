@@ -23,6 +23,7 @@ import com.muedsa.plugscape.plugin.runtime.install.VersionStatus
 import com.muedsa.plugscape.plugin.runtime.install.checkPackagePath
 import com.muedsa.plugscape.plugin.runtime.install.packageRelativePath
 import com.muedsa.plugscape.plugin.runtime.storage.FilePluginDataStore
+import com.muedsa.plugscape.plugin.runtime.update.legacyNpmOrigin
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -157,6 +158,16 @@ class DefaultPluginManager(
         val directory: Path
         val manifest: PluginManifest
         var displayName = record.pluginId
+        // 旧 npm 包只保存了归档地址，沿用检查更新时的识别规则，不修改持久化记录。
+        val npmOrigin = record.npmOrigin ?: if (record.releaseOrigin == null) legacyNpmOrigin(record.sourceUrl) else null
+        fun unavailable(reason: UnavailablePlugin.Reason) = UnavailablePlugin(
+            record.pluginId, record.version, reason, displayName,
+            sourceUrl = record.sourceUrl,
+            sourceRef = record.sourceRef,
+            releaseOrigin = record.releaseOrigin,
+            npmOrigin = npmOrigin,
+        )
+
         try {
             directory = installer.installedDirectory(record.pluginId, record.installPath)
             manifest = readManifest(directory)
@@ -171,14 +182,14 @@ class DefaultPluginManager(
                 UnavailablePlugin.Reason.UNSUPPORTED_API
             } else UnavailablePlugin.Reason.PACKAGE
             // 损坏的清单可能指向另一个插件，管理操作只能信任仓库里的身份。
-            return UnavailablePlugin(record.pluginId, record.version, reason, displayName)
+            return unavailable(reason)
         }
         val state = try {
             pluginState.readSnapshot(record.pluginId)
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             logFailure("Plugin/${record.pluginId}", error) { "无法读取插件启用和搜索状态" }
-            return UnavailablePlugin(record.pluginId, record.version, UnavailablePlugin.Reason.STATE, displayName)
+            return unavailable(UnavailablePlugin.Reason.STATE)
         }
         val enabled = state[DISABLED_KEY] != "true"
         return InstalledPlugin(
@@ -190,7 +201,7 @@ class DefaultPluginManager(
             sourceUrl = record.sourceUrl,
             sourceRef = record.sourceRef,
             releaseOrigin = record.releaseOrigin,
-            npmOrigin = record.npmOrigin,
+            npmOrigin = npmOrigin,
         )
     }
 

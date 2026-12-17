@@ -5,6 +5,7 @@ import com.muedsa.plugscape.core.AppSettings
 import com.muedsa.plugscape.core.DandanplayBindingKey
 import com.muedsa.plugscape.core.EpisodeProgress
 import com.muedsa.plugscape.core.FavoriteMedia
+import com.muedsa.plugscape.core.NpmOrigin
 import com.muedsa.plugscape.core.RecentMedia
 import com.muedsa.plugscape.core.UnavailablePlugin
 import com.muedsa.plugscape.plugin.api.ChannelRef
@@ -59,6 +60,11 @@ class PluginUninstallerTest {
                 val other = manager.installFromDirectory(sourcePackage(root, "com.test.other", "1.0.0").absolutePath)
                 manager.installFromDirectory(sourcePackage(root, id, "1.0.0").absolutePath)
                 val active = manager.installFromDirectory(sourcePackage(root, id, "1.1.0").absolutePath)
+                // 模拟只保存了归档地址的旧 npm 版本。文件损坏后仍可核对来源，不会把它加入可用源。
+                val record = versions.all().single { it.installPath == active.installPath }
+                versions.upsert(record.copy(sourceUrl = "https://registry.example/@scope%2Fdemo/-/demo-1.1.0.tgz"))
+                val origin = NpmOrigin("https://registry.example", "@scope/demo")
+                assertEquals(origin, manager.installed(id)?.npmOrigin)
                 val directory = File(active.installPath)
                 val manifest = directory.resolve("plugin.json")
                 val original = manifest.readText()
@@ -70,6 +76,7 @@ class PluginUninstallerTest {
                     val broken = assertIs<UnavailablePlugin>(inventory.entries.single { it.pluginId == id })
                     assertEquals("1.1.0", broken.version)
                     assertEquals(reason, broken.reason)
+                    assertEquals(origin, broken.npmOrigin)
                     assertEquals(listOf(other), inventory.installed)
                     assertNull(manager.installed(id))
                 }
