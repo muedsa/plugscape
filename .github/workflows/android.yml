@@ -64,7 +64,7 @@ jobs:
 
       - name: 运行测试并构建 Android 应用
         env:
-          # settings.gradle.kts 使用这两个变量认证 vibe-js 的 Maven 仓库。
+          # settings.gradle.kts 使用同一套凭据读取 vibe-js 和 tdanmaku 的 GitHub Packages。
           GPR_USER: ${{ github.actor }}
           GPR_KEY: ${{ secrets.GITHUB_TOKEN }}
         run: |

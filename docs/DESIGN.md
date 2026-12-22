@@ -124,10 +124,17 @@ Gradle 将 `sdk/dist/index.js` 嵌入 App。Android CI 构建 Debug APK，桌面
 
 ## 弹幕依赖的来源与构建
 
-`ui/libs/` 里的 tdanmaku Android AAR 和 JVM JAR 源自 0.2.2 提交 `1041e9c7579b56568568463e4d427d032169e5b9`。Android 制品面向 API 24。从对应源码重建时，将 Android target 的 `minSdk` 从 29 设为 24，再使用 Android SDK 37 执行以下任务。 [对应源码](https://github.com/NihilDigit/tdanmaku/tree/1041e9c7579b56568568463e4d427d032169e5b9) · [随库许可证](../ui/libs/tdanmaku-LICENSE)
+`:ui` 在 `commonMain` 中声明 `implementation(libs.tdanmaku)`。Gradle 读取 `dev.nihildigit:tdanmaku:0.2.2` 的 Kotlin Multiplatform 元数据，为 Android 手机和 TV 选择 `tdanmaku-android`，为桌面端选择 `tdanmaku-jvm`。 [版本目录](../gradle/libs.versions.toml) · [依赖声明](../ui/build.gradle.kts)
+
+[muedsa/tdanmaku 的 min-sdk-24 分支](https://github.com/muedsa/tdanmaku/tree/e88a6e765a447e9fa39e2e0ad49ae8a94b24b3e0) 基于 [上游 0.2.2](https://github.com/NihilDigit/tdanmaku/tree/1041e9c7579b56568568463e4d427d032169e5b9)，将 Android 的 `minSdk` 从 29 调整到 24。两者的 Maven 坐标相同。为避免混用制品，[仓库配置](../settings.gradle.kts) 通过 `exclusiveContent` 指定主模块和平台模块都只能从 `https://maven.pkg.github.com/muedsa/tdanmaku` 解析。即使启用了本地 Maven 仓库，这条规则仍然生效。 [凭据配置](../README.md#配置-github-packages-依赖) · [GPLv3 许可证](../ui/libs/tdanmaku-LICENSE)
+
+正常构建 Plugscape 时，Gradle 自动下载依赖。若需从对应源码重建制品，准备 Android SDK 37，在 Plugscape 仓库之外执行以下命令。
 
 ~~~powershell
+git clone --branch min-sdk-24 https://github.com/muedsa/tdanmaku.git
+Set-Location tdanmaku
+git checkout e88a6e765a447e9fa39e2e0ad49ae8a94b24b3e0
 .\gradlew.bat bundleAndroidMainAar jvmJar
 ~~~
 
-产物位于 `build/outputs/aar/tdanmaku.aar` 和 `build/libs/tdanmaku-jvm-0.2.2.jar`。`:ui` 在 Android 和 JVM 源码集分别引用它们。 [依赖位置](../ui/build.gradle.kts)
+在 macOS 或 Linux 上使用 `bash ./gradlew bundleAndroidMainAar jvmJar`。产物位于 tdanmaku 仓库的 `build/outputs/aar/tdanmaku.aar` 和 `build/libs/tdanmaku-jvm-0.2.2.jar`，无需复制到 Plugscape 的 `ui/libs/`。

@@ -15,6 +15,16 @@ pluginManagement {
 }
 
 dependencyResolutionManagement {
+    // 本地与 CI 共用一套只读凭据，两个 Maven 仓库分别限制可解析的模块。
+    fun MavenArtifactRepository.gitHubPackages(repository: String) {
+        name = "GitHubPackages-$repository"
+        url = uri("https://maven.pkg.github.com/muedsa/$repository")
+        credentials {
+            username = providers.gradleProperty("gpr.user").orNull ?: System.getenv("GPR_USER")
+            password = providers.gradleProperty("gpr.key").orNull ?: System.getenv("GPR_KEY")
+        }
+    }
+
     repositories {
         google {
             mavenContent {
@@ -29,13 +39,19 @@ dependencyResolutionManagement {
             mavenLocal()
         }
         maven {
-            url = uri("https://maven.pkg.github.com/muedsa/vibe-js")
+            gitHubPackages("vibe-js")
             content {
                 includeGroup("com.muedsa.js")
             }
-            credentials {
-                username = providers.gradleProperty("gpr.user").getOrNull() ?: System.getenv("GPR_USER")
-                password = providers.gradleProperty("gpr.key").getOrNull() ?: System.getenv("GPR_KEY")
+        }
+        // 分支与 Maven Central 上游坐标相同，但 Android 最低版本分别为 API 24 和 29。
+        // KMP 元数据还会跳转到平台模块，必须一起限定来源，避免混用两套制品。
+        exclusiveContent {
+            forRepository {
+                maven { gitHubPackages("tdanmaku") }
+            }
+            filter {
+                includeModuleByRegex("""dev\.nihildigit""", "tdanmaku(-.+)?")
             }
         }
     }

@@ -105,11 +105,20 @@ pnpm install --frozen-lockfile
 pnpm run build
 ~~~
 
-### 配置 vibe-js 依赖
+### 配置 GitHub Packages 依赖
 
-Gradle 默认从 GitHub Packages 获取 `com.muedsa.js` 的 `0.0.0-SNAPSHOT`。请在 Gradle 用户目录的 `gradle.properties` 中配置 `gpr.user` 和 `gpr.key`，或在当前环境中设置 `GPR_USER` 和 `GPR_KEY`。账号须有该包的读取权限，GitHub 经典个人访问令牌须包含 `read:packages`。凭据应保存在用户环境中。 [Gradle 仓库配置](settings.gradle.kts) · [GitHub Packages 认证](https://docs.github.com/packages/working-with-a-github-packages-registry/working-with-the-gradle-registry)
+Gradle 默认从 GitHub Packages 获取两个项目的依赖。
 
-也可以从 vibe-js 源码生成本地 Maven 产物。以下命令从固定提交构建 Plugscape 所需的 Kotlin Multiplatform 元数据、JVM 和 Android 产物。在 Plugscape 之外的目录执行。 [vibe-js 源码](https://github.com/muedsa/vibe-js/tree/6a94e0826519c8d8801390f01c8ef36a468c6587)
+| 仓库 | 用途 |
+| --- | --- |
+| [muedsa/vibe-js](https://github.com/muedsa/vibe-js) | 插件运行时使用 `com.muedsa.js` 下的 `vibe-js-core` 和 `vibe-js-host`，版本为 `0.0.0-SNAPSHOT` |
+| [muedsa/tdanmaku](https://github.com/muedsa/tdanmaku/tree/min-sdk-24) | 弹幕渲染使用 `dev.nihildigit:tdanmaku:0.2.2`，该分支支持 Android API 24。Gradle 自动选择 Android 或 JVM 制品 |
+
+两个仓库共用一套凭据。在 Gradle 用户目录的 `gradle.properties` 中配置 `gpr.user` 和 `gpr.key`，或设置环境变量 `GPR_USER` 和 `GPR_KEY`。用户名对应的账号须能读取这两个仓库的包，GitHub 经典个人访问令牌须包含 `read:packages`。请勿将令牌写入项目文件。 [Gradle 仓库配置](settings.gradle.kts) · [GitHub Packages 认证](https://docs.github.com/packages/working-with-a-github-packages-registry/working-with-the-gradle-registry)
+
+#### 本地构建 vibe-js（可选）
+
+以下命令从固定提交构建 Plugscape 所需的 Kotlin Multiplatform 元数据、JVM 和 Android 产物。在 Plugscape 之外的目录执行。 [vibe-js 源码](https://github.com/muedsa/vibe-js/tree/6a94e0826519c8d8801390f01c8ef36a468c6587)
 
 ~~~powershell
 git clone https://github.com/muedsa/vibe-js.git
@@ -118,7 +127,7 @@ git checkout 6a94e0826519c8d8801390f01c8ef36a468c6587
 .\gradlew.bat publishKotlinMultiplatformPublicationToMavenLocal publishJvmPublicationToMavenLocal publishAndroidPublicationToMavenLocal
 ~~~
 
-在 macOS 或 Linux 可用 `bash ./gradlew` 执行相同的发布任务。回到 Plugscape 仓库，给下面的应用构建或测试命令加上 `-PuseLocalVibeJs=true`。
+在 macOS 或 Linux 可用 `bash ./gradlew` 执行相同的发布任务。回到 Plugscape 仓库，给下面的应用构建或测试命令加上 `-PuseLocalVibeJs=true`。此选项不改变 tdanmaku 的来源，首次构建仍需有权读取其 GitHub Packages 制品。 [弹幕依赖的来源与构建](docs/DESIGN.md#弹幕依赖的来源与构建)
 
 ### 启动或构建应用
 

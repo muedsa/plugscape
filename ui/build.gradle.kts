@@ -34,8 +34,6 @@ kotlin {
         jvmTest { kotlin.srcDir("src/jvmAndroidSharedTest/kotlin") }
 
         androidMain.dependencies {
-            // 从 tdanmaku 0.2.2 源码按 API 24 构建，供 Android 手机和 TV 使用。
-            implementation(fileTree("libs") { include("tdanmaku.aar") })
             implementation(libs.compose.uiToolingPreview)
             implementation(libs.compose.uiTooling)
             implementation(libs.androidx.activity.compose)
@@ -43,7 +41,6 @@ kotlin {
             implementation(libs.zxing.core)
         }
         jvmMain.dependencies {
-            implementation(fileTree("libs") { include("tdanmaku-jvm-0.2.2.jar") })
             // 桌面图片请求复用插件运行时使用的 Ktor Java 引擎。
             implementation(libs.coil.networkKtor)
             implementation(libs.ktor.client.java)
@@ -55,6 +52,7 @@ kotlin {
             api(project(":plugin-api"))
             implementation(project(":core"))
             implementation(project(":player"))
+            implementation(libs.tdanmaku)
             implementation(libs.coil.compose)
             implementation(libs.compose.runtime)
             implementation(libs.compose.foundation)

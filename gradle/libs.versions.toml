@@ -24,6 +24,7 @@ media3 = "1.11.1"
 navigation = "2.10.0"
 okio = "3.9.1"
 sqldelight = "2.4.1"
+tdanmaku = "0.2.2"
 vibe-js = "0.0.0-SNAPSHOT"
 jna = "5.16.0"
 jogamp = "2.6.0"
@@ -87,6 +88,7 @@ compose-ui = { module = "org.jetbrains.compose.ui:ui", version.ref = "composeMul
 compose-components-resources = { module = "org.jetbrains.compose.components:components-resources", version.ref = "composeMultiplatform" }
 compose-uiToolingPreview = { module = "org.jetbrains.compose.ui:ui-tooling-preview", version.ref = "composeMultiplatform" }
 compose-uiTooling = { module = "org.jetbrains.compose.ui:ui-tooling", version.ref = "composeMultiplatform" }
+tdanmaku = { module = "dev.nihildigit:tdanmaku", version.ref = "tdanmaku" }
 
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "androidx-core" }
 androidx-core-splashscreen = { module = "androidx.core:core-splashscreen", version.ref = "androidx-core-splashscreen" }
