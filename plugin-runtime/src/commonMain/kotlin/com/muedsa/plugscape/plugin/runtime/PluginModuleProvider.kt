@@ -14,9 +14,17 @@ internal const val PLUGIN_ENTRY_ID = "plugin://sample/main.js"
  * 已安装插件的入口由插件管理器按清单读取，模块标识在所有独立会话中一致。
  */
 class PluginModuleProvider(
-    private val entrySource: String,
-    private val entryName: String = "main.js",
+    entrySource: String,
+    entryName: String = "main.js",
 ) : ModuleProvider {
+
+    // 安装校验直接运行此模块，业务启动模块则通过相同 ID 引用它。保留真实文件名与源码行号。
+    internal val entry = ModuleSource(
+        id = PLUGIN_ENTRY_ID,
+        source = entrySource,
+        sourceName = entryName,
+        url = PLUGIN_ENTRY_ID,
+    )
 
     override suspend fun load(request: ModuleRequest): ModuleSource? =
         when (request.specifier) {
@@ -27,12 +35,7 @@ class PluginModuleProvider(
                 url = SDK_SPECIFIER,
             )
 
-            PLUGIN_ENTRY_ID -> ModuleSource(
-                id = PLUGIN_ENTRY_ID,
-                source = entrySource,
-                sourceName = entryName,
-                url = PLUGIN_ENTRY_ID,
-            )
+            PLUGIN_ENTRY_ID -> entry
 
             else -> null
         }

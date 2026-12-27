@@ -47,6 +47,56 @@ import kotlin.time.Duration.Companion.seconds
 
 class PluginInitTest {
     @Test
+    @OptIn(ExperimentalModuleApi::class)
+    fun upgradeWithoutRuntimeSdkImportKeepsVerificationLightAndCanCallHome() = runBlocking {
+        val root = Files.createTempDirectory("plugscape-sdk-import").toFile()
+        val manager = DefaultPluginManager(root.resolve("data").absolutePath)
+        val service = PluginContentService(manager)
+        try {
+            val source = root.resolve("source").apply { mkdirs() }
+            val id = "com.test.sdk-import"
+            suspend fun install(version: String, script: String) {
+                source.resolve("plugin.json").writeText(
+                    """
+                    {
+                      "id": "$id", "name": "SDK 导入测试", "version": "$version", "apiVersion": "1.0",
+                      "entry": "index.js", "capabilities": { "home": true, "search": false, "globalSearch": false }
+                    }
+                    """.trimIndent(),
+                )
+                source.resolve("index.js").writeText(script)
+                assertEquals(version, manager.installFromDirectory(source.absolutePath).version)
+            }
+
+            install("1.0.0", """
+                import { defineSource } from "@plugscape/sdk";
+                export default defineSource({
+                  home() { return { rows: [{ title: "旧版", items: [] }] }; },
+                });
+            """.trimIndent())
+            assertEquals("旧版", service.home(id).rows.single().title)
+
+            // TypeScript 的 import type 会被构建工具擦除。安装时只应解析实际入口及其显式依赖。
+            val verification = PluginCallTiming(id, "install")
+            withContext(verification) {
+                install("2.0.0", """
+                    export default {
+                      async home() { return { rows: [{ title: "新版", items: [] }] }; },
+                    };
+                """.trimIndent())
+            }
+            assertEquals(
+                listOf("index.js"),
+                verification.entryModulePhases.filter { it.phase == ModuleTimingPhase.PARSE }.map { it.sourceName },
+            )
+            assertEquals("新版", service.home(id).rows.single().title)
+        } finally {
+            service.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun staticAndStreamingAuthenticationErrorsRetainThePluginMessageAndPage() = runBlocking {
         val manager = managerFor(
             """
@@ -314,8 +364,10 @@ class PluginInitTest {
                 assertContains(cold, "$phase ")
                 assertFalse("$phase " in warm)
             }
+            // 业务启动模块和 main.js 都引用 SDK，同一模块图中只应有一次 SDK 解析记录。
+            val parsing = """词法 \d+ ms、语法 \d+ ms"""
             val graph = Regex(
-                """加载模块图 \d+ ms［main\.js 词法 \d+ ms、语法 \d+ ms，sdk\.js 词法 \d+ ms、语法 \d+ ms］""",
+                """加载模块图 \d+ ms［<plugin bootstrap> $parsing，sdk\.js $parsing，main\.js $parsing］""",
             )
             assertTrue(graph.containsMatchIn(cold), cold)
             for (phase in listOf("加载模块图", "模块链接", "顶层求值", "清空微任务")) {
@@ -352,9 +404,15 @@ class PluginInitTest {
             withContext(timing) {
                 assertFailsWith<ParseException> { session.initialize() }
             }
+            // 入口语法错误也要记录失败模块的解析阶段，但不能进入链接和求值。
+            val parsing = listOf(ModuleTimingPhase.LEX, ModuleTimingPhase.PARSE)
             assertEquals(
-                listOf(ModuleTimingPhase.LEX, ModuleTimingPhase.PARSE, ModuleTimingPhase.LOAD_GRAPH),
+                parsing + parsing + parsing + ModuleTimingPhase.LOAD_GRAPH,
                 timing.entryModulePhases.map { it.phase },
+            )
+            assertEquals(
+                listOf("<plugin bootstrap>", "sdk.js", "main.js"),
+                timing.entryModulePhases.filter { it.phase == ModuleTimingPhase.PARSE }.map { it.sourceName },
             )
         } finally {
             session.close()

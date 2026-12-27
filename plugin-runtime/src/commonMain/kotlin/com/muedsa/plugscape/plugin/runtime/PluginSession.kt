@@ -53,7 +53,8 @@ import kotlin.time.Duration
 
 /**
  * 一次插件会话持有独立的 JS 引擎、宿主桥、HTTP 客户端和协程作用域。
- * [initialize] 只加载模块和检查导出，也可用于安装校验。首次业务调用等待插件的可选 init 完成。
+ * [initialize] 加载业务所需的 SDK 和插件入口，首次业务调用等待插件的可选 init 完成。
+ * [initializeForVerification] 仅供安装器检查导出，校验结束后关闭独立会话。
  */
 class PluginSession(
     private val pluginId: String,
@@ -82,7 +83,12 @@ class PluginSession(
     internal var hasInitializer: Boolean = false
         private set
 
-    suspend fun initialize() {
+    suspend fun initialize() = loadEntry(forVerification = false)
+
+    /** 安装时仅执行入口及其显式依赖，既不强制导入 SDK，也不调用插件的 init 或业务函数。 */
+    internal suspend fun initializeForVerification() = loadEntry(forVerification = true)
+
+    private suspend fun loadEntry(forVerification: Boolean) {
         check(engine == null) { "PluginSession is already initialized" }
 
         val timing = currentCoroutineContext()[PluginCallTiming]
@@ -151,13 +157,8 @@ class PluginSession(
             val (defaultExport, invokeFunction, hasInit) = executeBounded("插件入口", client = http) {
                 // runModule 包含解析、链接和顶层执行。读取导出另走一次宿主回调，单独计时。
                 val namespace = measurePluginStage(timing != null, { timing?.entryModuleRunTime = it }) {
-                    val entry = ModuleSource(
-                        id = PLUGIN_ENTRY_ID,
-                        source = entrySource,
-                        sourceName = entryName,
-                        url = PLUGIN_ENTRY_ID,
-                    )
                     val provider = PluginModuleProvider(entrySource, entryName)
+                    val entry = if (forVerification) provider.entry else RUNTIME_ENTRY
                     if (timing == null) {
                         createdEngine.runModule(entry, provider)
                     } else {
@@ -176,7 +177,9 @@ class PluginSession(
                         require(exported is JSObject) { "plugin entry must export a default object" }
                         val initializer = getProperty(exported, PropertyKey.Str("init"))
                         require(initializer === JSUndefined || isCallable(initializer)) { "plugin 'init' must be a function" }
-                        val dispatcher = getProperty(createdEngine.globalObject, PropertyKey.Str("__plugscape_invoke"))
+                        val dispatcher = if (forVerification) null else {
+                            getProperty(createdEngine.globalObject, PropertyKey.Str("__plugscape_invoke"))
+                        }
                         Triple(exported, dispatcher, initializer !== JSUndefined)
                     }
                 }
@@ -442,6 +445,17 @@ class PluginSession(
     }
 
     private companion object {
+        // 仅使用类型的插件打包后可能完全没有 import。由宿主先加载 SDK，确保普通调用和
+        // 实时弹幕的分发函数已注册。两个模块在同一张模块图中，插件显式导入 SDK 也只求值一次。
+        val RUNTIME_ENTRY = ModuleSource(
+            id = "plugscape:bootstrap",
+            source = """
+                import "$SDK_SPECIFIER";
+                export { default } from "$PLUGIN_ENTRY_ID";
+            """.trimIndent(),
+            sourceName = "<plugin bootstrap>",
+        )
+
         const val HOST_CALLBACK = "__plugscape_host_callback"
         val HOST_CALLBACK_MODULE = ModuleSource(
             id = "plugscape:host-callback",

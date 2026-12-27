@@ -224,7 +224,7 @@ class DefaultPluginManager(
             readAsset = { relativePath -> readPackageAsset(directory, relativePath) },
         )
         try {
-            session.initialize()
+            session.initializeForVerification()
             val capabilities = manifest.capabilities
             val requiredMethods = buildList {
                 if (capabilities.search || capabilities.globalSearch) add("search")
