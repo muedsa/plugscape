@@ -1,0 +1,259 @@
+# Plugscape 1.0.0 发布前审查与优化计划
+
+审查基线为 2026-12-27 的 `898d175`，2026-12-28 核对至 `c0ba387`。全文沿用这次发布前审查的 01–17 编号。
+
+**建议下一步先完成 03 的真机回归，再处理 01。** 原审查未发现阻止构建的 P0 问题。三项 P1 中，02 已修复，03 已提交防崩溃改动，01 的跨来源替换仍有数据隔离风险。
+
+## 进度总览
+
+3 项已完成，2 项部分完成，12 项待处理。成本为相对估计，03 将故障修复与可选的协议扩展分开估计。
+
+| 编号 | 优先级 | 工作项 | 进度 | 成本 |
+| --- | --- | --- | --- | --- |
+| 01 | P1 | [同 ID 插件更换来源时保护原有数据](#item-01) | 待定替换策略 | 中高 |
+| 02 | P1 | [插件没有运行时 SDK 导入时仍可调用](#item-02) | 已提交 `ef7a955` | 低至中 |
+| 03 | P1 | [播放器加载异常与协议支持](#item-03) | 已提交 `c0ba387`，待真机验证 | 低，协议扩展另计 |
+| 04 | P2 | [发布前自动化测试和签名检查](#item-04) | 待处理 | 低 |
+| 05 | P2 | [Android 直播正常结束后的重连](#item-05) | 待处理 | 低 |
+| 06 | P2 | [桌面 HTTP 转发的正文读取超时](#item-06) | 已复现，待修复 | 中 |
+| 07 | P2 | [桌面设置损坏时仍能启动](#item-07) | 已提交 `aded5af` | 低 |
+| 08 | P2 | [静态设置清单校验与默认值](#item-08) | 已提交 `ec9b7fe` | 低至中 |
+| 09 | P2 | [自定义子页面关闭后回传结果](#item-09) | 待定 SDK 契约 | 中 |
+| 10 | P2 | [Android 备份和换机恢复范围](#item-10) | 待定产品策略 | 低 |
+| 11 | P2 | [插件附件与校验摘要的可信来源](#item-11) | 待处理 | 中 |
+| 12 | P3 | [插件列表初始化和刷新移出主线程](#item-12) | 待测量 | 中 |
+| 13 | P3 | [桌面历史日志保留上限](#item-13) | 待处理 | 低 |
+| 14 | P3 | [校正 README 的构建依赖说明](#item-14) | 待处理 | 低 |
+| 15 | P3 | [区分两类 WebSocket 缓冲策略](#item-15) | 待处理 | 低 |
+| 16 | P3 | [桌面应用层测试覆盖](#item-16) | 部分完成，07 已覆盖设置恢复 | 中 |
+| 17 | P3 | [Windows MSI 代码签名](#item-17) | 待具备签名条件 | 中 |
+
+## 建议执行顺序
+
+1. **稳定性与插件安全**　原顺序为 02 → 03 → 07 → 08 → 01。当前先完成 03 的手机与 TV 验证，再为 01 确定数据保留规则。Android RTMP 可独立排期。
+2. **播放与数据可靠性**　05 → 06 → 10 → 11。先补齐两端的断流恢复，再处理备份和代理下载的信任边界。
+3. **发布准备**　04 → 14 → 15。在候选提交上验证发布流程，并用实际构建和连接行为核对开发文档。
+4. **独立决策与后续版本**　09 若要随首版提供，先确定 SDK 契约再更新示例。12、13、16、17 可安排到 1.0.1 或后续版本。13 的测试可纳入 16。
+
+## 第一阶段 · 稳定性与插件安全
+
+<a id="item-03"></a>
+### 03　播放器加载异常与协议支持
+
+**原问题。** 插件返回 `kind: "other"` 时，Media3 可能识别出未安装播放模块的格式。创建媒体源可在 `onPlayerError()` 之前同步抛错。原审查已确认代码路径，尚未在 Android 真机复现闪退。
+
+**已提交 `c0ba387`。** Android 在创建媒体源时处理同步异常，保留协程取消，主视频和独立音轨共用校验。局域网播放和电视手机输入共用权限申请逻辑。SDK 新增 `smoothstreaming` 格式声明，桌面端支持转发对应清单，实际解码能力取决于 libmpv。
+
+| 格式或协议 | Android | Windows 随包 libmpv |
+| --- | --- | --- |
+| HLS、DASH、MP4、HTTP-FLV | 保留已有路径 | 保留已有路径 |
+| RTSP、UDP | 已接入相应数据源，待真机播放 | 本地回环样例通过 |
+| Smooth Streaming | Media3 已解析样例清单，待真机播放 | 同一样例返回 `-17`，应用提示切换播放地址 |
+| RTMP | 尚未接入，兼容依赖待定 | 本地回环样例通过 |
+
+**验收**
+
+- [ ] 手机和 TV 分别测试不支持的协议、错误地址、无效独立音轨和缺失播放组件。播放器显示可操作的错误，能重试、切换备用地址和退出。
+- [ ] 验证普通点播、直播、分离音轨及局域网授权同意和拒绝两条路径。退出播放页时取消加载，不显示误报。
+- [x] 已核对 `c0ba387` 包含协议改动、权限处理、依赖、SDK 类型和测试。
+- [ ] 若引入 Android RTMP 原生依赖，重新检查 ABI 与 16 KB 内存页兼容性。
+- [ ] 按实际平台支持范围更新插件播放文档。SRT 和 WebRTC 暂缓。
+
+代码入口见 [Android 播放器][android-player]、[桌面播放器][desktop-player]、[播放器依赖][player-build]和 [SDK 播放契约][sdk-playback]。
+
+<a id="item-01"></a>
+### 01　同 ID 插件更换来源时保护原有数据
+
+**原问题。** 普通安装可以覆盖相同 `pluginId` 的插件。用户通过本地 ZIP、URL、npm、GitHub 或 Gitee 更换来源时，新代码可能继承旧插件的 Cookie、凭据、设置和本地存储。收藏与观看记录也按插件 ID 关联。常规更新已有目标和来源检查，普通安装及重新绑定来源还需补齐。
+
+**建议方案。** 先读取候选清单并与已安装记录比较。在执行候选入口前展示旧版与新版的版本、来源和新增权限。同来源正常升级保留数据。来源变更或无法确认来源时，要求明确确认，默认隔离旧登录状态与私有数据。收藏和观看记录是否沿用需单独决定。
+
+**验收**
+
+- [ ] 覆盖同来源升级、同 ID 跨仓库替换、手动 ZIP 覆盖、URL 安装和同包重新绑定来源。
+- [ ] 用户取消后不执行候选入口，原版本和数据保持不变。候选包校验或激活失败后仍可使用原插件。
+- [ ] 用测试凭据验证跨来源替换后的数据可见范围。失败与取消都不会提前清空原数据。
+
+代码入口见 [安装器][installer]、[插件数据存储][data-store]和 [应用导航及安装界面][app]。
+
+<a id="item-02"></a>
+### 02　插件没有运行时 SDK 导入时仍可调用
+
+**已提交 `ef7a955`。** 曾复现仅保留类型导入的插件升级成功，调用 `home()` 时却报 `undefined is not a function`。现在业务会话先通过虚拟启动模块加载 SDK，再加载插件默认导出。显式导入 SDK 的插件复用同一个模块实例。
+
+安装阶段按清单检查必需的可调用导出，不调用业务 `init()`，也不预跑首页或搜索。回归覆盖无运行时导入的升级、首页调用和实时弹幕订阅。参见 [PluginSession][session] 和 [DefaultPluginManager][manager]。
+
+<a id="item-07"></a>
+### 07　桌面设置损坏时仍能启动
+
+**已提交 `aded5af`。** 原先 `settings.properties` 中损坏的 Unicode 转义能让应用在创建窗口前退出。现在格式损坏时备份原文件并以默认配置启动。若读取或备份失败，保留原文件，设置修改仅在本次会话生效，并显示恢复提示。
+
+[设置恢复测试][settings-test] 已覆盖正常读取、损坏文件保留、读取失败、备份失败及单个字段异常。实现见 [DesktopSettingsStore][settings-store]。
+
+<a id="item-08"></a>
+### 08　静态设置清单校验与默认值
+
+**已提交 `ec9b7fe`。** 原复现中两个标签不同的同名字段可以安装，打开设置页时无法生成表单。现在安装和重读清单时检查键、控件类型、选项与默认值。原复现已在入口校验前返回 `INVALID_PACKAGE`，错误指向 `settings[1].key`。无效升级保留有效版本。
+
+清单按标准 JSON 解析。显式默认值使用字符串，省略或填 `null` 时开关与复选框取 `"false"`，多选取 `"[]"`，其余取空串。空字符串仍可作为已声明的“自动”选项。旧版已安装的不合规插件保留管理入口和用户数据。
+
+[Schema][schema] 检查结构，宿主和 `validateManifestSettings(manifest)` 补充跨字段检查。`createMockHost({ manifest })` 支持读取默认值。开发示例见[插件表单文档](PLUGIN_PAGES.md)和[测试工具文档](../testing/README.md)。本次未升级或发布 SDK 与测试包。
+
+## 第二阶段 · 播放与数据可靠性
+
+<a id="item-05"></a>
+### 05　Android 直播正常结束后的重连
+
+[Android 播放器][android-player] 将 `STATE_ENDED` 记录为结束。上游正常关闭直播连接时未必有错误回调，画面可能停在末帧。[桌面播放器][desktop-player] 已将开始播放后的 HTTP 直播 EOF 交给 `LIVE_EDGE` 恢复。
+
+**建议与验收。** 对已经开始播放、仍有播放意图的直播复用[播放页][player-screen]现有恢复逻辑。模拟正常断流、网络错误和连续断流。确认每轮最多自动重试两次，恢复稳定播放后重置计数。用户退出、切换线路或进入后台时不额外拉流，点播结束仍正常退出。
+
+<a id="item-06"></a>
+### 06　桌面 HTTP 转发的正文读取超时
+
+[PlaybackHttpRelay][relay] 使用 20 秒请求超时和 `BodyHandlers.ofInputStream()`。原回环测试中上游发完响应头后暂停正文 23 秒，请求仍未结束，恢复发送后才返回 HTTP 200。
+
+**建议与验收。** 为上游正文读取设置独立的空闲超时，每次读到数据后重新计时。超时或退出播放时关闭输入流并释放转发任务。用清单、分片和长直播覆盖首字节停顿、中途停顿、持续传输和用户取消。持续有数据的长视频不应因总播放时长被中断。
+
+<a id="item-10"></a>
+### 10　Android 备份和换机恢复范围
+
+[AndroidManifest.xml][android-manifest] 启用了自动备份。插件包、数据库和应用偏好可能被恢复，[插件数据][android-data] 则放在 `noBackupFilesDir`，Keystore 密钥也不会随普通备份迁移。因此可能恢复了插件和历史却失去登录状态，完整 HTTP 调试日志开关也可能随偏好恢复。
+
+**待决定。** 首版统一关闭备份，或仅允许恢复明确列出的非敏感偏好。分别核对云备份与设备间迁移规则。若只恢复部分偏好，应考虑调试开关和其他设置当前共用一个 [SharedPreferences 文件][android-settings]。
+
+**验收。** 测试全新安装、覆盖安装、备份恢复和换机迁移。恢复后插件清单与数据库记录一致，缺失凭据时可重新登录，详细网络日志默认关闭。
+
+<a id="item-11"></a>
+### 11　插件附件与校验摘要的可信来源
+
+[插件发布查询][provider]和[附件下载][release-service]均可经过同一个 GitHub 加速代理。代理同时提供文件和摘要时，校验无法独立确认官方附件内容。
+
+**建议与验收。** 参考[应用更新][app-update]，保留 API 与附件加速能力，优先从官方 API 核对仓库、发布版本、目标附件和摘要。官方摘要与文件不符时拒绝安装。官方无法直连或没有摘要时明确说明信任来源，避免无提示降级。测试直连、代理、代理失败回退、摘要缺失和摘要不匹配，确保失败时旧插件可用。
+
+## 第三阶段 · 发布准备
+
+<a id="item-04"></a>
+### 04　发布前自动化测试和签名检查
+
+[正式发布工作流][release-ci] 由 `app-v*` 触发。当前 Android 和 Windows 打包依赖版本检查，发布流程没有要求同一提交先通过测试。APK 已执行 `apksigner verify`，尚未核对预期发布证书指纹。
+
+- [ ] 在发布工作流内增加验证任务，或明确检查同一 SHA 的 CI 结果。验证失败时不得创建正式 Release。
+- [ ] 为 [Android CI][android-ci] 补上 `core`、`player`、`plugin-runtime`、`ui` 的 `testAndroidHostTest`。为[桌面 CI][desktop-ci]加入 `:desktopApp:test`。发布验证覆盖 SDK、testing、Simple 的构建、类型检查和测试。
+- [ ] 继续使用 `vibe-js:0.0.0-SNAPSHOT`。记录 Android 与桌面打包实际解析的快照标识及制品摘要，确保两端和测试使用预期构建。
+- [ ] 发布前核对 Android 证书 SHA-256 指纹、版本号、版本代码和产物名。用故意失败的测试及错误指纹验证发布会停止，演练时不创建正式发布。
+
+<a id="item-14"></a>
+### 14　校正 README 的构建依赖说明
+
+[README](../README.md) 写的是 pnpm `12.4.2`，[根 package.json](../package.json) 指定 `12.29.0`。README 建议用于本地构建的 vibe-js 提交 `6a94e08` 缺少当前 [PluginSession][session] 使用的 `ModuleTimingCollector`。
+
+**验收。** 统一 pnpm 版本，选取实测兼容的 vibe-js 源码提交，按文档在干净环境构建 JVM 和 Android 制品。保留默认 GitHub Packages 快照依赖，明确本地源码构建是可选路径。
+
+<a id="item-15"></a>
+### 15　区分两类 WebSocket 缓冲策略
+
+[宿主 API 文档](PLUGIN_HOST_API.md#websocket-实时消息) 目前统一写成队列满时关闭连接。[PluginHttpClient][http-client] 实际按客户端区分策略。
+
+| 连接 | 接收容量 | 发送容量 | 接收队列满时 |
+| --- | ---: | ---: | --- |
+| 普通业务连接 | 16 | 4 | `CLOSE`，结束连接并报告错误 |
+| 实时弹幕专用连接 | 256 | 16 | `SUSPEND`，等待接收队列腾出空间 |
+
+**验收。** 文档区分普通客户端、实时弹幕专用客户端及专用客户端不可用时的回退。单条消息大小限制单独说明。用突发消息和慢处理器验证描述，无需修改当前容量。
+
+## 独立决策与后续版本
+
+<a id="item-09"></a>
+### 09　自定义子页面关闭后回传结果
+
+[SDK 页面契约][sdk-pages] 允许返回 `close.result`。[应用导航][app] 的普通 `openPage` 没有注册结果接收方，父页面拿不到字典。认证页已有完成回调，主要负责重试原业务。
+
+**待决定。** 若需要回传，可由父页面在 `openPage` 声明可选回调动作，子页关闭后调用父页面的 `onPageEvent()`。先确定成功、取消、系统返回、嵌套页面的语义，再同步宿主、SDK、testing 和页面示例。若延期，应在文档注明当前限制。
+
+**验收。** 选中结果只回传到对应父页面一次，已退出的父页面不会接收结果，认证重试保持独立。
+
+<a id="item-12"></a>
+### 12　插件列表初始化和刷新移出主线程
+
+[Android 入口][android-main]与[桌面入口][desktop-main]在 Compose 初始化和刷新时同步读取 `manager.inventory()` 和更新状态。已确认调用路径，尚未量化对低性能 TV 的影响。
+
+**验收。** 先记录不同插件数量下的冷启动与刷新耗时，再将文件和数据库读取移到 IO 调度器。在主线程提交一致的列表与更新状态，验证快速安装、禁用、删除和连续刷新时旧结果不会覆盖新结果。
+
+<a id="item-13"></a>
+### 13　桌面历史日志保留上限
+
+[桌面日志][desktop-log] 按启动时间命名，每次启动最多轮转 3 个约 5 MiB 的文件。多次启动产生的历史文件尚无总量限制。
+
+**验收。** 确定保留天数、总容量和手动清理入口。按时间清理本应用的旧日志，跳过正在使用的文件。覆盖并行启动、文件被占用、目录不可写和其他无关文件，清理失败不影响启动。
+
+<a id="item-16"></a>
+### 16　桌面应用层测试覆盖
+
+**部分完成。** 07 已建立 `:desktopApp:test` 并加入 5 个设置恢复测试。后续补充[日志轮转][desktop-log]、[更新安装交接][desktop-update]和[数据目录选择及打开][desktop-main]的测试。
+
+**验收。** 覆盖同一时间启动的文件名冲突、路径含空格或特殊字符、无写权限、安装器缺失和启动失败。自动化测试使用临时目录及模拟进程，不执行真实系统安装。Windows 安装流程另做人工回归。
+
+<a id="item-17"></a>
+### 17　Windows MSI 代码签名
+
+当前发布流程可以构建并上传 MSI，尚未配置 Windows 代码签名。具备证书或签名服务后，安排在打包完成、计算最终摘要和上传之前签名并添加可信时间戳。
+
+**验收。** 在干净的 Windows 环境检查签名状态、发布者、时间戳和最终文件摘要。签名失败时停止发布，并实际验证全新安装、升级和卸载。
+
+## 验证记录与发布检查
+
+### 已有证据
+
+| 验证范围 | 结果 | 适用边界 |
+| --- | --- | --- |
+| 原审查 `898d175` | Kotlin 464 项、TypeScript 88 项通过。Android Debug、Release、UI AAR 和 Windows MSI 构建成功 | Android Release 使用临时测试签名，APK 签名和 16 KB 对齐检查通过。Debug 和 Release Lint 各 5 条警告，无错误。MSI 使用 WiX 3.14 和独立临时目录构建 |
+| 03 和 08 合并验证，代码对应 `c0ba387` | Kotlin 487 项、TypeScript 112 项通过，Android Debug 构建成功 | 使用本地工作区和 Gradle 增量构建结果，最终发布包及真机播放仍需单独验证 |
+| 08 清单兼容性 | 10 个相邻插件和 Simple 的 11 份清单通过宿主、Schema 和测试包校验。另有 3 个文档用例通过 | 只验证清单与示例，不代表外部插件的登录、网络和播放已实测 |
+
+本地复现记录位于 `build/review-tests/` 下的 `v1-898d175/`、`plugin-runtime-02/`、`player-03/`、`desktop-settings-07/` 和 `manifest-08/`。这些文件未纳入 Git，清理构建目录后可能不再保留。
+
+### 已核对的历史问题
+
+- `tdanmaku` 已通过 GitHub Packages 引入，[Gradle 仓库配置](../settings.gradle.kts) 限定根模块和平台模块的来源。原本的本地 AAR 打包问题已解决。原审查更新凭据后，依赖刷新成功。
+- 按既定方案保留 [vibe-js 快照版本](../gradle/libs.versions.toml)。04 负责记录发布时实际使用的制品。
+- 弹幕已有预加载等待上限、延迟接入、独立认证和重试逻辑。保留播放回归检查，不再单列修复项。
+
+### 1.0.0 候选版本验收
+
+- [ ] 记录候选提交 SHA，确认 01、03 的实际交付范围。在该提交的干净检出中执行 04 的测试、Lint 和打包，记录依赖及产物摘要。
+- [ ] **Android 手机和 TV**　用正式证书签名并核对证书指纹、版本和 16 KB 对齐。验证全新安装、覆盖安装、启动、遥控器焦点、系统返回及手机横竖屏切换。
+- [ ] **插件与账号**　验证本地 ZIP、URL、npm、GitHub 和 Gitee 安装、同源更新、跨来源替换、失败回退、重装及删除。检查设置、Cookie、登录凭据、验证码、收藏和观看进度。
+- [ ] **播放与弹幕**　验证点播结束退出、直播正常结束和异常断流、备用地址、独立音轨、弹幕超时后加入和认证重试。分别记录设备、系统、流格式和结果。
+- [ ] **Windows**　实际安装 MSI，验证启动、播放、设置恢复、更新交接、覆盖升级和卸载。检查应用附带的 libmpv、HEIC 解码库与 JVM 能在目标环境加载。
+- [ ] **发布流程**　核对 `app-v1.0.0` 与应用版本、APK 和 MSI 文件名、摘要及更新识别逻辑。记录仍未解决的已知限制，再决定是否发布。
+
+[android-player]: ../player/src/androidMain/kotlin/com/muedsa/plugscape/player/PlayerSurface.android.kt
+[desktop-player]: ../player/src/jvmMain/kotlin/com/muedsa/plugscape/player/MpvPlayerController.kt
+[player-build]: ../player/build.gradle.kts
+[sdk-playback]: ../sdk/src/playback.ts
+[installer]: ../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/install/PluginInstaller.kt
+[data-store]: ../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/storage/PluginDataStore.kt
+[app]: ../ui/src/commonMain/kotlin/com/muedsa/plugscape/ui/App.kt
+[session]: ../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/PluginSession.kt
+[manager]: ../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/DefaultPluginManager.kt
+[settings-test]: ../desktopApp/src/test/kotlin/com/muedsa/plugscape/DesktopSettingsStoreTest.kt
+[settings-store]: ../desktopApp/src/main/kotlin/com/muedsa/plugscape/DesktopSettingsStore.kt
+[schema]: ../sdk/schema/plugin.schema.json
+[player-screen]: ../ui/src/commonMain/kotlin/com/muedsa/plugscape/ui/screens/media/PlayerScreen.kt
+[relay]: ../player/src/jvmMain/kotlin/com/muedsa/plugscape/player/PlaybackHttpRelay.kt
+[android-manifest]: ../androidApp/src/main/AndroidManifest.xml
+[android-data]: ../androidApp/src/main/kotlin/com/muedsa/plugscape/AndroidPluginData.kt
+[android-settings]: ../androidApp/src/main/kotlin/com/muedsa/plugscape/AndroidSettingsStore.kt
+[provider]: ../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/install/ReleaseProvider.kt
+[release-service]: ../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/install/ReleasePluginService.kt
+[app-update]: ../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/update/AppUpdateService.kt
+[release-ci]: ../.github/workflows/release-app.yml
+[android-ci]: ../.github/workflows/android.yml
+[desktop-ci]: ../.github/workflows/desktop.yml
+[http-client]: ../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/PluginHttpClient.kt
+[sdk-pages]: ../sdk/src/pages.ts
+[android-main]: ../androidApp/src/main/kotlin/com/muedsa/plugscape/MainActivity.kt
+[desktop-main]: ../desktopApp/src/main/kotlin/com/muedsa/plugscape/main.kt
+[desktop-log]: ../desktopApp/src/main/kotlin/com/muedsa/plugscape/DesktopLogging.kt
+[desktop-update]: ../desktopApp/src/main/kotlin/com/muedsa/plugscape/DesktopAppUpdate.kt
