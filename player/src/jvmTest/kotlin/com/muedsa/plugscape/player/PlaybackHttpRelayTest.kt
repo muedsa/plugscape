@@ -282,6 +282,81 @@ class PlaybackHttpRelayTest {
         assertEquals(listOf("/adaptive/chunk-4.m4s", "/init.mp4"), requestedSegments.map { it.path })
     }
 
+    @Test
+    fun preservesSmoothStreamingTemplatesAndScopesCredentialsToTheManifestOrigin() {
+        val headers = ConcurrentLinkedQueue<List<String?>>()
+        TestOrigin { exchange ->
+            headers += exchange.mediaHeaders()
+            exchange.respond(exchange.requestURI.toString())
+        }.use { cdn ->
+            TestOrigin { exchange ->
+                when (exchange.requestURI.path) {
+                    "/stream" -> exchange.redirectTo("/live/show.ism/Manifest")
+                    "/live/show.ism/Manifest" -> exchange.respond(
+                        """
+                        <SmoothStreamingMedia>
+                          <StreamIndex Url="QualityLevels({bitrate})/Fragments(video={start time})?sig=a%2Fb"/>
+                          <StreamIndex Url="${cdn.url}/chunk?start={start_time}&amp;rate={Bitrate}"/>
+                        </SmoothStreamingMedia>
+                        """.trimIndent(),
+                    )
+                    else -> {
+                        headers += exchange.mediaHeaders()
+                        exchange.respond(exchange.requestURI.toString())
+                    }
+                }
+            }.use { origin ->
+                val descriptor = PlaybackDescriptor(
+                    "${origin.url}/stream",
+                    kind = StreamKind.SMOOTH_STREAMING,
+                    headers = mapOf("Authorization" to "Bearer abc", "Cookie" to "session=1"),
+                )
+                PlaybackHttpRelay(descriptor).use { relay ->
+                    val response = request(relay.url, headers = mapOf("Range" to "bytes=0-"))
+                    assertEquals("application/vnd.ms-sstr+xml", response.header("Content-Type"))
+                    val streams = DocumentBuilderFactory.newInstance().newDocumentBuilder()
+                        .parse(response.body.byteInputStream()).getElementsByTagName("StreamIndex")
+                    val video = (streams.item(0) as Element).getAttribute("Url")
+                    val audio = (streams.item(1) as Element).getAttribute("Url")
+                    val chunk = request(video.replace("{bitrate}", "4096").replace("{start time}", "12"))
+                    assertEquals("/live/show.ism/QualityLevels(4096)/Fragments(video=12)?sig=a%2Fb", chunk.body)
+                    assertEquals(listOf(null, "Bearer abc", "session=1", null), headers.remove())
+                    val audioChunk = request(audio.replace("{start_time}", "12").replace("{Bitrate}", "128"))
+                    assertEquals("/chunk?start=12&rate=128", audioChunk.body)
+                    assertEquals(listOf(null, null, null, null), headers.remove())
+                }
+            }
+        }
+    }
+
+    @Test
+    fun detectsSmoothStreamingWithoutKindAndDoesNotTreatQueryOnlyChunksAsManifests() {
+        TestOrigin { exchange ->
+            val uri = exchange.requestURI
+            if (uri.rawQuery == "time=4") {
+                exchange.respond(uri.toString())
+            } else {
+                val mime = if (uri.path == "/opaque") "application/vnd.ms-sstr+xml; charset=utf-8"
+                else "application/octet-stream"
+                exchange.respond(
+                    """<SmoothStreamingMedia><StreamIndex Url="?time={start time}"/></SmoothStreamingMedia>""",
+                    contentType = mime,
+                )
+            }
+        }.use { origin ->
+            for (path in listOf("/live.isml/Manifest", "/opaque")) {
+                PlaybackHttpRelay(PlaybackDescriptor("${origin.url}$path?entry=1")).use { relay ->
+                    val response = request(relay.url)
+                    assertEquals("application/vnd.ms-sstr+xml", response.header("Content-Type"))
+                    val stream = DocumentBuilderFactory.newInstance().newDocumentBuilder()
+                        .parse(response.body.byteInputStream()).getElementsByTagName("StreamIndex").item(0) as Element
+                    val chunk = request(stream.getAttribute("Url").replace("{start time}", "4"))
+                    assertEquals("$path?time=4", chunk.body)
+                }
+            }
+        }
+    }
+
     private fun HttpExchange.mediaHeaders(): List<String?> =
         listOf("X-Media-Token", "Authorization", "Cookie", "Range").map(requestHeaders::getFirst)
 
@@ -290,9 +365,9 @@ class PlaybackHttpRelayTest {
         sendResponseHeaders(302, -1)
     }
 
-    private fun HttpExchange.respond(body: String, status: Int = 200) {
+    private fun HttpExchange.respond(body: String, status: Int = 200, contentType: String = "application/octet-stream") {
         val bytes = body.encodeToByteArray()
-        responseHeaders.set("Content-Type", "application/octet-stream")
+        responseHeaders.set("Content-Type", contentType)
         sendResponseHeaders(status, bytes.size.toLong())
         responseBody.write(bytes)
     }

@@ -2,6 +2,7 @@ package com.muedsa.plugscape.player
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import androidx.annotation.OptIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -24,18 +25,23 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.UdpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.rtsp.RtspMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.FilteringMediaSource
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
 import com.muedsa.plugscape.core.httpOriginForLog
 import com.muedsa.plugscape.core.logFailure
+import com.muedsa.plugscape.core.runCatchingCancellable
+import com.muedsa.plugscape.platform.rememberLocalNetworkPermission
 import com.muedsa.plugscape.plugin.api.ClearKeyDrm
 import com.muedsa.plugscape.plugin.api.PlaybackDescriptor
 import com.muedsa.plugscape.plugin.api.StreamKind
@@ -54,7 +60,10 @@ import kotlinx.coroutines.launch
 actual fun rememberPlayerController(httpDebugLogging: Boolean): PlayerController {
     val context = LocalContext.current
     val enabled by rememberUpdatedState(httpDebugLogging)
-    val controller = remember(context) { Media3PlayerController(context) { enabled } }
+    val ensureAccess = rememberLocalNetworkPermission()
+    val controller = remember(context, ensureAccess) {
+        Media3PlayerController(context, ensureAccess) { enabled }
+    }
     DisposableEffect(controller) {
         onDispose { controller.release() }
     }
@@ -80,6 +89,7 @@ actual fun VideoSurface(controller: PlayerController, modifier: Modifier) {
 @OptIn(UnstableApi::class)
 class Media3PlayerController(
     context: Context,
+    private val requestLocalNetwork: suspend () -> Boolean,
     private val httpDebugEnabled: () -> Boolean = { false },
 ) : PlayerController {
 
@@ -149,7 +159,7 @@ class Media3PlayerController(
                         playing = false,
                         buffering = false,
                         ready = false,
-                        error = keyError?.message ?: error.message ?: "视频播放失败",
+                        error = keyError?.message ?: media3PlaybackError(error.errorCode) ?: error.message ?: "视频播放失败",
                         playWhenReady = player.playWhenReady,
                         recovery = recovery,
                     )
@@ -245,9 +255,27 @@ class Media3PlayerController(
     override suspend fun load(descriptor: PlaybackDescriptor, playWhenReady: Boolean) {
         val mediaId = (++loadSequence).toString()
         _mediaInfo.value = PlaybackMediaInfo()
+        // 创建媒体源和合并独立音轨都可能在 prepare 前同步失败，此时没有 onPlayerError 回调。
+        // 由控制器统一收尾，确保界面能结束本次加载并继续使用重试、切换地址和返回操作。
+        runCatchingCancellable { prepare(mediaId, descriptor, playWhenReady) }.onFailure { failure ->
+            val message = media3LoadError(failure)
+            logFailure("Player/Media3", failure) { "无法加载媒体，格式 ${descriptor.kind}" }
+            requiresExternalAudio = false
+            // 新地址构建失败时，旧地址可能仍在播放。停止它并移除旧时间轴，避免污染下一次续播。
+            runCatchingCancellable {
+                player.stop()
+                player.clearMediaItems()
+            }.onFailure { error ->
+                if (error !is Exception && error !is LinkageError) throw error
+                logFailure("Player/Media3", error) { "加载失败后清理播放状态失败" }
+            }
+            _state.value = PlayerState(live = descriptor.live, speed = state.value.speed, error = message)
+        }
+    }
+
+    private suspend fun prepare(mediaId: String, descriptor: PlaybackDescriptor, playWhenReady: Boolean) {
         val videoSource = mediaSource(mediaId, descriptor.url, descriptor.kind, descriptor.headers, descriptor.drm)
         val audio = descriptor.audio
-        requiresExternalAudio = audio != null
         val source = if (audio == null) {
             videoSource
         } else {
@@ -258,6 +286,15 @@ class Media3PlayerController(
                 FilteringMediaSource(audioSource, C.TRACK_TYPE_AUDIO),
             )
         }
+        // 创建工厂还不会联网。先确认两路地址均有效，避免为无效的 UDP 端口等情况弹出权限请求。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN &&
+            (needsLocalNetwork(descriptor.url) || (audio != null && needsLocalNetwork(audio.url)))
+        ) {
+            // 等待系统弹窗时不让上一条流在后台继续播放。
+            if (player.mediaItemCount > 0) player.pause()
+            if (!requestLocalNetwork()) throw InvalidMediaSource("请在系统设置中允许 Plugscape 访问局域网后重试")
+        }
+        requiresExternalAudio = audio != null
         // 换源不会清除 Media3 的 playbackParameters，沿用真实倍速避免界面与弹幕时钟回退到 1×。
         _state.value = PlayerState(
             live = descriptor.live,
@@ -278,11 +315,20 @@ class Media3PlayerController(
         headers: Map<String, String>,
         drm: ClearKeyDrm?,
     ): MediaSource {
+        val protocol = media3Protocol(url, drm != null)
+        // Media3 部分 RTSP 路径区分大小写，只规范化协议名，保留原始路径和签名参数。
+        val uri = Uri.parse(url).normalizeScheme()
+        val item = MediaItem.Builder().setMediaId(mediaId).setUri(uri)
+        // 专用网络协议不能走 OkHttp，也不继承 HTTP 凭据。直接指定工厂，避免流名后缀被误判为 HTTP 清单。
+        when (protocol) {
+            Media3Protocol.RTSP -> return RtspMediaSource.Factory().createMediaSource(item.build())
+            Media3Protocol.UDP -> return ProgressiveMediaSource.Factory { UdpDataSource() }.createMediaSource(item.build())
+            Media3Protocol.HTTP -> Unit
+        }
         // 主视频和外置音轨各自绑定入口与凭据，换源后由新工厂处理对应地址的子请求。
         val http = PlaybackHttpClient(url, headers, httpDebugEnabled)
         val dataSourceFactory = OkHttpDataSource.Factory(http).setDefaultRequestProperties(http.defaultHeaders)
         val upstream = Media3HttpDebugDataSource.factory(dataSourceFactory, httpDebugEnabled)
-        val uri = Uri.parse(url)
         // 普通 MP4 的解析器会直接读取 NAL 长度，需要在此之前处理整样本加密。
         // 和 DefaultMediaSourceFactory 一样识别扩展名，避免把 kind=other 的清单及其分片当作单个文件。
         val source = if (drm != null && (kind == StreamKind.MP4 || kind == StreamKind.OTHER) &&
@@ -291,17 +337,13 @@ class Media3PlayerController(
             CencMp4DataSource.factory(upstream, drm)
         } else upstream
         val factory = DefaultMediaSourceFactory(source)
-        val mediaItem = MediaItem.Builder().setMediaId(mediaId).setUri(uri).apply {
+        val mediaItem = item.apply {
             if (drm != null) {
                 setDrmConfiguration(MediaItem.DrmConfiguration.Builder(C.CLEARKEY_UUID).setMultiSession(true).build())
                 factory.setDrmSessionManagerProvider { drm.sessionManager() }
             }
-            // 签名链接可能没有文件扩展名，显式标明 HLS 和 DASH 清单类型。
-            when (kind) {
-                StreamKind.HLS -> setMimeType(MimeTypes.APPLICATION_M3U8)
-                StreamKind.DASH -> setMimeType(MimeTypes.APPLICATION_MPD)
-                else -> Unit
-            }
+            // 签名链接可能没有文件扩展名。未声明清单类型时交给 Media3 从地址或内容识别。
+            kind.manifestMimeType()?.let { setMimeType(it) }
         }.build()
         return factory.createMediaSource(mediaItem)
     }

@@ -187,6 +187,10 @@ internal fun mpvRenderParams(vararg values: Pair<Int, Pointer>): Pointer {
     return parameters.first().pointer
 }
 
+/** libmpv/client.h 中的 mpv_error 值，与 mpv_event_end_file.reason 分开处理。 */
+internal const val MPV_ERROR_UNKNOWN_FORMAT = -17
+internal const val MPV_ERROR_UNSUPPORTED = -18
+
 internal fun LibMpv.checkStatus(status: Int, operation: String, recovery: PlaybackRecovery? = null) {
     if (status < 0) throw MpvNativeFailure("$operation 失败（$status，${mpv_error_string(status)}）", recovery)
 }

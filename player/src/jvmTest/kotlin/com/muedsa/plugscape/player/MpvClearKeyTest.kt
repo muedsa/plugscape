@@ -38,6 +38,16 @@ class MpvClearKeyTest {
     }
 
     @Test
+    fun rejectsClearKeyOnSmoothStreamingForVideoAndExternalAudio() {
+        val drm = ClearKeyDrm(listOf(video))
+        val smooth = primary.copy(kind = StreamKind.SMOOTH_STREAMING, drm = drm)
+        val audio = ExternalAudio("https://example.test/audio", StreamKind.SMOOTH_STREAMING, drm = drm)
+        assertFailsWith<MpvUnavailable> { smooth.mpvClearKeyOptions() }
+        assertFailsWith<MpvUnavailable> { primary.copy(audio = audio).mpvClearKeyOptions() }
+        assertNull(smooth.copy(drm = null).mpvClearKeyOptions())
+    }
+
+    @Test
     fun mapsMultipleKeysByKidAcrossVideoAndExternalAudio() {
         val two = ClearKeyDrm(listOf(video, audio))
         val dash = primary.copy(kind = StreamKind.DASH, drm = two)

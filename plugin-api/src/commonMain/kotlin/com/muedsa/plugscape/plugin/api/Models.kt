@@ -250,6 +250,10 @@ enum class StreamKind {
     @SerialName("dash")
     DASH,
 
+    /** IIS Smooth Streaming 清单。签名地址缺少 .ism/Manifest 等特征时可以显式指定。 */
+    @SerialName("smoothstreaming")
+    SMOOTH_STREAMING,
+
     @SerialName("mp4")
     MP4,
 

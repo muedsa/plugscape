@@ -21,7 +21,8 @@ internal fun PlaybackDescriptor.mpvClearKeyOptions(): String? {
                 add(StreamKind.MP4, drm)
                 add(StreamKind.DASH, drm)
             }
-            StreamKind.FLV, StreamKind.HLS -> throw MpvUnavailable("桌面端 ClearKey 仅支持 CENC MP4 和 DASH")
+            StreamKind.FLV, StreamKind.HLS, StreamKind.SMOOTH_STREAMING ->
+                throw MpvUnavailable("桌面端 ClearKey 仅支持 CENC MP4 和 DASH")
         }
     }
     add(kind, drm)

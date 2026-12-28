@@ -5,6 +5,7 @@ import com.muedsa.plugscape.plugin.api.PlaybackDescriptor
 import com.muedsa.plugscape.plugin.api.StreamKind
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import org.w3c.dom.Document
 import org.w3c.dom.Element
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -28,7 +29,7 @@ import kotlin.time.TimeSource
 
 /**
  * 本次播放独占的回环服务负责转发自定义请求头，并在跨源请求中去掉登录凭据。
- * 播放器负责解复用、缓冲和跳转。媒体正文直接传输，仅 HLS/DASH 清单需要改写子资源地址。
+ * 播放器负责解复用、缓冲和跳转。媒体正文直接传输，仅自适应清单需要改写子资源地址。
  */
 internal class PlaybackHttpRelay(
     descriptor: PlaybackDescriptor,
@@ -171,6 +172,7 @@ internal class PlaybackHttpRelay(
         val manifestMime = when (manifest) {
             StreamKind.HLS -> "application/vnd.apple.mpegurl"
             StreamKind.DASH -> "application/dash+xml"
+            StreamKind.SMOOTH_STREAMING -> SmoothStreamingMime
             else -> null
         }
         if (manifestMime != null && status == 200) {
@@ -195,7 +197,7 @@ internal class PlaybackHttpRelay(
             val rewritten = if (manifest == StreamKind.HLS) {
                 rewriteHls(bytes.decodeToString(), upstream).encodeToByteArray()
             } else {
-                rewriteDash(bytes, upstream)
+                rewriteXmlManifest(bytes, upstream, manifest)
             }
             exchange.responseHeaders.remove("Content-Encoding")
             exchange.sendResponseHeaders(status, rewritten.size.toLong())
@@ -224,6 +226,7 @@ internal class PlaybackHttpRelay(
         return when {
             "mpegurl" in mime || uri.path.endsWith(".m3u8", ignoreCase = true) -> StreamKind.HLS
             mime == "application/dash+xml" || uri.path.endsWith(".mpd", ignoreCase = true) -> StreamKind.DASH
+            mime == SmoothStreamingMime || smoothManifestPath.containsMatchIn(uri.path) -> StreamKind.SMOOTH_STREAMING
             else -> null
         }
     }
@@ -250,7 +253,8 @@ internal class PlaybackHttpRelay(
         }
     }
 
-    private fun rewriteDash(bytes: ByteArray, upstream: URI): ByteArray {
+    /** 共享 XML 的大小限制和外部资源访问限制。两类清单的模板语法和基准地址规则不同。 */
+    private fun rewriteXmlManifest(bytes: ByteArray, upstream: URI, kind: StreamKind): ByteArray {
         val factory = DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = true
             setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
@@ -258,6 +262,32 @@ internal class PlaybackHttpRelay(
             setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "")
         }
         val document = factory.newDocumentBuilder().parse(bytes.inputStream())
+        if (kind == StreamKind.SMOOTH_STREAMING) {
+            rewriteSmoothStreaming(document, upstream)
+        } else {
+            rewriteDash(document, upstream)
+        }
+        return ByteArrayOutputStream().use {
+            TransformerFactory.newInstance().newTransformer().transform(DOMSource(document), StreamResult(it))
+            it.toByteArray()
+        }
+    }
+
+    private fun rewriteSmoothStreaming(document: Document, upstream: URI) {
+        val streams = document.getElementsByTagNameNS("*", "StreamIndex")
+        for (index in 0 until streams.length) {
+            val element = streams.item(index) as Element
+            val template = element.getAttribute("Url")
+            if (template.isBlank()) continue
+            // {bitrate} 和 {start time} 不是合法的 URI 字符。只解析模板前缀，保留占位符和签名的原始编码。
+            val prefix = template.substringBefore('{')
+            val target = upstream.resolveResource(prefix.ifEmpty { "." })
+            require(target.isHttp()) { "Smooth Streaming 分片必须使用 HTTP 或 HTTPS" }
+            element.setAttribute("Url", relayUrl(target, null, media = true) + template.drop(prefix.length))
+        }
+    }
+
+    private fun rewriteDash(document: Document, upstream: URI) {
         fun rewrite(element: Element, parentBase: URI) {
             val children = (0 until element.childNodes.length).mapNotNull { element.childNodes.item(it) as? Element }
             val baseUrls = children.filter { it.localName == "BaseURL" }
@@ -289,10 +319,6 @@ internal class PlaybackHttpRelay(
             base.textContent = relayUrl(upstream.resolveResource("."), null)
             root.insertBefore(base, root.firstChild)
         }
-        return ByteArrayOutputStream().use {
-            TransformerFactory.newInstance().newTransformer().transform(DOMSource(document), StreamResult(it))
-            it.toByteArray()
-        }
     }
 
     /**
@@ -322,7 +348,9 @@ internal class PlaybackHttpRelay(
         val index = origins.indexOf(origin).takeIf { it >= 0 } ?: origins.size.also { origins += origin }
         val target = uri.rawPath.ifEmpty { "/" } + (uri.rawQuery?.let { "?$it" } ?: "")
         // 用与 upstreamUrl 一致的地址保存清单类型，避免入口的 #片段、默认端口或空路径导致查找失败。
-        if (kind == StreamKind.HLS || kind == StreamKind.DASH) hints[URI("$origin$target")] = kind
+        if (kind == StreamKind.HLS || kind == StreamKind.DASH || kind == StreamKind.SMOOTH_STREAMING) {
+            hints[URI("$origin$target")] = kind
+        }
         val route = if (media) mediaPrefix else prefix
         return "$local$route$index$target"
     }
@@ -351,6 +379,8 @@ internal class PlaybackHttpRelay(
 
     private companion object {
         const val maxManifestBytes = 4 * 1024 * 1024
+        const val SmoothStreamingMime = "application/vnd.ms-sstr+xml"
+        val smoothManifestPath = Regex("""\.isml?/manifest/?$""", RegexOption.IGNORE_CASE)
         val httpClient: HttpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build()
         val redirectStatuses = setOf(301, 302, 303, 307, 308)
         val managedHeaders = setOf(

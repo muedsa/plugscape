@@ -1,5 +1,10 @@
-/** 播放流类别，由宿主按平台交给相应播放器。 */
-export type StreamKind = "hls" | "dash" | "mp4" | "flv" | "other";
+/**
+ * HTTP 清单地址没有可识别的后缀时，请显式指定 hls、dash 或 smoothstreaming。
+ * Android 使用 Media3 解析 Smooth Streaming，桌面端的支持情况取决于本机 libmpv，建议提供备用地址。
+ * RTSP 和 UDP 由 URL 协议识别，kind 填 other。直播请同时设置 live: true。
+ * 例如 rtsp://camera.local/live、udp://239.0.0.1:1234。UDP 单播用本机接收地址和端口。
+ */
+export type StreamKind = "hls" | "dash" | "smoothstreaming" | "mp4" | "flv" | "other";
 
 /** CENC AES-CTR 的一把内容密钥。两个字段均为 32 个十六进制字符，大小写不限，不带前缀或连字符。 */
 export interface ClearKey {
@@ -41,7 +46,7 @@ export interface ExternalAudio {
   url: string;
   /** 对于带初始化信息和索引的单轨 fMP4 文件，填写 `mp4`。 */
   kind?: StreamKind;
-  /** 音频请求使用的完整请求头，省略时使用空请求头。 */
+  /** 独立音频的 HTTP 请求头，省略时使用空请求头。 */
   headers?: Record<string, string>;
   /** 独立音轨自己的密钥配置，省略时不继承视频配置。 */
   drm?: ClearKeyDrm;
@@ -55,7 +60,7 @@ export interface Alternative {
   label: string;
   url: string;
   kind: StreamKind;
-  /** 此地址使用的完整请求头，省略时使用空请求头。 */
+  /** 此地址使用的完整 HTTP 请求头，省略时使用空请求头。 */
   headers?: Record<string, string>;
   /** 此备用地址对应的独立音轨。省略时从本地址读取内置音轨。 */
   audio?: ExternalAudio;
@@ -72,7 +77,7 @@ export interface PlaybackDescriptor {
   url: string;
   /** 已知流类别时可填写它，便于宿主选择合适的播放器策略。 */
   kind?: StreamKind;
-  /** 媒体请求所需的附加头，例如 Referer 和 User-Agent。 */
+  /** 仅用于 HTTP(S) 请求，例如 Referer 和 User-Agent。其他播放协议不继承这些头。 */
   headers?: Record<string, string>;
   /** 是否为直播或持续更新的流。 */
   live?: boolean;

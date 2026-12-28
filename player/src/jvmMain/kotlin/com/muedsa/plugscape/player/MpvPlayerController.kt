@@ -220,11 +220,17 @@ internal class MpvPlayerController(
                             next = next.markEnded()
                         }
                         4 -> {
+                            // 有些 libmpv 构建能打开 HTTP 连接，但没有对应的清单解析器（例如 Smooth Streaming）。
+                            // 格式不受支持时无需重试相同地址，保留界面的手动换源入口。
+                            val status = data.getInt(4)
+                            if (status == MPV_ERROR_UNKNOWN_FORMAT || status == MPV_ERROR_UNSUPPORTED) {
+                                throw MpvUnavailable("当前 libmpv 无法播放此媒体格式，请尝试其他播放地址")
+                            }
                             // libmpv 只提供结束原因和原生错误码。仅为已建立的 HTTP 媒体流尝试恢复。
                             val recovery = if (active.httpStream && active.fileLoaded) {
                                 if (next.live) PlaybackRecovery.LIVE_EDGE else PlaybackRecovery.RESUME_POSITION
                             } else null
-                            active.api.checkStatus(data.getInt(4), "播放", recovery)
+                            active.api.checkStatus(status, "播放", recovery)
                         }
                         else -> active.fileLoaded = false
                     }
