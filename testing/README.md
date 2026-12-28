@@ -75,7 +75,50 @@ it("把站点的 401 响应转换成登录请求", async () => {
 
 - `createMockHost(options)` 安装当前 Node 环境的宿主桥接。每个用例创建自己的宿主，在 `finally` 或 `afterEach` 中调用 `restore()`。同一全局环境中的用例顺序运行。
 - `host.call<T>(source, method, args)` 原样传参，保留 `this` 并等待异步结果。它会在该宿主首次执行插件业务方法前等待 `init()`，然后对业务结果做一次 JSON 序列化和反序列化，以模拟插件结果的传输边界。
-- `settings`、`storage` 和 `secrets` 可指定独立初值。`settings` 中的值使用字符串，需要的默认值在用例中显式提供。
+- `settings`、`storage` 和 `secrets` 可指定独立初值。`settings` 的值使用字符串。省略 `manifest` 时，模拟宿主直接读取用例传入的 `settings`，没有提供的键返回 `null`。
+
+## 校验清单设置
+
+本节的 `validateManifestSettings` 和 `createMockHost({ manifest })` 需要使用当前仓库的构建产物或包含这两个接口的后续版本。已发布的 3.6.0 不包含这两个接口。
+
+把解析后的 `plugin.json` 对象传给 `validateManifestSettings(manifest)`。它只检查静态 `settings`，返回按键索引的默认值字典。清单省略 `settings` 时返回 `{}`。出错时抛出带字段路径的 `TypeError`。建议和 [JSON Schema](https://github.com/muedsa/plugscape/blob/main/sdk/schema/plugin.schema.json) 一起使用，后者还会检查入口、版本等清单结构。
+
+下面的示例可保存为 `test/settings.test.ts`。它演示了显式空字符串覆盖默认值，以及如何发现标签不同的重复键。
+
+~~~ts
+import { settings } from "@plugscape/sdk";
+import { createMockHost, validateManifestSettings } from "@plugscape/testing";
+import { expect, it } from "vitest";
+
+const quality = {
+  key: "quality", type: "select", label: "清晰度", default: "hd",
+  options: [{ label: "自动", value: "" }, { label: "高清", value: "hd" }],
+};
+const manifest = {
+  settings: [quality, { key: "preview", type: "switch", label: "展示预告" }],
+};
+
+it("已保存的空字符串仍表示用户选择了自动", async () => {
+  expect(validateManifestSettings(manifest)).toEqual({ quality: "hd", preview: "false" });
+  const host = createMockHost({ manifest, settings: { quality: "", removed: "old" } });
+  try {
+    expect(await settings.get("quality")).toBe("");
+    expect(await settings.get("preview")).toBe("false");
+    expect(await settings.get("removed")).toBeNull();
+  } finally {
+    host.restore();
+  }
+});
+
+it("隐藏字段与可见字段不能共用一个键", () => {
+  const duplicate = { key: "quality", type: "hidden", label: "旧清晰度" };
+  expect(() => validateManifestSettings({ settings: [quality, duplicate] })).toThrow("settings[1].key");
+});
+~~~
+
+传入 `manifest` 后，`createMockHost` 会在安装桥接前自动校验。只有已声明的键可以通过 `settings.get` 读取。用户保存的字符串优先，其次是清单的 `default`。省略 `default` 或填写 `null` 时，开关和复选框返回 `"false"`，多选返回 `"[]"`，其余类型返回 `""`。单选和多选的显式默认值都必须来自已声明的选项，多选值还要编码为不含重复项的 JSON 数组字符串。
+
+`host.call` 按原样传递参数。测试 `getPage` 时，仍需在第三个参数中提供 `ctx.settings`。可用 `{ settings: { ...validateManifestSettings(manifest), quality: "" } }` 模拟已保存的清晰度。参见[完整清单与默认值规则](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_PAGES.md#静态设置的校验与默认值)。
 
 ## 页面、登录与详情动作
 
@@ -132,7 +175,8 @@ it("按详情按钮提交作品上下文并处理两种结果", async () => {
 | --- | --- |
 | HTTP | `http(request)` 返回 `status`、`headers`、`json`、`text` 或 `body`。通过 `host.http.requests` 检查实际提交的 URL、方法、请求头和正文。用 `host.http.setHandler()` 切换同一会话的响应。 |
 | Cookie | 在响应头设置 `Set-Cookie`，多个值可用字符串数组。用同一个宿主发起下一次请求，检查匹配的 Cookie 是否随请求发送。 |
-| 设置、存储和凭据 | 用 `settings`、`storage`、`secrets` 提供初值。用 `host.storage.snapshot()` 检查写入，用 SDK 的 `secrets.get()` 读取测试凭据。 |
+| 插件设置 | 用 `validateManifestSettings(manifest)` 检查清单设置。用 `createMockHost({ manifest, settings })` 验证 `settings.get()` 的默认值和用户覆盖值。 |
+| 存储和凭据 | 用 `storage`、`secrets` 提供初值。用 `host.storage.snapshot()` 检查写入，用 SDK 的 `secrets.get()` 读取测试凭据。 |
 | 插件资源 | 用 `assets: { "目录/文件": Uint8Array }` 提供字节，插件调用 `assets.readBytes()`。也可以测试资源缺失。 |
 | 加密、解压和文本编码 | 测试工具提供基于 Node.js 的实现，可断言散列、密文或解码后的结果。用 `native` 中的同名处理器替换实现以模拟特定故障。 |
 | 原始字节和 Protobuf 字段 | 内置 `bytes`、`Base64`、`binary.transform`、`protobuf.encodeRaw`、`decodeRaw`、`decodeRawBatch` 和 `extract`，可直接断言报文和提取结果。 |

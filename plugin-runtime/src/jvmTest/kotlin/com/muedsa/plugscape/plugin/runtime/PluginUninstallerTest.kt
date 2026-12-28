@@ -87,7 +87,18 @@ class PluginUninstallerTest {
                 assertEquals(listOf(other.pluginId), SearchCoordinator(manager, content).search("测试").toList().map { it.sourceId })
                 manifest.writeText(original.replace("\"apiVersion\": \"1.0\"", "\"apiVersion\": \"2.0\""))
                 assertUnavailable(UnavailablePlugin.Reason.UNSUPPORTED_API)
+                // 旧宿主可能已装入含重复键的包。新版重读时应保留管理入口和用户设置，不能打开有歧义的表单。
+                val duplicateKeys = """
+                    "settings": [
+                      {"key":"mode","type":"text","label":"布局"},
+                      {"key":"mode","type":"hidden","label":"旧布局"}
+                    ]
+                """.trimIndent()
+                manifest.writeText(original.replaceFirst("{", "{$duplicateKeys,"))
+                assertUnavailable(UnavailablePlugin.Reason.PACKAGE)
                 manifest.writeText(original)
+                assertEquals(origin, manager.installed(id)?.npmOrigin)
+                assertEquals("list", data.settings.read(id)["mode"])
                 directory.resolve("main.js").delete()
                 assertUnavailable(UnavailablePlugin.Reason.PACKAGE)
                 directory.deleteRecursively()

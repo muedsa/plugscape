@@ -42,10 +42,7 @@ import okio.Path.Companion.toPath
  */
 class DefaultPluginManager(
     dataDir: String,
-    private val json: Json = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-    },
+    private val json: Json = PluginManifestValidator.json,
     private val fileSystem: FileSystem = FileSystem.SYSTEM,
     private val store: PluginVersionStore = FilePluginVersionStore(
         file = dataDir.toPath() / "plugin-versions.json",

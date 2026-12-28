@@ -5,7 +5,9 @@ import {
 } from "./native.js";
 import { parseJson } from "./processing.js";
 import { checkBridgeBudget, integerArg } from "./binary.js";
+import { validateManifestSettings } from "./settings.js";
 
+export { validateManifestSettings };
 export type { MockNativeHandlers, MockWebSocket, MockWebSocketEvent, MockWebSocketFactory } from "./native.js";
 
 export interface MockRequest {
@@ -43,6 +45,9 @@ export interface MockHostOptions {
   assets?: Record<string, Uint8Array>;
   storage?: Record<string, unknown>;
   secrets?: Record<string, string>;
+  /** 传入解析后的 plugin.json 时，先校验静态设置并为 settings.get 提供默认值。 */
+  manifest?: unknown;
+  /** 模拟用户已保存的值。提供 manifest 时仅已声明的键可读，未提供时可单独注入测试数据。 */
   settings?: Record<string, string>;
 }
 
@@ -71,6 +76,8 @@ function errorEnvelope(code: string, message: string): string {
  * 完成后调用 restore 恢复安装前的全局桥接函数。同一全局环境中的测试应按安装顺序的反向释放宿主。
  */
 export function createMockHost(options: MockHostOptions = {}): MockHost {
+  // 在修改全局桥接前校验，错误清单不能影响当前已经安装的模拟宿主。
+  const defaults = options.manifest === undefined ? undefined : validateManifestSettings(options.manifest);
   const previousCall = globals.__plugscape_call;
 
   const values = new Map<string, string>();
@@ -107,7 +114,10 @@ export function createMockHost(options: MockHostOptions = {}): MockHost {
       }
 
       case "settings.get": {
-        return JSON.stringify({ value: options.settings?.[String(payload.key)] ?? null });
+        const key = String(payload.key);
+        if (defaults && !Object.hasOwn(defaults, key)) return JSON.stringify({ value: null });
+        const saved = options.settings && Object.hasOwn(options.settings, key) ? options.settings[key] : undefined;
+        return JSON.stringify({ value: saved ?? defaults?.[key] ?? null });
       }
 
       case "secrets.get": {

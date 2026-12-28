@@ -20,7 +20,19 @@
 | `multiselect` | 接受的播放格式 | JSON 数组字符串，如 `"[\"hls\",\"mp4\"]"`。空选择用 `"[]"` |
 | `hidden` | 动作上下文的可回传字段 | 宿主保留字符串值，界面隐藏控件 |
 
-每个字段有唯一的 `key` 和用户看到的 `label`。`placeholder` 用于输入提示，`required` 控制宿主的基础校验。远程服务需要的校验规则在插件里处理。给公开的默认设置提供可用值。
+### 静态设置的校验与默认值
+
+宿主在安装、升级和重新读取插件时检查 `plugin.json` 的 `settings`。这些检查只读取清单，不调用插件业务方法。升级包的设置不合法时，已安装的有效版本仍可使用。旧版宿主已经装入的不合规插件会显示为不可用，管理入口和用户数据仍保留，可重新安装修正后的包。
+
+- 每个字段都要写 `key`、`label` 和上表中的一种 `type`。`key` 不能是空串或全空白，在整个 `settings` 中必须唯一，包括 `hidden`。例如 `settings[1].key` 与前一项重复，表示第二个字段要换一个键。
+- `select` 和 `multiselect` 至少提供一个选项。选项的 `label` 不能是空串或全空白，同一设置的 `value` 不能重复。比较时保留大小写和空格。可以用 `{ "label": "自动", "value": "" }` 表示自动选择。
+- 有明确默认值时，`default` 必须写成字符串。开关和复选框只接受 `"true"`、`"false"`。数字必须是有限的十进制数，可以使用科学计数法，如 `"1.5e2"`。不要直接填写 JSON 布尔值或数字。
+- 单选的显式默认值必须对应一个选项，`"default": ""` 也需要有值为 `""` 的选项。多选的默认值是字符串数组经 JSON 编码后的字符串，数组内的值必须来自选项且不能重复。在构建脚本中可用 `JSON.stringify(["hls", "mp4"])` 生成。
+- 省略 `default` 或填写 `null` 时，`switch` 和 `checkbox` 返回 `"false"`，`multiselect` 返回 `"[]"`，其余类型返回 `""`。单选不会自动选中第一项。用户已经保存的值优先，包括空字符串。
+
+`placeholder` 用于输入提示。`required` 约束用户填写表单，安装时可以不提供默认值。如果单选为必填项，请用 `"auto"` 等非空值表示“自动”，空字符串会被视为未填写。插件仍需检查站点要求的取值范围。清单随插件一起分发，请勿把真实密码或令牌写入默认值。
+
+### 示例清单
 
 本页示例共用以下清单。将它保存为 `plugin.json`，再按后面的代码创建 `src/index.ts` 和 `src/login.ts`。构建方式见[入门教程](PLUGIN_DEVELOPMENT.md#从零创建插件)。
 
@@ -56,6 +68,34 @@
 ~~~
 
 清单的自动保存页使用 `"settings"` 作为页面 ID。需要自行定义设置界面时，可在 `pages` 显式声明同 ID 的项目，并用 `getPage("settings", args, ctx)` 自行组装。此时按正常自定义页面处理，设置通过 `ctx.settings` 或 `settings.get` 读取。自定义表单通过 `onPageEvent` 显式将自己的配置保存进 `storage`，凭据保存进 `secrets`。SDK 的 `settings` 提供读取方法。
+
+### 在打包前测试清单
+
+[JSON Schema](../sdk/schema/plugin.schema.json) 能检查字段结构、选项数量和部分默认值格式。两个不同标签的设置如果使用了同一个键，Schema 的 `uniqueItems` 无法识别。用 [测试工具](../testing/README.md#校验清单设置) 的 `validateManifestSettings` 补充检查键和选项值是否重复、默认值是否属于候选项。以下用例读取上面的清单，可保存为 `test/manifest.test.ts`。
+
+~~~ts
+import { readFileSync } from "node:fs";
+import { settings } from "@plugscape/sdk";
+import { createMockHost, validateManifestSettings } from "@plugscape/testing";
+import { expect, it } from "vitest";
+
+const manifest = JSON.parse(readFileSync(new URL("../plugin.json", import.meta.url), "utf8"));
+
+it("读取清单默认值，并优先使用用户保存的清晰度", async () => {
+  const defaults = validateManifestSettings(manifest);
+  expect(defaults.quality).toBe("720p");
+  expect(JSON.parse(defaults.formats)).toEqual(["hls", "mp4"]);
+
+  const host = createMockHost({ manifest, settings: { quality: "480p" } });
+  try {
+    expect(await settings.get("quality")).toBe("480p");
+    expect(await settings.get("showPreview")).toBe("true");
+    expect(await settings.get("unknown")).toBeNull();
+  } finally {
+    host.restore();
+  }
+});
+~~~
 
 ## 页面类型、内容和导航
 

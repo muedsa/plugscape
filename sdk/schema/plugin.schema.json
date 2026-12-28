@@ -110,7 +110,8 @@
     "settings": {
       "type": "array",
       "default": [],
-      "description": "由宿主渲染的插件设置表单。",
+      "uniqueItems": true,
+      "description": "由宿主渲染的插件设置表单。每个 key 必须唯一，含隐藏字段。可用 @plugscape/testing 的 validateManifestSettings 校验跨字段约束。",
       "items": { "$ref": "#/definitions/settingField" }
     },
     "pages": {
@@ -151,7 +152,8 @@
       "properties": {
         "key": {
           "type": "string",
-          "description": "读取此配置值时使用的键。"
+          "pattern": "\\S",
+          "description": "读取此配置值时使用的键，在当前清单内唯一。"
         },
         "type": {
           "type": "string",
@@ -164,13 +166,13 @@
         },
         "default": {
           "type": ["string", "null"],
-          "description": "默认值以字符串保存。开关可以填写 \"true\"，多选使用 JSON 数组的字符串。",
+          "description": "默认值以字符串保存。省略或 null 表示使用宿主缺省值。单选填写已声明的选项值，多选填写不重复的选项值组成的 JSON 数组字符串。",
           "examples": ["poster", "true", "[\"hls\",\"mp4\"]"]
         },
         "options": {
           "type": "array",
-          "default": [],
-          "description": "单选和多选控件可用的选项。",
+          "uniqueItems": true,
+          "description": "单选和多选必须提供至少一个选项，同一字段的 value 必须唯一。",
           "items": { "$ref": "#/definitions/settingOption" }
         },
         "required": {
@@ -182,7 +184,42 @@
           "type": ["string", "null"],
           "description": "输入控件为空时显示的提示。"
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "enum": ["select", "multiselect"] } } },
+          "then": {
+            "required": ["options"],
+            "properties": { "options": { "type": "array", "minItems": 1 } }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "enum": ["switch", "checkbox"] } } },
+          "then": { "properties": { "default": { "enum": ["true", "false", null] } } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "number" } } },
+          "then": {
+            "properties": {
+              "default": {
+                "type": ["string", "null"],
+                "pattern": "^[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?$"
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "multiselect" } } },
+          "then": {
+            "properties": {
+              "default": {
+                "type": ["string", "null"],
+                "pattern": "^\\s*\\[\\s*(?:\"(?:[^\"\\\\]|\\\\.)*\"\\s*(?:,\\s*\"(?:[^\"\\\\]|\\\\.)*\"\\s*)*)?\\]\\s*$"
+              }
+            }
+          }
+        }
+      ]
     },
     "settingOption": {
       "type": "object",
@@ -191,11 +228,12 @@
       "properties": {
         "label": {
           "type": "string",
+          "pattern": "\\S",
           "description": "选项显示文本。"
         },
         "value": {
           "type": "string",
-          "description": "选中此项时保存的值。"
+          "description": "选中此项时保存的值。允许用空字符串表示自动选择。"
         }
       }
     }

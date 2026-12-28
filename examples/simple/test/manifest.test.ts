@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { validateManifestSettings } from "@plugscape/testing";
 import Ajv from "ajv";
 import { expect, it } from "vitest";
 import manifest from "../plugin.json";
@@ -11,6 +12,8 @@ const validate = ajv.compile(JSON.parse(readFileSync(schemaFile, "utf8")));
 
 it("Simple 清单符合 SDK 的 JSON Schema", () => {
   expect(validate(manifest), ajv.errorsText(validate.errors)).toBe(true);
+  // Schema 无法比较不同对象的 key、value，也无法判断默认值是否属于当前选项。
+  expect(validateManifestSettings(manifest)).toEqual({ spotlightLayout: "poster" });
 });
 
 it("清单缺少 entry 时无法通过校验", () => {
@@ -38,4 +41,39 @@ it.each([
 ])("清单校验拒绝$title", ({ changes, path, keyword }) => {
   expect(validate({ ...manifest, ...changes })).toBe(false);
   expect(validate.errors).toContainEqual(expect.objectContaining({ instancePath: path, keyword }));
+});
+
+const option = { value: "hls", label: "HLS" };
+const base = { key: "format", label: "格式", type: "text" };
+
+it.each([
+  { ...base, key: " \t" },
+  { ...base, type: "select" },
+  { ...base, type: "multiselect", options: [] },
+  { ...base, type: "select", options: [option, option] },
+  { ...base, type: "select", options: [{ ...option, label: " " }] },
+  { ...base, type: "switch", default: "TRUE" },
+  { ...base, type: "checkbox", default: "0" },
+  { ...base, type: "number", default: "NaN" },
+  { ...base, type: "multiselect", options: [option], default: "[1]" },
+])("Schema 和测试包均拒绝无效的静态设置 %#", (field) => {
+  const invalid = { ...manifest, settings: [field] };
+  expect(validate(invalid)).toBe(false);
+  expect(() => validateManifestSettings(invalid)).toThrow(/settings\[0\]/);
+});
+
+it("允许显式空选项、特殊字符、科学计数法和未填写的必填项", () => {
+  const options = [{ label: "自动", value: "" }, { label: "备用", value: '线路, "二"' }];
+  const valid = {
+    ...manifest,
+    settings: [
+      { ...base, type: "select", options, default: "" },
+      { ...base, key: "formats", type: "multiselect", options, default: JSON.stringify(options.map(o => o.value)) },
+      { ...base, key: "scale", type: "number", default: "-1.25e+2" },
+      { ...base, key: "enable", type: "switch", default: null },
+      { ...base, key: "account", required: true },
+    ],
+  };
+  expect(validate(valid), ajv.errorsText(validate.errors)).toBe(true);
+  expect(validateManifestSettings(valid)).toMatchObject({ format: "", scale: "-1.25e+2", enable: "false", account: "" });
 });

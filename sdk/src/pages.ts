@@ -19,7 +19,13 @@ export interface PageField {
   options?: Array<{ label: string; value: string }>;
 }
 
-/** `plugin.json` 的 `settings` 字段项。宿主用它生成设置表单，插件通过 `settings.get` 读取值。 */
+/**
+ * `plugin.json` 的静态设置。所有字段的 key 非空且唯一，隐藏字段也占用键。
+ * 单选和多选必须声明选项，选项值在同一字段内唯一。单选默认值须匹配某个选项，
+ * 多选默认值须是已声明选项值组成的 JSON 数组字符串，不能重复。数字默认值须为有限十进制数的字符串。
+ * 省略默认值时，switch 和 checkbox 返回 "false"，多选返回 "[]"，其他类型返回空字符串。
+ * 可用 `@plugscape/testing` 的 `validateManifestSettings(manifest)` 在打包前校验。
+ */
 export interface SettingField extends PageField {
   /** 清单设置项必须声明控件类型。 */
   type: NonNullable<PageField["type"]>;

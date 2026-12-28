@@ -191,6 +191,60 @@ class PluginInstallerTest {
     }
 
     @Test
+    fun invalidStaticSettingsFailBeforeScriptVerificationAndKeepActiveVersion() = runBlocking {
+        val root = Files.createTempDirectory("plugscape-settings-upgrade").toFile()
+        try {
+            val data = root.resolve("data")
+            val store = FilePluginVersionStore(data.resolve("plugin-versions.json").absolutePath.toPath())
+            var verifications = 0
+            val installer = PluginInstaller(data.absolutePath, store, verify = {
+                verifications++
+                true
+            })
+            suspend fun install(version: String, fields: String): InstallOutcome {
+                val json = """
+                    {
+                      "id": "com.example.settings", "name": "静态设置", "version": "$version",
+                      "apiVersion": "1.0", "entry": "main.js", "settings": [$fields]
+                    }
+                """.trimIndent()
+                val zip = createZip(root, mapOf(
+                    "plugin.json" to json.encodeToByteArray(),
+                    "main.js" to "export default {};".encodeToByteArray(),
+                ))
+                return installer.installZip(zip.absolutePath)
+            }
+
+            val text = """{"key":"a","type":"text","label":"设置1","default":"private-value"}"""
+            val duplicate = """{"key":"a","type":"hidden","label":"设置2"}"""
+            val rejected = assertIs<InstallOutcome.Failure>(install("1.0.0", "$text,$duplicate"))
+            assertEquals(InstallErrorCode.INVALID_PACKAGE, rejected.code)
+            assertTrue(rejected.message.contains("settings[1].key"))
+            assertTrue(store.all().isEmpty())
+            assertEquals(0, verifications)
+
+            val original = assertIs<InstallOutcome.Success>(install("1.0.0", text)).record
+            // 宽松 JSON 解码会把布尔值或数字转成字符串，掩盖清单与 SDK 约定的类型差异。
+            for (badField in listOf(
+                duplicate,
+                """{"key":"b","type":"switch","label":"启用","default":true}""",
+                """{"key":"b","type":"number","label":"数量","default":10}""",
+                """{"key":"b","type":"multiselect","label":"选择","options":[]}""",
+            )) {
+                val failure = assertIs<InstallOutcome.Failure>(install("2.0.0", "$text,$badField"))
+                assertEquals(InstallErrorCode.INVALID_PACKAGE, failure.code)
+                assertTrue("settings[1]" in failure.message, failure.message)
+                assertFalse("private-value" in failure.message)
+                assertEquals(1, verifications)
+                assertEquals(original, store.all().single())
+                assertTrue(File(original.installPath, "main.js").isFile)
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun rejectsPluginFromUnsupportedApiMajor() = runBlocking {
         val root = Files.createTempDirectory("plugscape-installer").toFile()
         try {

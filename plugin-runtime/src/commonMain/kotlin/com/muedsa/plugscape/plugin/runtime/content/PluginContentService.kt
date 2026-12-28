@@ -206,7 +206,7 @@ class PluginContentService(
     private fun settingDefaults(plugin: InstalledPlugin): Map<String, String> =
         plugin.manifest.settings.associate { field ->
             val default = field.default ?: when (field.type) {
-                "checkbox" -> "false"
+                "switch", "checkbox" -> "false"
                 "multiselect" -> "[]"
                 else -> ""
             }

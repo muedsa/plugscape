@@ -29,10 +29,7 @@ class PluginInstaller(
     dataDir: String,
     private val store: PluginVersionStore,
     private val fileSystem: FileSystem = FileSystem.SYSTEM,
-    private val json: Json = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-    },
+    private val json: Json = PluginManifestValidator.json,
     private val verify: (suspend (PluginVersionRecord) -> Boolean)? = null,
 ) {
 

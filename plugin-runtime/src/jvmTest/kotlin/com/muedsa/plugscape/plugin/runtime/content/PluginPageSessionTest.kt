@@ -93,7 +93,8 @@ class PluginPageSessionTest {
                     {"key": "note", "type": "textarea", "label": "备注", "required": true, "placeholder": "填写备注"},
                     {"key": "flag", "type": "checkbox", "label": "启用"},
                     {"key": "formats", "type": "multiselect", "label": "格式",
-                     "options": [{"label": "HLS", "value": "hls"}, {"label": "MP4", "value": "mp4"}]}
+                     "options": [{"label": "HLS", "value": "hls"}, {"label": "MP4", "value": "mp4"}]},
+                    {"key": "preview", "type": "switch", "label": "预览"}
                   ]
                 }
                 """.trimIndent(),
@@ -113,10 +114,10 @@ class PluginPageSessionTest {
         assertTrue(form.savesSettingsOnChange)
         assertTrue(form.actions.isEmpty())
         val fields = form.fields
-        assertEquals(listOf("textarea", "checkbox", "multiselect"), fields.map { it.type })
+        assertEquals(listOf("textarea", "checkbox", "multiselect", "switch"), fields.map { it.type })
         assertEquals(true, fields[0].required)
         assertEquals("填写备注", fields[0].placeholder)
-        assertEquals(listOf("", "false", "[]"), fields.map { it.default })
+        assertEquals(listOf("", "false", "[]", "false"), fields.map { it.default })
         assertEquals(listOf("hls", "mp4"), fields[2].options.map { it.value })
 
         val values = mapOf("note" to "第一行\n第二行", "flag" to "true", "formats" to """["hls","mp4"]""")
@@ -128,7 +129,8 @@ class PluginPageSessionTest {
         assertFailsWith<IllegalArgumentException> { service.updateSetting(settings, "unknown", "value") }
         assertEquals(values, data.settings.read(settings.pluginId))
         val reopened = PluginContentService(manager, data = data).getPage(settings)
-        assertEquals(values, reopened.fields.associate { it.key to it.default })
+        // 未修改的开关仍取清单缺省值，不把它写入用户存储。
+        assertEquals(values + ("preview" to "false"), reopened.fields.associate { it.key to it.default })
     }
 
     @Test
