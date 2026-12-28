@@ -39,6 +39,8 @@ dependencies {
 
     implementation(libs.okio)
     implementation(libs.ktor.client.core)
+
+    testImplementation(libs.kotlin.test)
 }
 
 compose.resources {

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -129,6 +130,7 @@ fun App(
     onSetSourceGlobalSearch: (suspend (String, Boolean) -> Unit)? = null,
     npmInstallRegistry: String? = null,
     dataDirectory: AppDataDirectory? = null,
+    startupNotice: String? = null,
 ) {
     val scope = rememberCoroutineScope()
     val sources = inventory.installed
@@ -144,6 +146,12 @@ fun App(
     val currentPageGateway by rememberUpdatedState(pageGateway)
     val pluginSettingWrites = remember(scope) { PluginSettingWrites(scope) { currentPageGateway } }
     val snackbarHostState = remember { SnackbarHostState() }
+    // 宿主启动时的异常提示只显示一次，不占用常驻状态栏，也不随设置更新或页面切换重复弹出。
+    if (startupNotice != null) {
+        LaunchedEffect(startupNotice) {
+            snackbarHostState.showSnackbar(startupNotice, withDismissAction = true, duration = SnackbarDuration.Long)
+        }
+    }
     val toggleSourceGlobalSearch: ((String, Boolean) -> Unit)? = onSetSourceGlobalSearch?.let { save ->
         { pluginId, enabled ->
             // 保存随 App 存活，切换到搜索页时可以完成正在写入的偏好。

@@ -254,6 +254,7 @@ fun main() {
         ) {
             App(
                 status = status,
+                startupNotice = settingsStore.recovery?.message,
                 watchStore = watchStore,
                 favoriteStore = favoriteStore,
                 inventory = inventory,
