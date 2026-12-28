@@ -446,12 +446,13 @@ private class MpvPlaybackSession(
                 if (openGl != null) openGl.close() else api.mpv_render_context_free(context)
             } finally {
                 try {
-                    api.mpv_terminate_destroy(handle)
+                    // 退出或切源时先中断视频和独立音轨的回环请求，避免原生销毁等待上游正文超时。
+                    relays.forEach(PlaybackHttpRelay::close)
                 } finally {
                     try {
-                        target?.close()
+                        api.mpv_terminate_destroy(handle)
                     } finally {
-                        relays.forEach(PlaybackHttpRelay::close)
+                        target?.close()
                     }
                 }
             }

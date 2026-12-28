@@ -8,16 +8,21 @@ import com.sun.net.httpserver.HttpServer
 import org.w3c.dom.Document
 import org.w3c.dom.Element
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.net.http.HttpTimeoutException
 import java.time.Duration
 import java.util.*
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.GZIPInputStream
 import javax.xml.XMLConstants
@@ -35,8 +40,10 @@ internal class PlaybackHttpRelay(
     descriptor: PlaybackDescriptor,
     private val debugEnabled: () -> Boolean = { false },
     private val debugLog: (String) -> Unit = { logHttpDebug("Player/HTTP", it) },
+    bodyIdleTimeout: Duration = Duration.ofSeconds(20),
 ) : AutoCloseable {
     private val root = URI(descriptor.url).also { require(it.isHttp()) }
+    private val bodyIdleNanos = bodyIdleTimeout.toNanos().also { require(it > 0L) }
     private val headers = descriptor.headers.mapKeys { (name, _) ->
         name.lowercase().let { if (it == "referrer") "referer" else it }
     }
@@ -51,6 +58,10 @@ internal class PlaybackHttpRelay(
     private val executor = Executors.newCachedThreadPool { task ->
         Thread(task, "Plugscape media HTTP").apply { isDaemon = true }
     }
+    // 同一条媒体流的并发请求共用计时线程。短分片结束后立即移除已取消的检查，避免持有旧响应。
+    private val timer = ScheduledThreadPoolExecutor(1) { task ->
+        Thread(task, "Plugscape media read timeout").apply { isDaemon = true }
+    }.apply { removeOnCancelPolicy = true }
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
     private val local = "http://127.0.0.1:${server.address.port}"
 
@@ -86,11 +97,11 @@ internal class PlaybackHttpRelay(
                 first.body().close()
                 fetch(exchange, upstream)
             } else first
-            response.body().use { input ->
+            RelayBody(response.body()).use { input ->
                 openBodies += input
                 try {
                     if (!closed.get()) {
-                        val bytes = respond(exchange, response, upstream, manifest)
+                        val bytes = respond(exchange, response, input, upstream, manifest)
                         if (bytes != null && started != null && debugEnabled()) {
                             debugLog("$upstream 传输结束，$bytes 字节，${started.elapsedNow().inWholeMilliseconds} ms")
                         }
@@ -106,7 +117,9 @@ internal class PlaybackHttpRelay(
                 debugLog("${target ?: root} 转发失败，${started.elapsedNow().inWholeMilliseconds} ms，$error")
             }
             if (!closed.get() && exchange.responseCode < 0) {
-                runCatching { exchange.sendResponseHeaders(502, -1) }
+                // 已发出响应头的分片只能结束连接，不能再往媒体数据中写入第二个 HTTP 响应。
+                exchange.responseHeaders.clear()
+                runCatching { exchange.sendResponseHeaders(if (error is HttpTimeoutException) 504 else 502, -1) }
             }
         } finally {
             exchange.close()
@@ -153,7 +166,8 @@ internal class PlaybackHttpRelay(
 
     private fun respond(
         exchange: HttpExchange,
-        response: HttpResponse<InputStream>,
+        response: HttpResponse<*>,
+        input: InputStream,
         upstream: URI,
         manifest: StreamKind?,
     ): Long? {
@@ -186,7 +200,6 @@ internal class PlaybackHttpRelay(
             exchange.sendResponseHeaders(status, -1)
             return null
         }
-        val input = response.body()
         if (status == 200 && manifest != null) {
             val bytes = if (response.header("Content-Encoding").equals("gzip", ignoreCase = true)) {
                 GZIPInputStream(input).use { it.readNBytes(maxManifestBytes + 1) }
@@ -205,9 +218,87 @@ internal class PlaybackHttpRelay(
             return rewritten.size.toLong()
         } else {
             val length = response.header("Content-Length")?.toLongOrNull() ?: -1L
-            // 206、Content-Range 和原始长度遵循上游响应，供播放器正常定位。
-            exchange.sendResponseHeaders(status, if (length == 0L) -1 else length.coerceAtLeast(0))
-            return if (length != 0L) input.copyTo(exchange.responseBody) else 0L
+            if (length == 0L) {
+                exchange.sendResponseHeaders(status, -1)
+                return 0L
+            }
+            // 读到首块数据再提交状态码，首字节超时仍可向播放器返回 504。保留 206 和原始长度以便定位。
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            var count = input.read(buffer)
+            exchange.sendResponseHeaders(status, length.coerceAtLeast(0))
+            var total = 0L
+            while (count >= 0) {
+                exchange.responseBody.write(buffer, 0, count)
+                total += count
+                count = input.read(buffer)
+            }
+            return total
+        }
+    }
+
+    /**
+     * ofInputStream 收到响应头即可返回，HttpRequest.timeout 无法限制其后阻塞的 read。
+     * 只在读取上游时计时，播放器暂停消费、下游写入阻塞、清单解压和改写都不占用读取时间。
+     * 每份响应至多挂一个检查任务，连续传输只移动截止时间，避免每个数据块都创建一个定时任务。
+     */
+    private inner class RelayBody(private val source: InputStream) : InputStream() {
+        private var nextCheck: ScheduledFuture<*>? = null
+        private var deadline = 0L
+        private var reading = false
+        private var stopped = false
+        private var timedOut = false
+
+        override fun read(): Int = readTimed { source.read() }
+        override fun read(bytes: ByteArray, offset: Int, length: Int): Int =
+            readTimed { source.read(bytes, offset, length) }
+
+        override fun available(): Int = source.available()
+
+        private inline fun readTimed(read: () -> Int): Int {
+            synchronized(this) {
+                if (stopped || closed.get()) throw IOException("媒体转发已关闭")
+                deadline = System.nanoTime() + bodyIdleNanos
+                reading = true
+                if (nextCheck == null) nextCheck = timer.schedule(::checkDeadline, bodyIdleNanos, TimeUnit.NANOSECONDS)
+            }
+            // 关闭 JDK 响应流可能唤醒为 EOF 或 IOException。保留原始 I/O 异常，其他错误仍直接传播。
+            val count = try {
+                read()
+            } catch (error: IOException) {
+                if (synchronized(this) { timedOut }) throw timeout().apply { initCause(error) }
+                throw error
+            } finally {
+                synchronized(this) { reading = false }
+            }
+            if (timedOut) throw timeout()
+            return count
+        }
+
+        private fun timeout() = HttpTimeoutException("上游媒体正文读取超时（${TimeUnit.NANOSECONDS.toMillis(bodyIdleNanos)} ms）")
+
+        private fun checkDeadline() {
+            synchronized(this) {
+                nextCheck = null
+                if (stopped || !reading) return
+                val remaining = deadline - System.nanoTime()
+                if (remaining > 0L) {
+                    nextCheck = timer.schedule(::checkDeadline, remaining, TimeUnit.NANOSECONDS)
+                    return
+                }
+                timedOut = true
+            }
+            // 不持有锁执行底层取消，保证正在返回的 read 也能完成收尾。
+            runCatching { close() }
+        }
+
+        override fun close() {
+            synchronized(this) {
+                if (stopped) return
+                stopped = true
+                nextCheck?.cancel(false)
+                nextCheck = null
+            }
+            source.close()
         }
     }
 
@@ -368,6 +459,7 @@ internal class PlaybackHttpRelay(
         server.stop(0)
         executor.shutdownNow()
         openBodies.forEach { runCatching { it.close() } }
+        timer.shutdownNow()
     }
 
     private fun URI.isHttp(): Boolean = (scheme.equals("http", true) || scheme.equals("https", true)) && host != null

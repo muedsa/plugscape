@@ -6,10 +6,17 @@ import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
+import java.net.ServerSocket
+import java.net.SocketException
 import java.net.URI
+import java.time.Duration
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.Element
@@ -17,9 +24,138 @@ import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class PlaybackHttpRelayTest {
+    @Test
+    fun timesOutWaitingForFirstMediaByteOrIncompleteManifestIncludingGzip() {
+        // 首次等待、清单 readNBytes 和 gzip 头的单字节读取都要受同一空闲超时约束。
+        for (path in listOf("/part.ts", "/plain.m3u8", "/gzip.m3u8")) {
+            val release = CountDownLatch(1)
+            val logs = ConcurrentLinkedQueue<String>()
+            TestOrigin { exchange ->
+                if (path == "/gzip.m3u8") exchange.responseHeaders.set("Content-Encoding", "gzip")
+                exchange.sendResponseHeaders(200, 0)
+                when (path) {
+                    "/plain.m3u8" -> exchange.responseBody.write("#EXTM3U\n".encodeToByteArray())
+                    "/gzip.m3u8" -> exchange.responseBody.write(0x1f)
+                }
+                exchange.responseBody.flush()
+                release.await(5, TimeUnit.SECONDS)
+            }.use { origin ->
+                try {
+                    PlaybackHttpRelay(
+                        PlaybackDescriptor(origin.url + path),
+                        debugEnabled = { true },
+                        debugLog = { logs += it },
+                        bodyIdleTimeout = Duration.ofMillis(300),
+                    ).use { relay ->
+                        val response = request(relay.url)
+                        assertEquals(504, response.status, path)
+                        assertEquals("", response.body)
+                        assertNull(response.header("Content-Encoding"))
+                        assertTrue(logs.any { "上游媒体正文读取超时" in it })
+                        assertFalse(logs.any { "传输结束" in it })
+                    }
+                } finally {
+                    release.countDown()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun cutsOffAStalledSegmentWithoutAppendingAnErrorResponseToIt() {
+        val release = CountDownLatch(1)
+        val logs = ConcurrentLinkedQueue<String>()
+        TestOrigin { exchange ->
+            if (exchange.requestURI.path == "/live.m3u8") {
+                exchange.respond("#EXTM3U\n#EXTINF:5,\npart.ts\n")
+            } else {
+                exchange.sendResponseHeaders(200, 0)
+                exchange.responseBody.write("partial".encodeToByteArray())
+                exchange.responseBody.flush()
+                release.await(5, TimeUnit.SECONDS)
+            }
+        }.use { origin ->
+            PlaybackHttpRelay(
+                PlaybackDescriptor("${origin.url}/live.m3u8", kind = StreamKind.HLS),
+                debugEnabled = { true },
+                debugLog = { logs += it },
+                bodyIdleTimeout = Duration.ofMillis(300),
+            ).use { relay ->
+                val playlist = request(relay.url).body
+                val segment = playlist.lineSequence().first { it.startsWith("http://") }
+                try {
+                    val partial = request(segment)
+                    assertEquals(200, partial.status)
+                    assertEquals("partial", partial.body)
+                    assertTrue(logs.any { "part.ts 转发失败" in it && "上游媒体正文读取超时" in it })
+                } finally {
+                    release.countDown()
+                }
+                // 一个分片超时不影响播放器刷新清单或发起其他请求。
+                assertEquals(playlist, request(relay.url).body)
+            }
+        }
+    }
+
+    @Test
+    fun sustainedLiveStreamOutlastsManyReadIntervals() {
+        // 每块都足以触发回环 HTTP 服务的分块输出，验证播放器能持续收到数据。
+        val chunks = "0123456789abcdef".map { it.toString().repeat(8192) }
+        TestOrigin { exchange ->
+            exchange.sendResponseHeaders(200, 0)
+            for (chunk in chunks) {
+                exchange.responseBody.write(chunk.encodeToByteArray())
+                exchange.responseBody.flush()
+                Thread.sleep(100)
+            }
+        }.use { origin ->
+            val descriptor = PlaybackDescriptor("${origin.url}/live.flv", kind = StreamKind.FLV, live = true)
+            PlaybackHttpRelay(descriptor, bodyIdleTimeout = Duration.ofMillis(500)).use { relay ->
+                assertEquals(chunks.joinToString(""), request(relay.url).body)
+            }
+        }
+    }
+
+    @Test
+    fun closingRelayCancelsUpstreamReadWithoutWaitingForTheIdleDeadline() {
+        // 用真实 TCP 对端观察 EOF，避免只验证播放器一端已经断开、上游仍在等待的情况。
+        val loopback = InetAddress.getByName("127.0.0.1")
+        ServerSocket(0, 1, loopback).use { server ->
+            server.soTimeout = 3_000
+            val descriptor = PlaybackDescriptor("http://127.0.0.1:${server.localPort}/live.flv", live = true)
+            PlaybackHttpRelay(descriptor).use { relay ->
+                val client = URI(relay.url).toURL().openConnection(Proxy.NO_PROXY) as HttpURLConnection
+                client.connectTimeout = 3_000
+                client.readTimeout = 3_000
+                try {
+                    val received = CompletableFuture.supplyAsync { client.inputStream.read() }
+                    server.accept().use { socket ->
+                        socket.soTimeout = 3_000
+                        val input = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
+                        // 消费到请求头结束的空行，此后连接上只等待中继退出。
+                        while (!input.readLine().isNullOrEmpty()) {}
+                        val output = socket.getOutputStream()
+                        output.write("HTTP/1.1 200 OK\r\nContent-Length: 65536\r\n\r\n".encodeToByteArray())
+                        output.write(ByteArray(16_384) { 42 })
+                        output.flush()
+                        assertEquals(42, received.get(3, TimeUnit.SECONDS))
+                        relay.close()
+                        // JDK 和系统可能报告正常关闭或连接重置。超时是 SocketTimeoutException，仍应失败。
+                        val end = try { input.read() } catch (_: SocketException) { -1 }
+                        assertEquals(-1, end)
+                    }
+                } finally {
+                    client.disconnect()
+                }
+            }
+        }
+    }
+
     @Test
     fun forwardsHeadersAndPartialContentAndReleasesPortOnClose() {
         val requests = ConcurrentLinkedQueue<List<String?>>()
