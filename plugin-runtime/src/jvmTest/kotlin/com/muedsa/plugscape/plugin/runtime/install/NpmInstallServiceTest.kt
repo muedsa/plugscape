@@ -2,6 +2,7 @@ package com.muedsa.plugscape.plugin.runtime.install
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.muedsa.plugscape.core.NpmOrigin
+import com.muedsa.plugscape.core.PluginReplacement
 import com.muedsa.plugscape.plugin.runtime.AcceleratorSettings
 import com.muedsa.plugscape.plugin.runtime.DefaultPluginManager
 import com.muedsa.plugscape.plugin.runtime.db.PluginDatabase
@@ -25,6 +26,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class NpmInstallServiceTest {
 
@@ -205,7 +207,11 @@ class NpmInstallServiceTest {
                     assertEquals(original, candidate.npmOrigin)
                     assertEquals("1.1.0", candidate.sourceRef)
                     assertEquals(urls.getValue("1.1.0"), candidate.latestUrl)
-                    val updated = install.installUpdate(candidate, asset = null, onProgress = {})
+                    val updated = install.installUpdate(
+                        candidate,
+                        asset = null,
+                        onProgress = confirmingInstall { error("同仓库同包名的更新无需二次确认") },
+                    )
                     assertEquals("1.1.0", updated.version)
                     assertEquals(original, updated.npmOrigin)
                     coordinator.check()
@@ -220,7 +226,19 @@ class NpmInstallServiceTest {
                     assertEquals("1.2.0", stale.latestVersion)
 
                     // 两个仓库提供同一 URL 和内容，换源后旧候选仍需失效。
-                    val rebound = install.installNpm(replacement.packageName, version = updated.version, onProgress = {})
+                    val changes = mutableListOf<PluginReplacement>()
+                    val rebound = install.installNpm(
+                        replacement.packageName,
+                        version = updated.version,
+                        onProgress = confirmingInstall {
+                            changes += it
+                            true
+                        },
+                    )
+                    val warning = changes.single()
+                    assertTrue(warning.samePackage)
+                    assertTrue(original.registryUrl in warning.currentSource)
+                    assertTrue(replacement.registryUrl in warning.incomingSource)
                     assertEquals(updated.installPath, rebound.installPath)
                     assertEquals(updated.sourceUrl, rebound.sourceUrl)
                     assertEquals(replacement, rebound.npmOrigin)

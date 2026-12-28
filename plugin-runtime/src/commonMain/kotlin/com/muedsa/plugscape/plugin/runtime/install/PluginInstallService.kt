@@ -3,6 +3,7 @@ package com.muedsa.plugscape.plugin.runtime.install
 import com.muedsa.plugscape.core.InstalledPlugin
 import com.muedsa.plugscape.core.PluginInstallProgressListener
 import com.muedsa.plugscape.core.ReleaseAssetRef
+import com.muedsa.plugscape.core.httpOriginForLog
 import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.plugin.runtime.AcceleratorSettings
 import com.muedsa.plugscape.plugin.runtime.DefaultPluginManager
@@ -54,8 +55,13 @@ class PluginInstallService(
         val zip = temporaryInstallPath(cacheDir, "url", ".zip")
         try {
             when (val download = downloader.download(url, zip.toString(), onProgress)) {
-                is PackageDownloadResult.Success ->
-                    installer.installZip(download.path, expectedPluginId = expectedPluginId, onProgress = onProgress)
+                is PackageDownloadResult.Success -> installer.installZip(
+                    download.path,
+                    expectedPluginId = expectedPluginId,
+                    // 只把主机信息交给本次确认窗口，不保存带签名的直链，也不将其作为可信更新来源。
+                    downloadOrigin = httpOriginForLog(url),
+                    onProgress = onProgress,
+                )
                 is PackageDownloadResult.Failure -> InstallOutcome.Failure(download.code, "下载失败：${download.message}")
             }
         } finally {

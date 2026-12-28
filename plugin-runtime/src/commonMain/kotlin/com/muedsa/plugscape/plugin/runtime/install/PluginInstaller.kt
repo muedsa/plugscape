@@ -4,8 +4,11 @@ import co.touchlab.kermit.Logger
 import com.muedsa.plugscape.core.NpmOrigin
 import com.muedsa.plugscape.core.PluginInstallProgress
 import com.muedsa.plugscape.core.PluginInstallProgressListener
+import com.muedsa.plugscape.core.PluginReplacement
 import com.muedsa.plugscape.core.ReleaseAssetRef
+import com.muedsa.plugscape.core.httpOriginForLog
 import com.muedsa.plugscape.core.logFailure
+import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.plugin.api.PluginManifest
 import com.muedsa.plugscape.plugin.runtime.update.SemVer
 import com.muedsa.plugscape.plugin.runtime.update.legacyNpmOrigin
@@ -63,6 +66,7 @@ class PluginInstaller(
         expectedUpdate: PluginUpdateTarget? = null,
         releaseAsset: ReleaseAssetRef? = null,
         expectedPluginId: String? = null,
+        downloadOrigin: String? = null,
         onProgress: PluginInstallProgressListener = {},
     ): InstallOutcome = withStaging("ZIP", expectedUpdate) { staging ->
         onProgress(PluginInstallProgress.PreparingPackage)
@@ -70,7 +74,7 @@ class PluginInstaller(
         extractZip(zipPath, raw.toString())
         installFromRoot(
             findPackageRoot(raw), expectedSha256, sourceUrl, sourceRef, expectedUpdate,
-            releaseAsset, expectedPluginId, onProgress = onProgress,
+            releaseAsset, expectedPluginId, downloadOrigin = downloadOrigin, onProgress = onProgress,
         )
     }
 
@@ -105,18 +109,20 @@ class PluginInstaller(
         block: suspend (Path) -> InstallOutcome,
     ): InstallOutcome {
         return try {
-            installMutex.withLock {
+            // 每次使用独立的暂存目录。等待用户确认时不能占有版本锁，避免阻塞其他插件的安装或删除。
+            val staging = installMutex.withLock {
                 fileSystem.createDirectories(dataRoot)
                 val stagingRoot = ensureDirectory(fileSystem.canonicalize(dataRoot) / "staging")
-                val staging = temporaryInstallPath(stagingRoot.toString(), "job", "")
-                fileSystem.createDirectory(staging, mustCreate = true)
-                try {
-                    block(staging)
-                } finally {
-                    // 清理暂存目录失败时，不能把已提交的安装报告为失败。
-                    runCatching { fileSystem.deleteRecursively(staging, mustExist = false) }
-                        .onFailure { failure -> logFailure("PluginInstall", failure) { "清理安装暂存目录失败" } }
+                temporaryInstallPath(stagingRoot.toString(), "job", "").also {
+                    fileSystem.createDirectory(it, mustCreate = true)
                 }
+            }
+            try {
+                block(staging)
+            } finally {
+                // 清理暂存目录失败时，不能把已提交的安装报告为失败。
+                runCatching { fileSystem.deleteRecursively(staging, mustExist = false) }
+                    .onFailure { failure -> logFailure("PluginInstall", failure) { "清理安装暂存目录失败" } }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -139,6 +145,7 @@ class PluginInstaller(
         releaseAsset: ReleaseAssetRef? = null,
         expectedPluginId: String? = null,
         npmOrigin: NpmOrigin? = null,
+        downloadOrigin: String? = null,
         onProgress: PluginInstallProgressListener,
     ): InstallOutcome {
         val manifest = readManifest(packageRoot / MANIFEST_NAME)
@@ -164,7 +171,7 @@ class PluginInstaller(
         }
 
         val installId = "${manifest.version}-${bundleHash.take(12)}"
-        val versions = store.all().filter { it.pluginId == manifest.id }
+        val versions = installMutex.withLock { store.all().filter { it.pluginId == manifest.id } }
         val existing = versions.firstOrNull { it.installId == installId }
         if (existing != null && existing.bundleSha256 != bundleHash) {
             throw InstallException(InstallErrorCode.VERSION_CONFLICT, "different bundle with the same install id")
@@ -179,7 +186,7 @@ class PluginInstaller(
                 throw InstallException(InstallErrorCode.VERSION_CONFLICT, "插件的发布来源已变更，请重新检查更新")
             }
             expectedUpdate.npmOrigin?.let { origin ->
-                // 下载期间可能重新安装了相同的包。持有版本锁时按有效来源判断候选是否仍然适用。
+                // 下载期间可能重新安装了相同的包。按锁内取得的版本快照判断候选是否仍然适用。
                 val activeOrigin = active?.takeIf { it.releaseOrigin == null }?.let {
                     it.npmOrigin ?: legacyNpmOrigin(it.sourceUrl)
                 }
@@ -196,11 +203,7 @@ class PluginInstaller(
             }
         }
 
-        val pluginsRoot = ensureDirectory(fileSystem.canonicalize(dataRoot) / "plugins")
-        val pluginDir = ensureDirectory(pluginsRoot / manifest.id)
-        val versionsDir = ensureDirectory(pluginDir / "versions")
-        val target = versionsDir / installId
-        val targetMetadata = fileSystem.metadataOrNull(target)
+        val target = fileSystem.canonicalize(dataRoot) / "plugins" / manifest.id / "versions" / installId
         val releaseOrigin = releaseAsset?.toReleaseOrigin(manifest.version)
         val release = releaseOrigin?.asset?.release
         val sourceAddress = release?.repository?.webUrl ?: sourceUrl
@@ -220,17 +223,104 @@ class PluginInstaller(
             releaseOrigin = releaseOrigin ?: existing?.releaseOrigin?.takeIf { keepSource },
             npmOrigin = npmOrigin ?: existing?.npmOrigin?.takeIf { keepSource },
         )
+        // 直链和手动导入没有可复用的发布者身份。即使记录沿用了历史来源，也按本次实际入口判断。
+        val confirm = onProgress.confirmReplacement
+        val warning = if (active != null && confirm != null) {
+            replacementWarning(active, manifest, bundleHash, releaseAsset, npmOrigin, downloadOrigin)
+        } else null
+        if (warning != null && confirm?.invoke(warning) != true) throw CancellationException("用户取消替换插件")
+        return installMutex.withLock {
+            currentCoroutineContext().ensureActive()
+            // 同意只对刚才展示的版本及来源有效，也覆盖首次安装途中变为同 ID 覆盖安装的情况。
+            if (store.all().filter { it.pluginId == manifest.id }.toSet() != versions.toSet()) {
+                throw InstallException(InstallErrorCode.VERSION_CONFLICT, "插件版本或来源已变化，请重新安装")
+            }
+            // 弹窗可能停留很久，用户确认的仅是刚才那份包。只对实际等待过确认的任务复核暂存内容。
+            if (warning != null && hasher.hash(packageRoot) != bundleHash) {
+                throw InstallException(InstallErrorCode.HASH_MISMATCH, "确认期间安装包内容已变化，请重新安装")
+            }
+            activatePackage(
+                packageRoot, record, existing,
+                bindSource = releaseAsset != null || npmOrigin != null,
+                onProgress = onProgress,
+            )
+        }
+    }
+
+    /**
+     * 发行版以平台和仓库为准，npm 以 registry 和包名为准。标签、附件名和 tarball 地址随版本变化。
+     * 本地 ZIP 和直链即使来自同一域名，也无法由宿主确认发布者。原样重装同一包且不重新绑定时除外。
+     */
+    private suspend fun replacementWarning(
+        active: PluginVersionRecord,
+        manifest: PluginManifest,
+        bundleHash: String,
+        releaseAsset: ReleaseAssetRef?,
+        npmOrigin: NpmOrigin?,
+        downloadOrigin: String?,
+    ): PluginReplacement? {
+        val previousRepository = active.releaseOrigin?.asset?.release?.repository
+        val previousNpm = if (previousRepository == null) active.npmOrigin ?: legacyNpmOrigin(active.sourceUrl) else null
+        val repository = releaseAsset?.release?.repository
+        val samePackage = active.bundleSha256 == bundleHash
+        if (repository != null && repository == previousRepository) return null
+        if (npmOrigin != null && npmOrigin == previousNpm) return null
+        if (samePackage && repository == null && npmOrigin == null) return null
+
+        // 异常插件也应能重装。身份依据版本记录，旧清单仅用于补充名称和权限，不执行任何插件代码。
+        val previous = runCatchingCancellable {
+            readManifest(installedDirectory(active.pluginId, active.installPath) / MANIFEST_NAME)
+        }.getOrNull()?.takeIf { it.id == active.pluginId && it.version == active.version }
+        return PluginReplacement(
+            pluginId = active.pluginId,
+            currentName = previous?.name,
+            incomingName = manifest.name,
+            currentVersion = active.version,
+            incomingVersion = manifest.version,
+            currentSource = when {
+                previousRepository != null -> previousRepository.webUrl
+                previousNpm != null -> previousNpm.displaySource()
+                active.sourceUrl != null -> "旧来源（${httpOriginForLog(active.sourceUrl)}）"
+                else -> "手动安装（ZIP 或 URL）"
+            },
+            incomingSource = when {
+                repository != null -> repository.webUrl
+                npmOrigin != null -> npmOrigin.displaySource()
+                downloadOrigin != null -> "直链 ZIP（$downloadOrigin）"
+                else -> "本地 ZIP"
+            },
+            currentPermissions = previous?.permissions,
+            incomingPermissions = manifest.permissions,
+            samePackage = samePackage,
+        )
+    }
+
+    private fun NpmOrigin.displaySource(): String = "npm · $packageName（${displayRegistryUrl() ?: "未知仓库"}）"
+
+    /** 用户确认完成后，才在版本锁内检查目标目录、执行入口或修改更新来源。 */
+    private suspend fun activatePackage(
+        packageRoot: Path,
+        record: PluginVersionRecord,
+        existing: PluginVersionRecord?,
+        bindSource: Boolean,
+        onProgress: PluginInstallProgressListener,
+    ): InstallOutcome {
+        val pluginsRoot = ensureDirectory(fileSystem.canonicalize(dataRoot) / "plugins")
+        val pluginDir = ensureDirectory(pluginsRoot / record.pluginId)
+        val versionsDir = ensureDirectory(pluginDir / "versions")
+        val target = versionsDir / record.installId
+        val targetMetadata = fileSystem.metadataOrNull(target)
         // 只有激活记录、完整哈希和宿主推导的目录都匹配时，才允许用原包修复损坏的内容。
         // 同名的未知目录、未激活的历史目录和路径链接仍按原规则拒绝覆盖。
         val current = existing?.takeIf { it.status == VersionStatus.ACTIVE && it.installPath.toPath() == target }
         if (targetMetadata != null) {
             fileSystem.checkPackagePath(target)
-            val intact = targetMetadata.isDirectory && hasher.hash(target) == bundleHash
+            val intact = targetMetadata.isDirectory && hasher.hash(target) == record.bundleSha256
             if (!targetMetadata.isDirectory || (!intact && current == null)) {
                 throw InstallException(InstallErrorCode.VERSION_CONFLICT, "different bundle at install path: $target")
             }
             if (intact && current != null) {
-                if (releaseOrigin == null && npmOrigin == null) return InstallOutcome.Success(current)
+                if (!bindSource) return InstallOutcome.Success(current)
                 // 相同包的入口已经校验过。仅提交新来源，沿用安装目录和安装时间。
                 val rebound = record.copy(installedAt = current.installedAt)
                 if (rebound != current) {

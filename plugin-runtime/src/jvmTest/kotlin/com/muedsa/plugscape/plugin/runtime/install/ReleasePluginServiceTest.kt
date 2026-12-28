@@ -1,5 +1,6 @@
 package com.muedsa.plugscape.plugin.runtime.install
 
+import com.muedsa.plugscape.core.PluginReplacement
 import com.muedsa.plugscape.core.ReleaseAssetRef
 import com.muedsa.plugscape.core.ReleaseRef
 import com.muedsa.plugscape.plugin.runtime.AcceleratorSettings
@@ -47,10 +48,22 @@ class ReleasePluginServiceTest {
             val release = fixture.service.listReleases(fixture.repository).releases.single().ref
             val asset = fixture.service.listAssets(release).single().ref
 
+            val warnings = mutableListOf<PluginReplacement>()
             val record = assertIs<InstallOutcome.Success>(
-                fixture.service.install(asset, expectedPluginId = previous.pluginId),
+                fixture.service.install(
+                    asset,
+                    expectedPluginId = previous.pluginId,
+                    onProgress = confirmingInstall {
+                        warnings += it
+                        true
+                    },
+                ),
             ).record
 
+            // 代理和直连只是两条下载路径。用户仅确认一次，核对的是今后检查更新的仓库。
+            val warning = warnings.single()
+            assertTrue(warning.samePackage)
+            assertEquals("https://github.com/owner/repo", warning.incomingSource)
             assertEquals(previous.installPath, record.installPath)
             assertEquals(previous.installedAt, record.installedAt)
             assertEquals(1, fixture.verifyCount)
