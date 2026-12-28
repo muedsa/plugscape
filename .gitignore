@@ -3,6 +3,9 @@
 .kotlin
 .gradle
 **/build/
+# IDE 生成的模块输出目录
+/desktopApp/bin/
+/ui/bin/
 xcuserdata
 !src/**/build/
 local.properties
