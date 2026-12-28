@@ -145,23 +145,16 @@ class Media3PlayerController(
                     }
                 }
                 _state.update { current ->
-                    // TvBox 在直播窗口过期和容器解析异常时重新准备媒体。保留播放意图和已知位置。
-                    val recovery = when (error.errorCode) {
-                        PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW -> PlaybackRecovery.LIVE_EDGE
-                        PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ->
-                            PlaybackRecovery.RESUME_POSITION.takeIf { error.cause is ParserException }
-                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
-                            if (current.live) PlaybackRecovery.LIVE_EDGE else PlaybackRecovery.RESUME_POSITION
-                        else -> null
-                    }
+                    val live = current.live || player.isCurrentMediaItemLive
                     current.copy(
                         playing = false,
                         buffering = false,
                         ready = false,
+                        live = live,
+                        ended = false,
                         error = keyError?.message ?: media3PlaybackError(error.errorCode) ?: error.message ?: "视频播放失败",
                         playWhenReady = player.playWhenReady,
-                        recovery = recovery,
+                        recovery = media3PlaybackRecovery(error.errorCode, live, error.cause is ParserException),
                     )
                 }
             }
@@ -243,12 +236,11 @@ class Media3PlayerController(
                 ready = playbackState == Player.STATE_READY && it.error == null,
                 live = it.live || player.isCurrentMediaItemLive,
                 started = it.started || playing,
-                ended = if (playbackState == Player.STATE_IDLE) it.ended else playbackState == Player.STATE_ENDED,
                 seekable = player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) &&
                     player.isCurrentMediaItemSeekable,
                 // 弹幕时钟按真实倍速推进。setPlaybackSpeed 可能由 setSpeed 之外的路径触发，统一从这里同步。
                 speed = player.playbackParameters.speed,
-            )
+            ).withMedia3EndState(playbackState)
         }
     }
 

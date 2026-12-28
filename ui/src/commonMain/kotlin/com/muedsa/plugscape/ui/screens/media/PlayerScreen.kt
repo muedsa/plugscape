@@ -135,7 +135,7 @@ internal fun PlayerScreen(
     var skipNotice by remember(skipTracker) { mutableStateOf<SkipSegment?>(null) }
     var headerHeight by remember { mutableIntStateOf(0) }
     val canSeek = !applyingLoad && !live && state.seekableDurationMs() != null
-    var reconnectAttempts by remember(controller, descriptor) { mutableIntStateOf(0) }
+    val reconnect = remember(controller, descriptor) { PlaybackReconnect() }
     var showAddressDialog by remember(descriptor) { mutableStateOf(false) }
     var focusAddress by remember { mutableStateOf(false) }
     var showDanmakuMatch by remember(descriptor) { mutableStateOf(false) }
@@ -175,8 +175,17 @@ internal fun PlayerScreen(
         state.playing && !state.buffering && state.seekable
     val skipSegment = if (autoSkipReady) state.skipSegmentAt(descriptor.skipSegments) else null
     val completed = !applyingLoad && state.completedVod()
-    val shouldReconnect = active && foreground && !leaving && !showAddressDialog && !showVideoInfo &&
-        !applyingLoad && state.recovery != null && reconnectAttempts < MaxReconnectAttempts
+    // 计时结束和真正加载之间还有一次重组。两处都读取当前页面和生命周期，避免使用断流那一帧的状态。
+    fun reconnectAllowed(
+        inForeground: Boolean = isDesktopPlatform || lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED),
+    ) = request.canReconnectOnPage(
+        current = playbackRequest,
+        active = pageActive && !leaving,
+        foreground = inForeground,
+        blocked = showAddressDialog || showVideoInfo,
+    )
+    val reconnectAttempts = reconnect.attempts
+    val shouldReconnect = !applyingLoad && reconnectAllowed(foreground) && reconnect.canRetry(state)
     val reconnectNumber = when {
         shouldReconnect -> reconnectAttempts + 1
         reconnectAttempts > 0 && (applyingLoad || (state.buffering && !state.started && state.error == null)) ->
@@ -257,7 +266,7 @@ internal fun PlayerScreen(
         waitingForDanmaku = false
         if (isLivePlayback(latest)) {
             // 与断流重连共用载入流程，重新建立当前地址的直播窗口，无时移能力的流也能同步。
-            reconnectAttempts = 0
+            reconnect.reset()
             playbackRequest = playbackRequest.atLiveEdge()
             return
         }
@@ -301,7 +310,7 @@ internal fun PlayerScreen(
         if (leaving || appliedAttempt != playbackRequest.attempt) return
         val previous = controller.state.value.withDanmakuWait(waitingForDanmaku)
         waitingForDanmaku = false
-        reconnectAttempts = 0
+        reconnect.reset()
         playbackRequest = playbackRequest.next(index, previous, controller.currentPositionMs)
         dragging = false
         tvShortcuts.cancel()
@@ -393,14 +402,20 @@ internal fun PlayerScreen(
     }
 
     LaunchedEffect(controller, descriptor, request) {
-        if (request.attempt > 0) {
-            // 先保存旧地址的观看快照，切换后的记录仍归属当前剧集和线路。
-            checkpointProgress()
-            danmakuDiscontinuity++
+        // 先保存旧地址的观看快照，切换后的记录仍归属当前剧集和线路。
+        if (request.attempt > 0) checkpointProgress()
+        if (leaving || playbackRequest != request) return@LaunchedEffect
+        if (reconnect.attempts > 0 &&
+            (!reconnectAllowed() || !controller.state.value.withDanmakuWait(waitingForDanmaku).allowsRecovery())
+        ) {
+            // 自动重连仍指向同一地址。此时旧播放器保留断流信息，解锁重试和切源按钮即可。
+            appliedAttempt = request.attempt
+            return@LaunchedEffect
         }
-        if (leaving) return@LaunchedEffect
+        if (request.attempt > 0) danmakuDiscontinuity++
         val playWhenReady = request.playWhenReady &&
             (isDesktopPlatform || lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+        // 预缓冲时播放器处于暂停状态。保留用户的播放意图，直到载入协程真正接手本次重连。
         if (!playWhenReady || request.attempt > 0) waitingForDanmaku = false
         controller.load(request.descriptor(descriptor, alternative), playWhenReady = playWhenReady && !waitingForDanmaku)
         if (playWhenReady && !isDesktopPlatform && !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
@@ -422,26 +437,22 @@ internal fun PlayerScreen(
         val accepted = controller.state.first { it.playWhenReady || it.ended || it.error != null }
         if (accepted.error == null) waitingForDanmaku = false
     }
-    LaunchedEffect(request.attempt, shouldReconnect) {
+    LaunchedEffect(reconnect, request, shouldReconnect) {
         if (!shouldReconnect) return@LaunchedEffect
-        delay(1_000.milliseconds)
-        val latest = controller.state.value
-        if (leaving || showAddressDialog || showVideoInfo || playbackRequest.attempt != request.attempt ||
-            latest.recovery == null || (!isDesktopPlatform && !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
-        ) return@LaunchedEffect
-        // 重连复用切换地址的载入流程，让进度、请求头与弹幕仍归属当前剧集。
-        reconnectAttempts++
+        val next = reconnect.awaitRetry(
+            request,
+            latest = { if (reconnectAllowed()) controller.state.value.withDanmakuWait(waitingForDanmaku) else null },
+            positionMs = { controller.currentPositionMs },
+        ) ?: return@LaunchedEffect
         tvShortcuts.cancel()
-        playbackRequest = request.reconnect(latest.withDanmakuWait(waitingForDanmaku), controller.currentPositionMs)
-        waitingForDanmaku = false
+        playbackRequest = next
         dragging = false
     }
-    val recovered = foreground && !applyingLoad && state.playing && !state.buffering && state.error == null
-    LaunchedEffect(request.attempt, recovered, reconnectAttempts) {
-        if (reconnectAttempts == 0 || !recovered) return@LaunchedEffect
-        // 给短时间内反复断流的地址保留同一份重试预算。稳定播放后再恢复预算。
-        delay(10_000.milliseconds)
-        reconnectAttempts = 0
+    val recovered = active && foreground && !leaving && !applyingLoad && state.isStablePlayback()
+    LaunchedEffect(reconnect, request, recovered, reconnectAttempts) {
+        if (reconnectAttempts > 0 && recovered) {
+            reconnect.resetAfterStablePlayback { playbackRequest == request && controller.state.value.isStablePlayback() }
+        }
     }
     LaunchedEffect(skipTracker, autoSkipReady, skipSegment) {
         if (!autoSkipReady || leaving || dragging || tvShortcuts.preview != null ||
@@ -978,6 +989,43 @@ internal fun PlayerState.shouldPauseOnToggle(isTv: Boolean): Boolean =
 
 private data class PlaybackCheckpoint(val positionMs: Long, val durationMs: Long?, val ended: Boolean)
 
+/** 直播失去播放意图后不再自动拉流。点播仍可在暂停时恢复到原位置并保持暂停。 */
+internal fun PlayerState.allowsRecovery(): Boolean =
+    recovery != null && (playWhenReady || (!live && recovery == PlaybackRecovery.RESUME_POSITION))
+
+private fun PlayerState.isStablePlayback(): Boolean = playing && !buffering && !ended && error == null
+
+/** 同一地址的正常断流和网络错误共用计数。切换地址、手动重试或同步直播时单独开始一轮。 */
+internal class PlaybackReconnect {
+    var attempts by mutableIntStateOf(0)
+        private set
+
+    fun canRetry(state: PlayerState): Boolean = attempts < MaxReconnectAttempts && state.allowsRecovery()
+
+    /** latest 返回空表示原页面或地址已失效。延迟期间的退出、切源和暂停都不消耗重试次数。 */
+    suspend fun awaitRetry(
+        request: PlaybackLoadRequest,
+        latest: () -> PlayerState?,
+        positionMs: () -> Long,
+    ): PlaybackLoadRequest? {
+        delay(1_000.milliseconds)
+        val failure = latest()?.takeIf(::canRetry) ?: return null
+        val next = request.reconnect(failure, positionMs())
+        attempts++
+        return next
+    }
+
+    /** 播放中断会取消对应的 LaunchedEffect，下一次恢复后重新计满 10 秒。 */
+    suspend fun resetAfterStablePlayback(stillPlaying: () -> Boolean) {
+        delay(10_000.milliseconds)
+        if (stillPlaying()) reset()
+    }
+
+    fun reset() {
+        attempts = 0
+    }
+}
+
 /** 每次载入固定本次地址和起点。attempt 区分同一地址的重试。 */
 internal data class PlaybackLoadRequest(
     val startPositionMs: Long,
@@ -986,6 +1034,10 @@ internal data class PlaybackLoadRequest(
     val attempt: Int = 0,
     val knownLive: Boolean = false,
 ) {
+    /** 同一地址的手动重试也会生成新请求，旧定时器不能凭地址相同就恢复播放。 */
+    fun canReconnectOnPage(current: PlaybackLoadRequest, active: Boolean, foreground: Boolean, blocked: Boolean): Boolean =
+        this == current && active && foreground && !blocked
+
     fun next(index: Int, previous: PlayerState, positionMs: Long): PlaybackLoadRequest = copy(
         addressIndex = index,
         startPositionMs = when {

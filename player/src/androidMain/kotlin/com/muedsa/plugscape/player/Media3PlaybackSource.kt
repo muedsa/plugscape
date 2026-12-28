@@ -6,6 +6,7 @@ import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import com.muedsa.plugscape.plugin.api.StreamKind
 import java.net.URI
 import java.net.URISyntaxException
@@ -89,4 +90,28 @@ internal fun media3PlaybackError(code: Int): String? = when (code) {
     PlaybackException.ERROR_CODE_DECODER_INIT_FAILED -> "当前设备无法初始化音视频解码器"
     PlaybackException.ERROR_CODE_IO_NO_PERMISSION -> "没有访问媒体的权限，请检查系统网络权限"
     else -> null
+}
+
+/** 直播窗口的位置会随时间移动，断线后应从当前直播默认位置重新开始。点播保留原来的续播位置。 */
+internal fun media3PlaybackRecovery(code: Int, live: Boolean, parserFailure: Boolean): PlaybackRecovery? = when (code) {
+    PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW -> PlaybackRecovery.LIVE_EDGE
+    PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ->
+        PlaybackRecovery.RESUME_POSITION.takeIf { parserFailure }
+    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
+        if (live) PlaybackRecovery.LIVE_EDGE else PlaybackRecovery.RESUME_POSITION
+    else -> null
+}
+
+/**
+ * 直播上游正常关流时，Media3 可能只报告 STATE_ENDED。此时 isPlaying 已变为 false，
+ * 用本次载入是否实际播放过和最新播放意图判断，避免预缓冲、暂停及切源触发额外拉流。
+ * 这里只交付一次恢复信号，退避、次数上限和手动重试由播放页与网络错误统一处理。
+ */
+internal fun PlayerState.withMedia3EndState(playbackState: Int): PlayerState {
+    // 停止或清空时间轴后保留最后的完成状态。重复回调也不能覆盖已有错误或把它标为正常播放完成。
+    if (playbackState == Player.STATE_IDLE) return this
+    if (playbackState != Player.STATE_ENDED || error != null) return if (ended) copy(ended = false) else this
+    if (!live || !started || !playWhenReady) return copy(ended = true)
+    return copy(ended = false, error = "直播连接已结束", recovery = PlaybackRecovery.LIVE_EDGE)
 }

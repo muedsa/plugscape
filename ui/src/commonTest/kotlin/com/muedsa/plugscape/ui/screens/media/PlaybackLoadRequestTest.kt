@@ -8,13 +8,117 @@ import com.muedsa.plugscape.plugin.api.ExternalAudio
 import com.muedsa.plugscape.plugin.api.PlaybackAlternative
 import com.muedsa.plugscape.plugin.api.PlaybackDescriptor
 import com.muedsa.plugscape.plugin.api.StreamKind
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class PlaybackLoadRequestTest {
+
+    @Test
+    fun liveEofAndNetworkFailureShareTwoAttemptsUntilTenSecondsOfStablePlayback() = runTest {
+        val reconnect = PlaybackReconnect()
+        val eof = PlayerState(
+            started = true, live = true, playWhenReady = true, positionMs = 42_000L,
+            error = "直播连接已结束", recovery = PlaybackRecovery.LIVE_EDGE,
+        )
+        val network = eof.copy(started = false, error = "连接超时")
+        val initial = PlaybackLoadRequest(startPositionMs = 0L, addressIndex = 1)
+        val pending = async { reconnect.awaitRetry(initial, { eof }, { eof.positionMs }) }
+        advanceTimeBy(999)
+        assertFalse(pending.isCompleted)
+        assertEquals(0, reconnect.attempts)
+        advanceTimeBy(1)
+        runCurrent()
+        assertTrue(pending.isCompleted)
+        val first = assertNotNull(pending.await())
+        assertEquals(1, reconnect.attempts)
+        assertEquals(1, first.addressIndex)
+        assertEquals(0L, first.startPositionMs)
+        assertTrue(first.knownLive)
+        assertTrue(first.playWhenReady)
+        assertEquals(alternative.headers, first.descriptor(primary, alternative).headers)
+        assertEquals(alternative.audio, first.descriptor(primary, alternative).audio)
+
+        // 短暂起播再次中断时，播放页取消本轮稳定播放计时。下一次网络失败仍然占用同一轮次数。
+        val interrupted = launch { reconnect.resetAfterStablePlayback { true } }
+        advanceTimeBy(9_999)
+        interrupted.cancelAndJoin()
+        val second = assertNotNull(reconnect.awaitRetry(first, { network }, { 0L }))
+        assertEquals(2, reconnect.attempts)
+        assertFalse(reconnect.canRetry(eof))
+        assertFalse(reconnect.canRetry(network))
+        assertNull(reconnect.awaitRetry(second, { eof }, { error("不应再发起第三次自动重连") }))
+        assertEquals(2, reconnect.attempts)
+
+        val stable = launch { reconnect.resetAfterStablePlayback { true } }
+        advanceTimeBy(9_999)
+        assertFalse(reconnect.canRetry(eof))
+        advanceTimeBy(1)
+        stable.join()
+        assertEquals(0, reconnect.attempts)
+        assertTrue(reconnect.canRetry(eof))
+        assertNotNull(reconnect.awaitRetry(second, { eof }, { 0L }))
+        assertEquals(1, reconnect.attempts)
+        reconnect.reset()
+        assertEquals(0, reconnect.attempts)
+    }
+
+    @Test
+    fun delayedReconnectRechecksThePageAddressAndPlaybackIntent() = runTest {
+        val reconnect = PlaybackReconnect()
+        val request = PlaybackLoadRequest(startPositionMs = 0L)
+        val live = PlayerState(
+            started = true, live = true, playWhenReady = true,
+            error = "直播连接已结束", recovery = PlaybackRecovery.LIVE_EDGE,
+        )
+        // 页面退出或改选地址会取消等待中的任务。若取消与计时结束同帧，latest 还会再次核对请求。
+        val leaving = async { reconnect.awaitRetry(request, { live }, { 0L }) }
+        advanceTimeBy(800)
+        leaving.cancelAndJoin()
+        assertEquals(0, reconnect.attempts)
+        fun candidate(
+            current: PlaybackLoadRequest = request,
+            state: PlayerState = live,
+            active: Boolean = true,
+            foreground: Boolean = true,
+            blocked: Boolean = false,
+        ) = state.takeIf { request.canReconnectOnPage(current, active, foreground, blocked) }
+        assertEquals(live, candidate())
+        val changes = listOf(
+            candidate(active = false),
+            candidate(foreground = false),
+            candidate(blocked = true),
+            candidate(current = request.next(index = 1, previous = live, positionMs = 0L)),
+            candidate(current = request.atLiveEdge()),
+            candidate(state = live.copy(playWhenReady = false)),
+            candidate(state = live.copy(recovery = null)),
+        )
+        for (latest in changes) {
+            var current = candidate()
+            val pending = async { reconnect.awaitRetry(request, { current }, { error("不应读取过期地址的位置") }) }
+            advanceTimeBy(900)
+            current = latest
+            assertNull(pending.await())
+            assertEquals(0, reconnect.attempts)
+        }
+        // 后台暂停后即使再次进入前台也不能自动拉流，首次等待弹幕的预缓冲则保留播放意图。
+        val paused = live.copy(playWhenReady = false)
+        assertFalse(reconnect.canRetry(paused))
+        assertTrue(reconnect.canRetry(paused.withDanmakuWait(true)))
+        assertTrue(reconnect.canRetry(paused.copy(live = false, recovery = PlaybackRecovery.RESUME_POSITION)))
+        assertFalse(reconnect.canRetry(PlayerState(started = true, ended = true)))
+    }
 
     @Test
     fun switchingAndRetryingUseOnlyTheSelectedVideoAndAudioKeys() {
