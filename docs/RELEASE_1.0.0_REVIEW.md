@@ -1,12 +1,12 @@
 # Plugscape 1.0.0 发布前审查与优化计划
 
-审查基线为 2026-12-27 的 `898d175`，2026-12-28 更新 05 的提交记录和 06 的回归结果。全文沿用这次发布前审查的 01–17 编号。
+审查基线为 2026-12-27 的 `898d175`，2026-12-28 更新 06 的提交记录和 10 的 Android 备份策略。全文沿用这次发布前审查的 01–17 编号。
 
-**建议下一步确定 10 的 Android 备份和换机恢复范围。** 05 已接入 Android 直播断流恢复，06 已补齐桌面 HTTP 转发的正文空闲超时。原审查未发现阻止构建的 P0 问题。01、02 已修复，03 已提交防崩溃改动，本轮跳过手机与 TV 真机回归。
+**建议下一步处理 11，核对插件附件与校验摘要的可信来源。** 1.0.0 在 Android 手机与 TV 上关闭系统备份和换机迁移，本机覆盖升级保留原数据。原审查未发现阻止构建的 P0 问题。01、02 已修复，03 已提交防崩溃改动，本轮跳过手机与 TV 真机回归。
 
 ## 进度总览
 
-6 项已完成，2 项部分完成，9 项待处理。成本为相对估计，03 将故障修复与可选的协议扩展分开估计。
+7 项已完成，2 项部分完成，8 项待处理。成本为相对估计，03 将故障修复与可选的协议扩展分开估计。
 
 | 编号 | 优先级 | 工作项 | 进度 | 成本 |
 | --- | --- | --- | --- | --- |
@@ -15,11 +15,11 @@
 | 03 | P1 | [播放器加载异常与协议支持](#item-03) | 已提交 `c0ba387`，本轮跳过真机回归 | 低，协议扩展另计 |
 | 04 | P2 | [发布前自动化测试和签名检查](#item-04) | 待处理 | 低 |
 | 05 | P2 | [Android 直播正常结束后的重连](#item-05) | 已提交 `f9b956a` | 低 |
-| 06 | P2 | [桌面 HTTP 转发的正文读取超时](#item-06) | 已实现，自动化测试和回环复测通过 | 中 |
+| 06 | P2 | [桌面 HTTP 转发的正文读取超时](#item-06) | 已提交 `8bce5f9` | 中 |
 | 07 | P2 | [桌面设置损坏时仍能启动](#item-07) | 已提交 `aded5af` | 低 |
 | 08 | P2 | [静态设置清单校验与默认值](#item-08) | 已提交 `ec9b7fe` | 低至中 |
 | 09 | P2 | [自定义子页面关闭后回传结果](#item-09) | 待定 SDK 契约 | 中 |
-| 10 | P2 | [Android 备份和换机恢复范围](#item-10) | 待定产品策略 | 低 |
+| 10 | P2 | [Android 备份和换机恢复范围](#item-10) | 已配置，待真机验证换机行为 | 低 |
 | 11 | P2 | [插件附件与校验摘要的可信来源](#item-11) | 待处理 | 中 |
 | 12 | P3 | [插件列表初始化和刷新移出主线程](#item-12) | 待测量 | 中 |
 | 13 | P3 | [桌面历史日志保留上限](#item-13) | 待处理 | 低 |
@@ -31,7 +31,7 @@
 ## 建议执行顺序
 
 1. **稳定性与插件安全**　原顺序为 02 → 03 → 07 → 08 → 01。01 采用风险提示和用户确认。03 的真机验证未执行，Android RTMP 可独立排期。
-2. **播放与数据可靠性**　05、06 已完成，接下来按 10 → 11 处理备份和代理下载的信任边界。
+2. **播放与数据可靠性**　05、06、10 已完成，接下来处理 11，明确通过代理下载插件时如何核实附件来源。
 3. **发布准备**　04 → 14 → 15。在候选提交上验证发布流程，并用实际构建和连接行为核对开发文档。
 4. **独立决策与后续版本**　09 若要随首版提供，先确定 SDK 契约再更新示例。12、13、16、17 可安排到 1.0.1 或后续版本。13 的测试可纳入 16。
 
@@ -119,7 +119,7 @@
 
 **原问题。** [PlaybackHttpRelay][relay] 使用 `BodyHandlers.ofInputStream()`，JDK 21 收到响应头后即可返回。原回环测试中，HLS 清单在发送首字节后停顿 23 秒，20 秒请求超时未能中止正文读取，恢复发送后才返回 HTTP 200。
 
-**实际方案。** 每个上游响应独立计时。单次读取正文等待 20 秒仍无数据就关闭该响应流，下次读取重新计时。播放器暂停消费、向播放器写入和改写清单的时间均不计入。若尚未向播放器发送响应头，超时返回 HTTP 504。分片已开始传输时直接结束本次转发。退出或切源时，[桌面播放器][desktop-player] 先关闭视频和独立音轨的转发服务，再销毁 libmpv 句柄。直接交给 libmpv 访问的地址沿用其自身网络策略。
+**已提交 `8bce5f9`。** 每个上游响应独立计时。单次读取正文等待 20 秒仍无数据就关闭该响应流，下次读取重新计时。播放器暂停消费、向播放器写入和改写清单的时间均不计入。若尚未向播放器发送响应头，超时返回 HTTP 504。分片已开始传输时直接结束本次转发。退出或切源时，[桌面播放器][desktop-player] 先关闭视频和独立音轨的转发服务，再销毁 libmpv 句柄。直接交给 libmpv 访问的地址沿用其自身网络策略。
 
 **自动化验收**
 
@@ -130,11 +130,17 @@
 <a id="item-10"></a>
 ### 10　Android 备份和换机恢复范围
 
-[AndroidManifest.xml][android-manifest] 启用了自动备份。插件包、数据库和应用偏好可能被恢复，[插件数据][android-data] 则放在 `noBackupFilesDir`，Keystore 密钥也不会随普通备份迁移。因此可能恢复了插件和历史却失去登录状态，完整 HTTP 调试日志开关也可能随偏好恢复。
+**原问题。** 系统可能恢复插件包、数据库和[应用偏好][android-settings]，但[插件数据][android-data]存放在 `noBackupFilesDir`，Android Keystore 密钥也不会随普通备份迁移。换机后可能出现插件和历史仍在、登录状态丢失的情况，详细 HTTP 调试日志开关也可能随偏好恢复。
 
-**待决定。** 首版统一关闭备份，或仅允许恢复明确列出的非敏感偏好。分别核对云备份与设备间迁移规则。若只恢复部分偏好，应考虑调试开关和其他设置当前共用一个 [SharedPreferences 文件][android-settings]。
+**1.0.0 已实施。** 手机与 TV 共用的 [AndroidManifest.xml][android-manifest] 将 `allowBackup` 和 `fullBackupContent` 设为 `false`。部分 Android 12 及以上设备的换机流程独立于 `allowBackup`，因此通过 [dataExtractionRules][backup-rules] 分别排除云备份和设备间迁移的全部数据域。实际迁移行为仍取决于设备厂商。
 
-**验收。** 测试全新安装、覆盖安装、备份恢复和换机迁移。恢复后插件清单与数据库记录一致，缺失凭据时可重新登录，详细网络日志默认关闭。
+新设备按全新安装使用，用户需重新安装插件并登录，收藏、观看记录和设置不自动迁移。普通覆盖升级继续使用本机数据，应用不清理既有数据或历史云端备份。手动导出与导入留待后续版本。
+
+**验收**
+
+- [x] 核对 Debug 与 Release 的合并清单和 APK。两项备份开关均为 `false`，清单引用的规则对云备份、设备间迁移各排除 9 个数据域，路径均为 `.`。
+- [ ] 真机验证全新安装与同签名覆盖升级。全新安装默认关闭详细日志，覆盖升级保留插件、登录状态、收藏、观看记录和设置。
+- [ ] 分别验证系统云备份恢复与设备间迁移。记录系统版本和厂商，检查新设备是否保持初始状态，尤其是插件包、数据库和调试开关。
 
 <a id="item-11"></a>
 ### 11　插件附件与校验摘要的可信来源
@@ -226,8 +232,9 @@
 | 05 Android 直播重连 | Kotlin 500 项通过，Android Debug 构建和桌面端编译成功 | 使用 Android 宿主测试和共享播放页协程测试，未在真机或模拟器上进行实际直播断流回归 |
 | 06 桌面正文读取超时 | Kotlin 504 项通过，Android Debug 构建和桌面端编译成功。使用默认超时复测，停顿的清单约 20.1 秒返回 HTTP 504，并发直播持续约 23.1 秒，完整收到 24 个字节 | JDK 21 本机 HTTP 回环验证，未使用公网直播源 |
 | 06 Windows 退出播放 | 用当前编译的播放控制器和本地分发包内的 libmpv 加载停顿的 HLS 清单。调用释放后，约 12 ms 观察到 TCP 断开，约 30 ms 后播放、转发和计时线程均已退出 | 单次本地测量，未覆盖 Linux 和 macOS |
+| 10 Android 备份与换机 | Debug、Release 构建成功，`:androidApp:testDebugUnitTest` 7 项通过。两个变体的 Lint 各 0 个错误、5 条既有警告。通过 AAPT2 核对两份 APK 的清单、资源引用和排除规则 | 已验证打包配置，未在真机执行覆盖安装、云端恢复或换机迁移 |
 
-本地复现记录位于 `build/review-tests/` 下的 `v1-898d175/`、`installation-01/`、`plugin-runtime-02/`、`player-03/`、`live-reconnect-05/`、`relay-06/`、`desktop-settings-07/` 和 `manifest-08/`。这些文件未纳入 Git，清理构建目录后可能不再保留。
+本地复现记录位于 `build/review-tests/` 下的 `v1-898d175/`、`installation-01/`、`plugin-runtime-02/`、`player-03/`、`live-reconnect-05/`、`relay-06/`、`desktop-settings-07/`、`manifest-08/` 和 `backup-10/`。这些文件未纳入 Git，清理构建目录后可能不再保留。
 
 ### 已核对的历史问题
 
@@ -259,6 +266,7 @@
 [player-screen]: ../ui/src/commonMain/kotlin/com/muedsa/plugscape/ui/screens/media/PlayerScreen.kt
 [relay]: ../player/src/jvmMain/kotlin/com/muedsa/plugscape/player/PlaybackHttpRelay.kt
 [android-manifest]: ../androidApp/src/main/AndroidManifest.xml
+[backup-rules]: ../androidApp/src/main/res/xml/data_extraction_rules.xml
 [android-data]: ../androidApp/src/main/kotlin/com/muedsa/plugscape/AndroidPluginData.kt
 [android-settings]: ../androidApp/src/main/kotlin/com/muedsa/plugscape/AndroidSettingsStore.kt
 [provider]: ../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/install/ReleaseProvider.kt

@@ -26,10 +26,13 @@
             android:name="android.hardware.touchscreen"
             android:required="false" />
 
+    <!-- 插件凭据绑定当前设备。旧系统关闭自动备份，Android 12 起另行排除云备份与换机迁移。 -->
     <application
             android:name=".PlugscapeApplication"
-            android:allowBackup="true"
+            android:allowBackup="false"
             android:banner="@drawable/tv_banner"
+            android:dataExtractionRules="@xml/data_extraction_rules"
+            android:fullBackupContent="false"
             android:icon="@mipmap/ic_launcher"
             android:label="@string/app_name"
             android:roundIcon="@mipmap/ic_launcher_round"
