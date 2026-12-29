@@ -52,11 +52,11 @@ Plugscape 插件是一个 JavaScript ESM bundle，根目录的 `plugin.json` 说
 
 ### 1. 安装开发依赖
 
-使用 Node.js 24 和 pnpm。在新目录创建 `package.json`，再按下方命令安装依赖。入门示例使用 `sdk-v3.6.0` 对应的 SDK 和测试工具，插件清单的 `apiVersion` 填 `"1.0"`。App 加载构建时嵌入的 SDK，安装 npm 包不会升级宿主。
+使用 Node.js 24 和 pnpm。在新目录创建 `package.json`，再按下方命令安装依赖。入门示例使用 `sdk-v4.0.0` 对应的 SDK 和测试工具，插件清单的 `apiVersion` 填 `"1.0"`。App 加载构建时嵌入的 SDK，安装 npm 包不会升级宿主。
 
-**版本差异**　当前仓库的 `maxResponseBytes`、`smoothstreaming` 类型、静态设置校验和 `createMockHost({ manifest })` 晚于 `sdk-v3.6.0`。使用这些示例时，请按[本地构建](#使用工作区里的-sdk)联调同一提交的 SDK、测试工具与 App，或使用包含相应变更的后续版本。
+**4.0.0 新增能力**　SDK 支持 `maxResponseBytes` 和 `smoothstreaming` 类型，测试工具支持静态设置校验和 `createMockHost({ manifest })`。在 App 上验证时，请使用支持这些功能的宿主，或按[本地构建](#使用工作区里的-sdk)联调同一提交的 SDK、测试工具与 App。
 
-**自定义页迁移**　当前 SDK 的 [页面关闭指令](PLUGIN_PAGES.md#页面类型内容和导航) 只包含 `{ type: "close" }`。从旧版迁移时，删除返回对象里的 `result` 字段，在关闭前完成保存或提交。使用 `AUTH_REQUIRED` 时，请先等待凭据写入成功，再关闭验证页。
+**从 3.x 升级到 4.0.0**　[页面关闭指令](PLUGIN_PAGES.md#页面类型内容和导航) 只包含 `{ type: "close" }`。删除返回对象里的 `result` 字段，在关闭前完成保存或提交。使用 `AUTH_REQUIRED` 时，请先等待凭据写入成功，再关闭验证页。
 
 ~~~json
 {
@@ -80,7 +80,7 @@ Plugscape 插件是一个 JavaScript ESM bundle，根目录的 `plugin.json` 说
 ~~~
 
 ~~~sh
-pnpm add -D '@plugscape/sdk@npm:@muedsa/plugscape-sdk@3.6.0' '@plugscape/testing@npm:@muedsa/plugscape-testing@3.6.0'
+pnpm add -D '@plugscape/sdk@npm:@muedsa/plugscape-sdk@4.0.0' '@plugscape/testing@npm:@muedsa/plugscape-testing@4.0.0'
 pnpm add -D typescript esbuild fflate vitest @types/node
 ~~~
 
@@ -223,7 +223,7 @@ pnpm -C testing build
 pnpm add -D '@plugscape/sdk@link:../plugscape/sdk' '@plugscape/testing@link:../plugscape/testing'
 ~~~
 
-只需要 SDK 压缩包时，可在 Plugscape 根目录执行 `pnpm -C sdk pack`，再到插件目录执行 `pnpm add -D /path/to/plugscape-sdk-3.6.0.tgz`，以打包输出的路径为准。分享项目源码前，请把本机路径依赖换回可安装的包。 [Simple 依赖](../examples/simple/package.json)
+只需要 SDK 压缩包时，可在 Plugscape 根目录执行 `pnpm -C sdk pack`，再到插件目录执行 `pnpm add -D /path/to/plugscape-sdk-4.0.0.tgz`，以打包输出的路径为准。分享项目源码前，请把本机路径依赖换回可安装的包。 [Simple 依赖](../examples/simple/package.json)
 
 ## 清单字段
 
@@ -242,7 +242,7 @@ pnpm add -D '@plugscape/sdk@link:../plugscape/sdk' '@plugscape/testing@link:../p
 | `settings` | 字段定义数组，例如 `{ "key": "quality", "type": "select", "label": "清晰度", "default": "720p", "options": [{ "label": "720p", "value": "720p" }] }` |
 | `permissions` | 按需填写 `["network", "storage", "secrets", "pages"]`。其中前三项由宿主桥检查，对应网络、普通存储和凭据。`pages` 声明页面用途，`webview` 保留在清单契约中 |
 
-`$schema` 可以指向上面的仓库 URL，也可以用项目根目录下的 `./node_modules/@plugscape/sdk/schema/plugin.schema.json`。包内的 Schema 随 SDK 版本发布，`3.6.0` 的 Schema 要求填写 `entry`。若需要自动校验，可用 Ajv 编译当前 Schema 后验证清单。 [Simple 的清单测试](../examples/simple/test/manifest.test.ts)
+`$schema` 可以指向上面的仓库 URL，也可以用项目根目录下的 `./node_modules/@plugscape/sdk/schema/plugin.schema.json`。包内的 Schema 随 SDK 版本发布，`4.0.0` 的 Schema 要求填写 `entry`。若需要自动校验，可用 Ajv 编译当前 Schema 后验证清单。 [Simple 的清单测试](../examples/simple/test/manifest.test.ts)
 
 ## 会话与初始化
 

@@ -14,13 +14,13 @@
 用 npm 别名安装同一版本的 SDK 和测试工具。插件从 `@plugscape/sdk` 导入，测试从 `@plugscape/testing` 导入。
 
 ~~~sh
-pnpm add '@plugscape/sdk@npm:@muedsa/plugscape-sdk@3.6.0'
-pnpm add -D '@plugscape/testing@npm:@muedsa/plugscape-testing@3.6.0' vitest
+pnpm add '@plugscape/sdk@npm:@muedsa/plugscape-sdk@4.0.0'
+pnpm add -D '@plugscape/testing@npm:@muedsa/plugscape-testing@4.0.0' vitest
 ~~~
 
 把 `package.json` 中的 `scripts.test` 设为 `vitest run`。保存下面的示例后，在插件目录运行 `pnpm test`。
 
-本文的静态设置校验、`manifest` 选项和 `maxResponseBytes` 示例需要 `sdk-v3.6.0` 之后的变更。可按[本地联调步骤](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_DEVELOPMENT.md#使用工作区里的-sdk)使用同一提交构建的两个包。
+4.0.0 支持静态设置校验、`manifest` 选项和 `maxResponseBytes`。从 3.x 升级时，请将自定义页关闭结果的断言改为 `{ type: "close" }`，单独验证关闭前的保存操作。也可按[本地联调步骤](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_DEVELOPMENT.md#使用工作区里的-sdk)使用同一提交构建的两个包。
 
 ## 测试插件方法
 
@@ -81,7 +81,7 @@ it("把站点的 401 响应转换成登录请求", async () => {
 
 ## 校验清单设置
 
-本节的 `validateManifestSettings` 和 `createMockHost({ manifest })` 需要使用当前仓库的构建产物或包含这两个接口的后续版本。已发布的 3.6.0 不包含这两个接口。
+从 4.0.0 起，可用 `validateManifestSettings` 单独校验设置，也可用 `createMockHost({ manifest })` 在测试中加载清单默认值。
 
 把解析后的 `plugin.json` 对象传给 `validateManifestSettings(manifest)`。它只检查静态 `settings`，返回按键索引的默认值字典。清单省略 `settings` 时返回 `{}`。出错时抛出带字段路径的 `TypeError`。建议和 [JSON Schema](https://github.com/muedsa/plugscape/blob/main/sdk/schema/plugin.schema.json) 一起使用，后者还会检查入口、版本等清单结构。
 
@@ -195,7 +195,7 @@ HTTP 处理器可以同步或异步返回响应，省略状态码时使用 200�
 
 ### 测试 Range 与响应上限
 
-以下示例需要支持 `maxResponseBytes` 的 SDK 与测试包，`sdk-v3.6.0` 尚未提供。模拟宿主会在 `request.maxResponseBytes` 中提供本次请求的有效上限，默认 8 MiB。可以用同一个地址分别模拟返回一个字节和忽略 Range 的情况。模拟响应无需生成完整视频，只要声明超限的 `Content-Length` 即可。HEAD 和 304 响应只读取元数据。
+从 4.0.0 起，模拟宿主会在 `request.maxResponseBytes` 中提供本次请求的有效上限，默认 8 MiB。可以用同一个地址分别模拟返回一个字节和忽略 Range 的情况。模拟响应无需生成完整视频，只要声明超限的 `Content-Length` 即可。HEAD 和 304 响应只读取元数据。
 
 ~~~ts
 import { http } from "@plugscape/sdk";

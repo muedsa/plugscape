@@ -12,14 +12,14 @@
 ~~~
 
 ~~~sh
-pnpm add -D '@plugscape/sdk@npm:@muedsa/plugscape-sdk@3.6.0'
-pnpm add -D '@plugscape/testing@npm:@muedsa/plugscape-testing@3.6.0'
+pnpm add -D '@plugscape/sdk@npm:@muedsa/plugscape-sdk@4.0.0'
+pnpm add -D '@plugscape/testing@npm:@muedsa/plugscape-testing@4.0.0'
 pnpm add -D esbuild
 ~~~
 
-以上命令安装 `sdk-v3.6.0` 对应的包。当前仓库后续加入的 `maxResponseBytes`、`smoothstreaming` 类型和测试工具的静态设置校验，请用[同一提交的本地构建](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_DEVELOPMENT.md#使用工作区里的-sdk)或包含这些功能的后续版本。App 也要支持对应功能。如遇 pnpm 12 的 esbuild 安装脚本提示，见[安装开发依赖](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_DEVELOPMENT.md#1-安装开发依赖)。
+以上命令安装 `sdk-v4.0.0` 对应的包。SDK 4.0.0 新增 `maxResponseBytes` 和 `smoothstreaming` 类型，配套测试工具支持静态设置校验。实际运行时需要 App 支持相应功能，也可以用[同一提交的本地构建](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_DEVELOPMENT.md#使用工作区里的-sdk)联调。如遇 pnpm 12 的 esbuild 安装脚本提示，见[安装开发依赖](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_DEVELOPMENT.md#1-安装开发依赖)。
 
-迁移自定义页时，将关闭指令改为 `{ type: "close" }`，移除旧的 `result` 字段。插件应在关闭前完成自己的业务操作。验证页先保存凭据再关闭，宿主会重试触发 `AUTH_REQUIRED` 的操作。 [页面导航和认证示例](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_PAGES.md#页面类型内容和导航)
+**从 3.x 升级到 4.0.0**　将自定义页的关闭指令改为 `{ type: "close" }`，移除旧的 `result` 字段。插件应在关闭前完成自己的业务操作。验证页先保存凭据再关闭，宿主会重试触发 `AUTH_REQUIRED` 的操作。 [页面导航和认证示例](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_PAGES.md#页面类型内容和导航)
 
 ## 最小示例
 
