@@ -120,7 +120,11 @@ Windows 数据目录为 `%APPDATA%\Plugscape`，凭据使用当前用户的 DPAP
 
 ## 构建与发布
 
-Gradle 将 `sdk/dist/index.js` 嵌入 App。[Android CI](../.github/workflows/android.yml) 运行共享模块的 JVM 和 Android 宿主测试、应用单元测试及 Lint，通过后上传 Debug APK。[桌面 CI](../.github/workflows/desktop.yml) 在 Linux 和 Windows 上编译并测试桌面应用，Windows 任务还会上传应用目录和 Release MSI。应用由维护者在 GitHub 手动发布。[SDK 工作流](../.github/workflows/sdk.yml) 独立运行，仍由 `sdk-vX.Y.Z` 标签触发 SDK 与同版测试工具发布到 GitHub Packages。
+Gradle 将 `sdk/dist/index.js` 嵌入 App。[Android CI](../.github/workflows/android.yml) 运行共享模块的 JVM 和 Android 宿主测试、应用单元测试及 Lint，通过后上传 Debug APK。[桌面 CI](../.github/workflows/desktop.yml) 分别在 Linux 和 Windows 上编译并测试桌面应用。Windows 上传应用目录和 Release MSI。
+
+Linux x64 先检查启动器和内置 Java 运行时，再将 Release 应用目录打成 `plugscape-desktop-linux-x64.tar.gz`，保留执行权限和符号链接。上传后再构建 Release DEB，解包检查 `/opt/plugscape/bin/Plugscape` 可执行后上传。两个文件直接保存为 Actions 构建产物，播放与 HEIC 解码依赖系统库。见[下载 Linux x64 测试版](../README.md#下载-linux-x64-测试版)。
+
+应用由维护者在 GitHub 手动发布。Linux 构建供下载测试，应用内安装仍支持 Android APK 和 Windows x64 MSI。[SDK 工作流](../.github/workflows/sdk.yml) 独立运行，由 `sdk-vX.Y.Z` 标签触发 SDK 与同版测试工具发布到 GitHub Packages。
 
 日常构建继续使用 GitHub Packages 中的 vibe-js `0.0.0-SNAPSHOT`。本地联调用的[参考提交](../README.md#本地构建-vibe-js可选)只在显式启用本地 Maven 仓库后参与解析。候选版本请记录两端实际解析的快照标识和制品摘要，确认测试与正式打包使用同一批依赖。 [发布前核验](RELEASE_1.0.0_REVIEW.md#item-04)
 

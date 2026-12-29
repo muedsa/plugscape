@@ -61,12 +61,61 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
 
-      - name: 编译并测试 Linux 桌面应用
+      - name: 测试 Linux 桌面应用并构建 Release 分发目录
         if: runner.os == 'Linux'
         env:
           GPR_USER: ${{ github.actor }}
           GPR_KEY: ${{ secrets.GITHUB_TOKEN }}
-        run: bash ./gradlew --console=plain :desktopApp:compileKotlin :desktopApp:test
+        run: |
+          bash ./gradlew --console=plain --no-configuration-cache \
+            :desktopApp:compileKotlin :desktopApp:test :desktopApp:createReleaseDistributable
+
+      - name: 归档 Linux 应用和内置运行时
+        if: runner.os == 'Linux'
+        run: |
+          image=desktopApp/build/compose/binaries/main-release/app
+          test -x "$image/Plugscape/bin/Plugscape"
+          test -s "$image/Plugscape/lib/runtime/lib/modules"
+          # 直接上传目录会丢失可执行权限。tar 同时保留符号链接和隐藏文件。
+          tar -czf "$RUNNER_TEMP/plugscape-desktop-linux-x64.tar.gz" -C "$image" Plugscape
+
+      - name: 上传 Linux 桌面应用
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          # 两个 Linux 产物均为单文件，直接使用文件名，避免再套一层 ZIP。
+          path: ${{ runner.temp }}/plugscape-desktop-linux-x64.tar.gz
+          archive: false
+          if-no-files-found: error
+          overwrite: true
+
+      - name: 准备 DEB 打包工具
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v fakeroot >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends fakeroot
+          fi
+
+      - name: 构建并检查 Linux Release DEB
+        if: runner.os == 'Linux'
+        env:
+          GPR_USER: ${{ github.actor }}
+          GPR_KEY: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          bash ./gradlew --console=plain --no-configuration-cache :desktopApp:packageReleaseDeb
+          # 只解包核对安装路径与启动权限，无需在构建机安装应用。
+          dpkg-deb --extract desktopApp/build/compose/binaries/main-release/deb/*.deb "$RUNNER_TEMP/plugscape-deb"
+          test -x "$RUNNER_TEMP/plugscape-deb/opt/plugscape/bin/Plugscape"
+
+      - name: 上传 Linux DEB
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          path: desktopApp/build/compose/binaries/main-release/deb/*.deb
+          archive: false
+          if-no-files-found: error
+          overwrite: true
 
       - name: 测试 Windows 桌面应用并构建分发目录
         if: runner.os == 'Windows'

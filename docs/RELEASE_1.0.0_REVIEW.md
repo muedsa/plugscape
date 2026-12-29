@@ -168,7 +168,9 @@
 
 - [x] 移除按应用标签自动创建 GitHub Release 的工作流。保留 Android Debug APK、Windows 分发目录和 Release MSI 的构建与上传。[SDK 工作流][sdk-ci]继续按 `sdk-vX.Y.Z` 发布 SDK 与 testing 包。
 - [x] [Android CI][android-ci] 已增加 `:core:testAndroidHostTest`、`:player:testAndroidHostTest`、`:plugin-runtime:testAndroidHostTest` 和 `:ui:testAndroidHostTest`。保留 JVM 测试、应用单元测试、Debug Lint 和 APK 构建。
-- [x] [桌面 CI][desktop-ci] 在 Linux 和 Windows 上都运行 `:desktopApp:test`。保留 Linux 编译和 Windows 分发目录、MSI 构建。各平台独立执行，Windows 测试失败时跳过后续上传。
+- [x] [桌面 CI][desktop-ci] 在 Linux 和 Windows 上都运行 `:desktopApp:test`。各平台独立执行，测试失败时跳过该平台的后续上传。Windows 保留应用目录和 Release MSI。
+- [x] Linux x64 先上传保留执行权限的 Release 应用归档，再构建、解包检查并上传 DEB。两者均为 Actions 测试产物，正式发布附件范围保持不变。
+- [ ] 在包含新工作流的提交上下载[两个 Linux 产物](../README.md#下载-linux-x64-测试版)，验证归档解压后可直接启动，DEB 安装后可从 `/opt/plugscape/bin/Plugscape` 启动。在已安装 libmpv、libheif 和 HEVC 解码后端的系统上检查视频播放和 HEIC 封面。
 
 **候选提交与安装包核验**
 

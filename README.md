@@ -29,6 +29,24 @@ Android 手机和 TV 共用 APK，Windows x64 使用 MSI。首次安装或从早
 - Windows x64 下载并校验 MSI 后，打开 Windows Installer 并退出当前的 Plugscape。安装完成后重新启动即可看到新版本。
 - Linux 和 macOS 可检查版本、查看更新说明并打开官方发布页。
 
+### 下载 Linux x64 测试版
+
+登录 GitHub，在[桌面端构建](https://github.com/muedsa/plugscape/actions/workflows/desktop.yml)中选择目标提交，在运行页面的 **Artifacts** 下下载以下一种文件。两种构建都带有 Java 运行时，视频播放需要系统安装 [libmpv](#桌面端播放依赖)，HEIC 封面需要 [libheif 和 HEVC 解码后端](#heic-封面和背景图)。
+
+**解压运行**　下载 `plugscape-desktop-linux-x64.tar.gz`，在下载目录执行以下命令。移动应用时请保留整个 `Plugscape` 目录。
+
+~~~sh
+tar -xzf plugscape-desktop-linux-x64.tar.gz
+./Plugscape/bin/Plugscape
+~~~
+
+**Debian / Ubuntu 安装**　下载 `plugscape_<版本>_amd64.deb`，在只含本次下载的 DEB 包的目录中执行以下命令。更新时可用同一方式安装新版。
+
+~~~sh
+sudo apt install ./plugscape_*_amd64.deb
+/opt/plugscape/bin/Plugscape
+~~~
+
 ## 桌面端播放依赖
 
 Plugscape 桌面版使用 libmpv 播放视频，要求客户端 ABI 2（mpv 0.35 或更新版本）。
@@ -168,6 +186,13 @@ Windows 可用以下命令生成 x64 桌面分发目录。Gradle 自动从仓库
 
 ~~~powershell
 .\gradlew.bat :desktopApp:createDistributable --no-configuration-cache
+~~~
+
+在 Linux x64 上可以构建与 CI 相同的 Release 应用目录。打包 DEB 还需要 `dpkg` 和 `fakeroot`。产物分别位于 `desktopApp/build/compose/binaries/main-release/` 下的 `app/Plugscape/` 和 `deb/`。
+
+~~~sh
+bash ./gradlew --no-configuration-cache :desktopApp:createReleaseDistributable
+bash ./gradlew --no-configuration-cache :desktopApp:packageReleaseDeb
 ~~~
 
 正式发行版的版本号、签名配置和附件命名见系统设计中的发布流程。 [构建与发布](docs/DESIGN.md#构建与发布)
