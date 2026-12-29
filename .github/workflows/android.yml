@@ -63,7 +63,7 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
 
-      - name: 运行测试并构建 Android 应用
+      - name: 运行 JVM、Android 宿主和应用单元测试，检查并构建 Debug APK
         env:
           # settings.gradle.kts 使用同一套凭据读取 vibe-js 和 tdanmaku 的 GitHub Packages。
           GPR_USER: ${{ github.actor }}
@@ -71,6 +71,8 @@ jobs:
         run: |
           bash ./gradlew --console=plain \
             :core:jvmTest :plugin-runtime:jvmTest :player:jvmTest :ui:jvmTest \
+            :core:testAndroidHostTest :plugin-runtime:testAndroidHostTest \
+            :player:testAndroidHostTest :ui:testAndroidHostTest \
             :androidApp:testDebugUnitTest \
             :androidApp:lintDebug :androidApp:assembleDebug
 

@@ -109,18 +109,21 @@ Windows 数据目录为 `%APPDATA%\Plugscape`，凭据使用当前用户的 DPAP
 
 ## 构建与发布
 
-Gradle 将 `sdk/dist/index.js` 嵌入 App。Android CI 构建 Debug APK，桌面 CI 验证 Kotlin 和 Windows 分发目录。SDK 工作流对相关改动执行构建、类型检查及测试，`sdk-v<版本>` 标签触发 SDK 与同版测试工具发布到 GitHub Packages。 [Android 工作流](../.github/workflows/android.yml) · [桌面工作流](../.github/workflows/desktop.yml) · [SDK 工作流](../.github/workflows/sdk.yml)
+Gradle 将 `sdk/dist/index.js` 嵌入 App。[Android CI](../.github/workflows/android.yml) 运行共享模块的 JVM 和 Android 宿主测试、应用单元测试及 Lint，通过后上传 Debug APK。[桌面 CI](../.github/workflows/desktop.yml) 在 Linux 和 Windows 上编译并测试桌面应用，Windows 任务还会上传应用目录和 Release MSI。应用由维护者在 GitHub 手动发布。[SDK 工作流](../.github/workflows/sdk.yml) 独立运行，仍由 `sdk-vX.Y.Z` 标签触发 SDK 与同版测试工具发布到 GitHub Packages。
 
 ### 应用正式发版
 
-1. 更新 `gradle.properties` 中的 `plugscape.appVersion` 和 `plugscape.androidVersionCode`，两者都须高于已有 `app-vX.Y.Z` 标签的对应值。应用版本使用 `X.Y.Z` 格式并按 SemVer 比较，Android 版本编号使用整数。 [版本属性](../gradle.properties)
-2. 在 GitHub Actions Secrets 中配置 `ANDROID_RELEASE_KEYSTORE_BASE64`、`ANDROID_RELEASE_KEYSTORE_PASSWORD`、`ANDROID_RELEASE_KEY_ALIAS` 和 `ANDROID_RELEASE_KEY_PASSWORD`。密钥库使用 Base64 编码，签名证书须与已分发的正式 APK 兼容。本地 Release 构建仍可读取 `keystore.properties`。
-3. 为对应提交推送与版本一致的 `app-vX.Y.Z` 标签。工作流校验版本与 Android 版本编号，构建并验证签名 APK，同时构建 Windows x64 MSI。两份文件都生成后，工作流创建 GitHub Release 并上传以下附件。 [应用发版工作流](../.github/workflows/release-app.yml)
+1. **确定候选提交。** 在 [gradle.properties](../gradle.properties) 中按 SemVer 设置 `plugscape.appVersion=X.Y.Z`，`plugscape.androidVersionCode` 使用 1 到 2100000000 之间的整数。后续正式版本的两个值都要递增。记录提交 SHA，核对该提交的测试、Lint 和构建结果。路径过滤未触发的检查可在同一提交上手动运行或本地补跑。
+2. **准备正式 APK。** 在候选提交上先构建内嵌 SDK，再按 [Android 构建说明](../README.md#启动或构建应用) 配置本地 `keystore.properties`，执行 `.\gradlew.bat :androidApp:assembleRelease`。也可沿用 [Gradle 支持的签名环境变量](../androidApp/build.gradle.kts)。用 `apksigner verify --verbose --print-certs` 核对正式证书 SHA-256 指纹，用 `aapt2 dump badging` 核对应用 ID、版本和版本编号。CI 的 Debug APK 仅供测试。
+3. **准备 Windows x64 MSI。** 下载同一提交的 `plugscape-desktop-windows-msi` 构建产物并解压，或在 Windows 执行 `.\gradlew.bat --no-configuration-cache :desktopApp:packageReleaseMsi`。核对安装包版本，按下表重命名两份文件，并用 `Get-FileHash -Algorithm SHA256` 记录最终文件的摘要。
 
-| 平台 | 附件名称 |
-| --- | --- |
-| Android 手机及 TV | `plugscape-android-X.Y.Z.apk` |
-| Windows x64 | `plugscape-windows-x64-X.Y.Z.msi` |
+| 平台 | 本地构建文件 | 上传到 GitHub Release 的附件名 |
+| --- | --- | --- |
+| Android 手机及 TV | `androidApp/build/outputs/apk/release/plugscape-X.Y.Z-release.apk` | `plugscape-android-X.Y.Z.apk` |
+| Windows x64 | `desktopApp/build/compose/binaries/main-release/msi/Plugscape-X.Y.Z.msi` | `plugscape-windows-x64-X.Y.Z.msi` |
+
+4. **手动发布。** 在 [GitHub Releases](https://github.com/muedsa/plugscape/releases) 选择「Draft a new release」，为候选提交创建或选择 `app-vX.Y.Z` 标签，确认标签指向已验证的 SHA。填写更新说明，直接上传 APK 和 MSI。确认未勾选预发行版后手动发布。无需提前推送标签。
+5. **核对更新识别。** 检查 [GitHub Releases API](https://api.github.com/repos/muedsa/plugscape/releases) 的附件名、上传状态、大小及 `digest`，逐一比对本地 SHA-256。[应用更新服务](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/update/AppUpdateService.kt) 跳过草稿和预发行版，按 `app-vX.Y.Z` 和附件名匹配平台。只有符合要求的附件才能在应用内下载。
 
 ## 弹幕依赖的来源与构建
 

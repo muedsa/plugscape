@@ -25,7 +25,7 @@ import okio.FileSystem
 import okio.Path
 import okio.Path.Companion.toPath
 
-/** 文件名是发布工作流与宿主之间的契约。MANUAL 仍可检查版本和查看发行版。 */
+/** 手动上传的 Release 附件须按平台前缀和版本号命名。MANUAL 仍可检查版本和查看发行版。 */
 enum class AppUpdateTarget(internal val filePrefix: String?, internal val extension: String?) {
     ANDROID("plugscape-android-", "apk"),
     WINDOWS_X64("plugscape-windows-x64-", "msi"),

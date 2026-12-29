@@ -61,21 +61,21 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
 
-      - name: 检查 Linux 桌面编译
+      - name: 编译并测试 Linux 桌面应用
         if: runner.os == 'Linux'
         env:
           GPR_USER: ${{ github.actor }}
           GPR_KEY: ${{ secrets.GITHUB_TOKEN }}
-        run: bash ./gradlew --console=plain :desktopApp:compileKotlin
+        run: bash ./gradlew --console=plain :desktopApp:compileKotlin :desktopApp:test
 
-      - name: 构建 Windows 桌面应用目录
+      - name: 测试 Windows 桌面应用并构建分发目录
         if: runner.os == 'Windows'
         env:
           GPR_USER: ${{ github.actor }}
           GPR_KEY: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
         # 首次下载 WiX 时，Compose Desktop 的下载任务需要关闭 Gradle 配置缓存。
-        run: .\gradlew.bat --console=plain --no-configuration-cache :desktopApp:createDistributable
+        run: .\gradlew.bat --console=plain --no-configuration-cache :desktopApp:test :desktopApp:createDistributable
 
       - name: 上传 Windows 桌面应用
         if: runner.os == 'Windows'

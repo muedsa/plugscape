@@ -1,26 +1,26 @@
 # Plugscape 1.0.0 发布前审查与优化计划
 
-审查基线为 2026-12-27 的 `898d175`，2026-12-29 更新 10 的提交记录和 11 的发布附件校验结果。全文沿用这次发布前审查的 01–17 编号。
+审查基线为 2026-12-27 的 `898d175`，2026-12-29 更新 11 的提交记录和 04 的常规 CI 测试结果。全文沿用这次发布前审查的 01–17 编号。
 
-**建议下一步处理 04，补齐发布前自动化测试和签名检查。** 11 已接入插件发布附件的独立校验和来源确认。原审查未发现阻止构建的 P0 问题。01、02 已修复，03 已提交防崩溃改动，本轮跳过手机与 TV 真机回归。
+**建议下一步处理 14，核对 README 的构建依赖说明。** 04 已补齐常规 CI 测试。确定候选提交后仍需核验签名与附件，再由维护者在 GitHub 手动创建应用 Release。原审查未发现阻止构建的 P0 问题。01、02 已修复，03 已提交防崩溃改动，本轮跳过手机与 TV 真机回归。
 
 ## 进度总览
 
-8 项已完成，2 项部分完成，7 项待处理。成本为相对估计，03 将故障修复与可选的协议扩展分开估计。
+8 项已完成，3 项部分完成，6 项待处理。成本为相对估计，03 将故障修复与可选的协议扩展分开估计。
 
 | 编号 | 优先级 | 工作项 | 进度 | 成本 |
 | --- | --- | --- | --- | --- |
 | 01 | P1 | [同 ID 插件更换来源时提示风险](#item-01) | 已提交 `619ae65`，用户确认后保留数据 | 中 |
 | 02 | P1 | [插件没有运行时 SDK 导入时仍可调用](#item-02) | 已提交 `ef7a955` | 低至中 |
 | 03 | P1 | [播放器加载异常与协议支持](#item-03) | 已提交 `c0ba387`，本轮跳过真机回归 | 低，协议扩展另计 |
-| 04 | P2 | [发布前自动化测试和签名检查](#item-04) | 待处理 | 低 |
+| 04 | P2 | [常规 CI 与手动发布前核验](#item-04) | 部分完成，已补齐 CI 测试，待核验候选包 | 低 |
 | 05 | P2 | [Android 直播正常结束后的重连](#item-05) | 已提交 `f9b956a` | 低 |
 | 06 | P2 | [桌面 HTTP 转发的正文读取超时](#item-06) | 已提交 `8bce5f9` | 中 |
 | 07 | P2 | [桌面设置损坏时仍能启动](#item-07) | 已提交 `aded5af` | 低 |
 | 08 | P2 | [静态设置清单校验与默认值](#item-08) | 已提交 `ec9b7fe` | 低至中 |
 | 09 | P2 | [自定义子页面关闭后回传结果](#item-09) | 待定 SDK 契约 | 中 |
 | 10 | P2 | [Android 备份和换机恢复范围](#item-10) | 已提交 `4f4b71d`，待真机验证换机行为 | 低 |
-| 11 | P2 | [插件附件与校验摘要的可信来源](#item-11) | 已实现，自动化测试通过 | 中 |
+| 11 | P2 | [插件附件与校验摘要的可信来源](#item-11) | 已提交 `a545f63` | 中 |
 | 12 | P3 | [插件列表初始化和刷新移出主线程](#item-12) | 待测量 | 中 |
 | 13 | P3 | [桌面历史日志保留上限](#item-13) | 待处理 | 低 |
 | 14 | P3 | [校正 README 的构建依赖说明](#item-14) | 待处理 | 低 |
@@ -32,7 +32,7 @@
 
 1. **稳定性与插件安全**　原顺序为 02 → 03 → 07 → 08 → 01。01 采用风险提示和用户确认。03 的真机验证未执行，Android RTMP 可独立排期。
 2. **播放与数据可靠性**　05、06、10、11 已完成。候选版本仍需在目标设备上核对换机行为和代理下载交互。
-3. **发布准备**　04 → 14 → 15。在候选提交上验证发布流程，并用实际构建和连接行为核对开发文档。
+3. **发布准备**　04 的常规 CI 测试已补齐，接下来处理 14、15 的文档。确定最终候选提交后，按 04 核验签名与附件，最后由维护者手动发布。
 4. **独立决策与后续版本**　09 若要随首版提供，先确定 SDK 契约再更新示例。12、13、16、17 可安排到 1.0.1 或后续版本。13 的测试可纳入 16。
 
 ## 第一阶段 · 稳定性与插件安全
@@ -147,7 +147,7 @@
 
 **原问题。** GitHub 代理可以同时返回插件 ZIP 和校验摘要。即使两者匹配，仍无法独立确认文件与发布者上传的内容一致。
 
-**已实现。** 参考[应用更新][app-update]，[发布平台适配器][provider]保留列表加速，安装前直连 GitHub 读取所选发行版详情，核对仓库、发行版 ID、标签、附件 ID、名称和下载地址。Gitee 继续直连独立附件接口。[附件安装服务][release-service]在首次安装、绑定来源和更新时沿用同样的规则，代理下载和直连重试按同一份大小与摘要校验。
+**已提交 `a545f63`。** 参考[应用更新][app-update]，[发布平台适配器][provider]保留列表加速，安装前直连 GitHub 读取所选发行版详情，核对仓库、发行版 ID、标签、附件 ID、名称和下载地址。Gitee 继续直连独立附件接口。[附件安装服务][release-service]在首次安装、绑定来源和更新时沿用同样的规则，代理下载和直连重试按同一份大小与摘要校验。
 
 若直连 GitHub 时遇到网络故障、限流或服务暂不可用，可经配置的代理重新查询。只有代理提供摘要或平台缺少摘要时，下载前展示[来源确认](PLUGIN_INSTALL.md#核对发布附件的来源)。确认只对本次下载生效。平台明确拒绝、附件信息冲突或摘要格式错误时停止安装。
 
@@ -160,14 +160,24 @@
 ## 第三阶段 · 发布准备
 
 <a id="item-04"></a>
-### 04　发布前自动化测试和签名检查
+### 04　常规 CI 与手动发布前核验
 
-[正式发布工作流][release-ci] 由 `app-v*` 触发。当前 Android 和 Windows 打包依赖版本检查，发布流程没有要求同一提交先通过测试。APK 已执行 `apksigner verify`，尚未核对预期发布证书指纹。
+**已确定的分工。** Actions 负责日常测试、构建和保存产物。维护者核对候选包后，在 GitHub 手动创建应用 Release。应用更新仍按 `app-vX.Y.Z` 识别正式版，创建 Release 时即可为目标提交创建标签。具体操作见[应用正式发版](DESIGN.md#应用正式发版)。
 
-- [ ] 在发布工作流内增加验证任务，或明确检查同一 SHA 的 CI 结果。验证失败时不得创建正式 Release。
-- [ ] 为 [Android CI][android-ci] 补上 `core`、`player`、`plugin-runtime`、`ui` 的 `testAndroidHostTest`。为[桌面 CI][desktop-ci]加入 `:desktopApp:test`。发布验证覆盖 SDK、testing、Simple 的构建、类型检查和测试。
-- [ ] 继续使用 `vibe-js:0.0.0-SNAPSHOT`。记录 Android 与桌面打包实际解析的快照标识及制品摘要，确保两端和测试使用预期构建。
-- [ ] 发布前核对 Android 证书 SHA-256 指纹、版本号、版本代码和产物名。用故意失败的测试及错误指纹验证发布会停止，演练时不创建正式发布。
+**常规 CI**
+
+- [x] 移除按应用标签自动创建 GitHub Release 的工作流。保留 Android Debug APK、Windows 分发目录和 Release MSI 的构建与上传。[SDK 工作流][sdk-ci]继续按 `sdk-vX.Y.Z` 发布 SDK 与 testing 包。
+- [x] [Android CI][android-ci] 已增加 `:core:testAndroidHostTest`、`:player:testAndroidHostTest`、`:plugin-runtime:testAndroidHostTest` 和 `:ui:testAndroidHostTest`。保留 JVM 测试、应用单元测试、Debug Lint 和 APK 构建。
+- [x] [桌面 CI][desktop-ci] 在 Linux 和 Windows 上都运行 `:desktopApp:test`。保留 Linux 编译和 Windows 分发目录、MSI 构建。各平台独立执行，Windows 测试失败时跳过后续上传。
+
+**候选提交与安装包核验**
+
+- [ ] 记录候选提交 SHA。在同一提交核对 Android、桌面 CI 以及 SDK、testing、Simple 的构建、类型检查和测试。因路径过滤缺少结果时，手动运行对应 CI 或在干净检出中补跑。验证失败时暂停发布。
+- [ ] 继续使用 `vibe-js:0.0.0-SNAPSHOT`。记录 Android 与桌面打包实际解析的快照标识及制品摘要，核对测试和正式打包使用的版本。
+- [ ] 核对 `plugscape.appVersion=1.0.0`、`plugscape.androidVersionCode=1` 和 APK 内的实际值。后续发版时两个值都须高于上次正式版。用正式密钥构建 Release APK，运行 `apksigner verify --verbose --print-certs`，与预期证书 SHA-256 指纹比对。CI 的 Debug APK 仅供测试。
+- [ ] 取得同一提交的 Windows x64 Release MSI，核对安装包版本。将正式附件命名为 `plugscape-android-1.0.0.apk` 和 `plugscape-windows-x64-1.0.0.msi`，记录大小与 SHA-256。用错误的证书指纹或附件名演练一次，确认核验能发现问题。演练无需创建标签或 Release。
+
+**手动发布与复核**　由维护者在 GitHub 选择已验证的目标提交，使用 `app-v1.0.0` 标签，填写更新说明并上传上述两份附件。正式发布后核对官方 API 的附件状态、大小和摘要，用较低版本的客户端或测试数据验证[应用更新][app-update]识别结果。
 
 <a id="item-14"></a>
 ### 14　校正 README 的构建依赖说明
@@ -223,7 +233,7 @@
 <a id="item-17"></a>
 ### 17　Windows MSI 代码签名
 
-当前发布流程可以构建并上传 MSI，尚未配置 Windows 代码签名。具备证书或签名服务后，安排在打包完成、计算最终摘要和上传之前签名并添加可信时间戳。
+桌面 CI 可以构建 MSI 并保存为 Actions 产物，尚未配置 Windows 代码签名。具备证书或签名服务后，安排在打包完成、计算最终摘要和手动上传之前签名并添加可信时间戳。
 
 **验收。** 在干净的 Windows 环境检查签名状态、发布者、时间戳和最终文件摘要。签名失败时停止发布，并实际验证全新安装、升级和卸载。
 
@@ -242,8 +252,10 @@
 | 06 Windows 退出播放 | 用当前编译的播放控制器和本地分发包内的 libmpv 加载停顿的 HLS 清单。调用释放后，约 12 ms 观察到 TCP 断开，约 30 ms 后播放、转发和计时线程均已退出 | 单次本地测量，未覆盖 Linux 和 macOS |
 | 10 Android 备份与换机 | Debug、Release 构建成功，`:androidApp:testDebugUnitTest` 7 项通过。两个变体的 Lint 各 0 个错误、5 条既有警告。通过 AAPT2 核对两份 APK 的清单、资源引用和排除规则 | 已验证打包配置，未在真机执行覆盖安装、云端恢复或换机迁移 |
 | 11 发布附件来源与摘要 | Kotlin 514 项通过，Android Debug 构建和桌面端编译成功 | 使用 Ktor 模拟 GitHub、Gitee 和代理响应，验证本地安装、更新及弹窗确认状态。未使用公网代理或真机验证 |
+| 04 手动发布准备 | 核对了保留的工作流、标签格式和两端附件命名，`AppUpdateServiceTest` 8 项通过 | 使用模拟发行版数据，尚未核验最终签名包或创建正式 Release |
+| 04 常规 CI 测试 | `actionlint` 检查通过。本地重跑 JVM 343 项、Android 宿主 159 项、Android 应用 7 项和桌面应用 5 项，合计 514 项通过。Debug Lint 无错误、5 条既有警告，Debug APK 和 Windows 分发目录构建成功 | 在 Windows 本地执行，尚未在 GitHub Actions 验证 Linux 和 Windows 任务。本轮未重新打包 MSI |
 
-本地复现记录位于 `build/review-tests/` 下的 `v1-898d175/`、`installation-01/`、`plugin-runtime-02/`、`player-03/`、`live-reconnect-05/`、`relay-06/`、`desktop-settings-07/`、`manifest-08/`、`backup-10/` 和 `release-11/`。这些文件未纳入 Git，清理构建目录后可能不再保留。
+本地复现记录位于 `build/review-tests/` 下的 `v1-898d175/`、`installation-01/`、`plugin-runtime-02/`、`player-03/`、`manual-release-04/`、`live-reconnect-05/`、`relay-06/`、`desktop-settings-07/`、`manifest-08/`、`backup-10/` 和 `release-11/`。这些文件未纳入 Git，清理构建目录后可能不再保留。
 
 ### 已核对的历史问题
 
@@ -258,7 +270,7 @@
 - [ ] **插件与账号**　验证本地 ZIP、URL、npm、GitHub 和 Gitee 安装、同源更新、跨来源替换、失败回退、重装及删除。检查设置、Cookie、登录凭据、验证码、收藏和观看进度。
 - [ ] **播放与弹幕**　验证点播结束退出、直播正常结束和异常断流、备用地址、独立音轨、弹幕超时后加入和认证重试。分别记录设备、系统、流格式和结果。
 - [ ] **Windows**　实际安装 MSI，验证启动、播放、设置恢复、更新交接、覆盖升级和卸载。检查应用附带的 libmpv、HEIC 解码库与 JVM 能在目标环境加载。
-- [ ] **发布流程**　核对 `app-v1.0.0` 与应用版本、APK 和 MSI 文件名、摘要及更新识别逻辑。记录仍未解决的已知限制，再决定是否发布。
+- [ ] **手动发布**　按 [04](#item-04) 核对目标提交、版本、签名和附件，记录已知限制。由维护者决定发布时机，在 GitHub 创建正式 Release，发布后复核更新识别结果。
 
 [android-player]: ../player/src/androidMain/kotlin/com/muedsa/plugscape/player/PlayerSurface.android.kt
 [desktop-player]: ../player/src/jvmMain/kotlin/com/muedsa/plugscape/player/MpvPlayerController.kt
@@ -281,7 +293,7 @@
 [provider]: ../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/install/ReleaseProvider.kt
 [release-service]: ../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/install/ReleasePluginService.kt
 [app-update]: ../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/update/AppUpdateService.kt
-[release-ci]: ../.github/workflows/release-app.yml
+[sdk-ci]: ../.github/workflows/sdk.yml
 [android-ci]: ../.github/workflows/android.yml
 [desktop-ci]: ../.github/workflows/desktop.yml
 [http-client]: ../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/PluginHttpClient.kt
