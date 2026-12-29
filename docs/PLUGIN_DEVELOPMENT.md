@@ -56,6 +56,8 @@ Plugscape 插件是一个 JavaScript ESM bundle，根目录的 `plugin.json` 说
 
 **版本差异**　当前仓库的 `maxResponseBytes`、`smoothstreaming` 类型、静态设置校验和 `createMockHost({ manifest })` 晚于 `sdk-v3.6.0`。使用这些示例时，请按[本地构建](#使用工作区里的-sdk)联调同一提交的 SDK、测试工具与 App，或使用包含相应变更的后续版本。
 
+**自定义页迁移**　当前 SDK 的 [页面关闭指令](PLUGIN_PAGES.md#页面类型内容和导航) 只包含 `{ type: "close" }`。从旧版迁移时，删除返回对象里的 `result` 字段，在关闭前完成保存或提交。使用 `AUTH_REQUIRED` 时，请先等待凭据写入成功，再关闭验证页。
+
 ~~~json
 {
   "name": "plugscape-quickstart",

@@ -274,7 +274,7 @@ class ExampleBundleTest {
             )
             assertEquals("验证码不匹配，请重试", wrong.page.status)
             assertEquals(
-                PageResult.Close(mapOf("authenticated" to "true")),
+                PageResult.Close,
                 service.onPageEvent(login, PageEvent("verify", mapOf("code" to "2468"), captcha.state)),
             )
             val reopened = createService()

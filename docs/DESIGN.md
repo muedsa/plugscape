@@ -64,7 +64,7 @@ flowchart LR
 
 SDK 的 HTTP 客户端使用 Ktor，插件 Cookie 按 ID、域和路径隔离并加密持久化。默认跟随重定向，可读取手动重定向首跳。宿主桥负责检查 `network`、`storage` 和 `secrets`。通过桥访问原生 DOM、加解密、压缩和 Protobuf，可减少大包解析和 JS 解释执行开销。普通 WebSocket 默认由 OkHttp 处理，实时弹幕优先使用支持挂起读写的 CIO 客户端。图片与播放器使用各自的请求配置，插件需为每个地址显式提供必要的请求头。 [WebSocket 缓冲与消息上限](PLUGIN_HOST_API.md#websocket-实时消息) · [宿主 API](PLUGIN_HOST_API.md) · [原生数据 API](PLUGIN_NATIVE_API.md)
 
-`SourceGateway` 提供内容访问，`PluginPageGateway` 处理页面加载、表单事件和设置写入。清单设置的合法修改按字段自动保存。自定义页用 `PageSpec` 描述内容，`PageResult` 可更新、导航、关闭或给出消息。普通 `openPage` 的调用方暂时收不到 `close.result`。业务错误 `AUTH_REQUIRED` 可指定同一插件的验证页，验证页成功关闭后重试原调用。播放中的弹幕验证由用户主动发起，仅重试弹幕。TV 的手机输入由宿主全局跟踪当前聚焦的输入框，插件按表单字段协议接收提交值。 [页面和认证](PLUGIN_PAGES.md)
+`SourceGateway` 提供内容访问，`PluginPageGateway` 处理页面加载、表单事件和设置写入。清单设置的合法修改按字段自动保存。自定义页用 `PageSpec` 描述内容，`PageResult` 可更新、导航、关闭或给出消息。普通子页在关闭前完成业务操作，`{ type: "close" }` 只关闭当前页。`AUTH_REQUIRED` 打开的验证页在保存凭据后返回 `close`，宿主重试原调用。用户按返回键取消时不重试。播放中的弹幕验证由用户主动发起，仅重试弹幕。TV 的手机输入由宿主全局跟踪当前聚焦的输入框，插件按表单字段协议接收提交值。 [页面和认证](PLUGIN_PAGES.md)
 
 ## 播放、进度与弹幕
 

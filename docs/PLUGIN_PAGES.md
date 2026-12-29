@@ -115,13 +115,15 @@ it("读取清单默认值，并优先使用用户保存的清晰度", async () =
 | `{ type: "update", page }` | 更新当前自定义页。相同页面下定义不变的普通字段会保留输入，密码字段清空 |
 | `{ type: "openPage", pageId, args? }` | 打开本插件的另一页。`args` 是传给目标 `getPage` 的字符串字典 |
 | `{ type: "openMedia", mediaId }` | 打开本插件的作品详情 |
-| `{ type: "close", result? }` | 关闭当前页面。普通 `openPage` 没有注册结果接收方，父页不会收到 `result`。认证页关闭会触发原操作重试 |
+| `{ type: "close" }` | 关闭当前页面。只有从 `AUTH_REQUIRED` 打开的验证页主动返回 `close` 时，宿主才重试原操作 |
 | `{ type: "toast", message }` | 展示短时消息，保留当前页面 |
 | `{ type: "none" }` | 保持当前界面，可用于轮询等待或静默写入完成 |
 
 SDK 的页面跳转由宿主接收 `PageResult` 或 `AUTH_REQUIRED` 处理。普通自定义页的 `id`、按钮的 `id` 和 `poll.action` 需要保持稳定。`state` 可保存挑战 ID 或轮询游标，凭据和密码留在服务端或插件的加密仓库里。
 
-普通子页需要保存选择时，在关闭前声明 `storage` 权限并显式写入 `storage`，父页在下一次加载或用户主动刷新时读取。不要依赖 `close.result` 触发父页更新。认证页只在成功时返回 `close`。系统返回属于取消，不会触发认证成功回调。
+**普通子页**　通过 `openPage` 打开的页面在 `onPageEvent` 中完成自己的操作，返回 `{ type: "close" }` 后回到上一页。宿主保留父页的输入和滚动位置，不会自动刷新或向父页发送事件。若需要跨页面保存选择，在清单中声明 `storage` 权限，子页关闭前等待 `storage.set` 完成，父页在下次加载或用户主动刷新时读取。只需在同一流程中切换表单时，可用 `update` 和 `state` 传递临时数据。
+
+**验证页**　由 `AUTH_REQUIRED` 打开的页面只在验证成功并保存凭据后返回 `close`。失败时用 `update` 提示用户重试。取消时使用系统返回、遥控器返回或桌面返回按钮，宿主不会重试原操作。不要把验证页的取消按钮映射为 `close`。
 
 ### 表单、专题页与详情按钮示例
 
@@ -311,7 +313,7 @@ export async function loginEvent(event: PageEvent): Promise<PageResult> {
     return { type: "update", page: loginPage(challenge, "验证码不匹配，请重试") };
   }
   await secrets.set(sessionKey, "demo-verified");
-  return { type: "close", result: { verified: "true" } };
+  return { type: "close" };
 }
 
 export function qrPage(step = 0): PageSpec {
@@ -323,21 +325,19 @@ export function qrPage(step = 0): PageSpec {
     qr: { data: "https://example.test/confirm?ticket=demo" },
     poll: { intervalMs: 2000, action: "check" },
     state: { step: String(step), ticket: "demo" },
-    actions: [{ id: "cancel", label: "取消", validate: false }],
   };
 }
 
 export async function qrEvent(event: PageEvent): Promise<PageResult> {
-  if (event.actionId === "cancel") return { type: "close" };
   if (event.actionId !== "check" || event.state.ticket !== "demo") return { type: "none" };
   if (event.state.step === "0") return { type: "update", page: qrPage(1) };
   // 演示账号只记录本地状态。真实插件在这里处理站点确认后的凭据。
   await secrets.set(sessionKey, "demo-verified");
-  return { type: "close", result: { verified: "true" } };
+  return { type: "close" };
 }
 ~~~
 
-首次打开示例首页会进入验证码页，输错时看 `update`，输入 `2468` 后回到原首页。也可主动打开「扫码登录演示」看 `poll` 更新和关闭。主入口的 `home` 依赖 `secrets` 检查，因此成功退出验证页之后，新会话也能继续。多步认证可用 `update` 在同一栈层更换表单，最后用 `close` 返回持有重试回调的业务页面。
+首次打开示例首页会进入验证码页。输错时插件用 `update` 提示重试，输入 `2468` 后宿主重试 `home`，新会话可以从 `secrets` 读取登录状态。主动打开「扫码登录演示」时，`poll` 更新扫码状态，成功后仅关闭当前页。两种入口都可以用返回键取消。
 
 ### 账号密码表单
 
@@ -378,7 +378,7 @@ export function passwordLogin(endpoint: string) {
       const result = JSON.parse(response.text) as { token?: unknown } | null;
       if (typeof result?.token !== "string" || !result.token) throw new SourceError("PARSE", "登录响应缺少令牌");
       await secrets.set("accessToken", result.token);
-      return { type: "close", result: { verified: "true" } };
+      return { type: "close" };
     },
   };
 }

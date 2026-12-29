@@ -242,9 +242,10 @@ fun App(
         when (result) {
             is PageResult.OpenPage -> push(AppRoute.PluginPage(PluginPageRef(pluginId, result.pageId, result.args)))
             is PageResult.OpenMedia -> openMedia(pluginId, result.mediaId)
-            is PageResult.Close -> {
+            PageResult.Close -> {
                 pop(entry)
-                (entry.route as? AppRoute.PluginPage)?.onComplete?.invoke(result.result)
+                // 只有插件主动关闭验证页才重试原操作。系统和桌面返回仅出栈，视为取消。
+                (entry.route as? AppRoute.PluginPage)?.onComplete?.invoke()
             }
 
             is PageResult.Toast -> if (result.message.isNotBlank()) {
@@ -273,7 +274,7 @@ fun App(
                 reference != null && reference.pluginId == page.pluginId && reference.pageId == page.pageId
             }
             if (originActive && !pageInStack) {
-                push(AppRoute.PluginPage(page, onComplete = { onComplete() }))
+                push(AppRoute.PluginPage(page, onComplete = onComplete))
                 true
             } else false
         }
@@ -582,7 +583,7 @@ private sealed interface AppRoute {
     data class Media(val target: MediaTarget) : AppRoute
     data class PluginPage(
         val reference: PluginPageRef,
-        val onComplete: ((Map<String, String>) -> Unit)? = null,
+        val onComplete: (() -> Unit)? = null,
     ) : AppRoute
 }
 

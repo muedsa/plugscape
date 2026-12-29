@@ -44,9 +44,10 @@ sealed interface PageResult {
     @SerialName("openMedia")
     data class OpenMedia(val mediaId: String) : PageResult
 
+    /** 仅通知宿主关闭当前页。验证页应先保存凭据，供原操作重试时读取。 */
     @Serializable
     @SerialName("close")
-    data class Close(val result: Map<String, String> = emptyMap()) : PageResult
+    data object Close : PageResult
 
     @Serializable
     @SerialName("toast")

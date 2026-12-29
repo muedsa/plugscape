@@ -23,10 +23,19 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
-import kotlin.test.assertIs
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class PluginPageSessionTest {
+    @Test
+    fun closeOnlyCarriesItsType() {
+        // 即使启用默认字段编码，关闭指令也不应附带业务数据。
+        val json = Json { encodeDefaults = true }
+        val command = """{"type":"close"}"""
+        assertEquals(command, json.encodeToString<PageResult>(PageResult.Close))
+        assertSame(PageResult.Close, json.decodeFromString<PageResult>(command))
+    }
+
     @Test
     fun detailActionsShareThePageEventBridge() = runBlocking {
         val plugin = InstalledPlugin(PluginManifest("com.test.detail", "详情操作测试", "1.0.0", "1.0", entry = "main.js"))
@@ -191,7 +200,7 @@ class PluginPageSessionTest {
             assertEquals("测试登录", login.title)
             assertFalse(login.savesSettingsOnChange)
             assertEquals("submit", login.actions.single().id)
-            assertIs<PageResult.Close>(service.onPageEvent(page, PageEvent("submit")))
+            assertSame(PageResult.Close, service.onPageEvent(page, PageEvent("submit")))
             assertEquals("已登录", search.search("测试", sourceId = page.pluginId).single().items.single().title)
             assertEquals(
                 SourceSearchStatus.NEEDS_AUTH,

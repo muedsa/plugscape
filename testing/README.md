@@ -169,7 +169,9 @@ it("按详情按钮提交作品上下文并处理两种结果", async () => {
 });
 ~~~
 
-测试自定义页时，先用 `host.call<PageSpec>(source, "getPage", [pageId, args, { settings: {} }])` 取得页面，需要设置值时在第三个参数中提供字符串字典。然后将页面的 `id`、控件的 `actionId`、输入的 `values` 和 `page.state ?? {}` 交给 `onPageEvent`。测试验证码时可以依次断言请求验证、错误验证码返回 `update`、正确验证码返回 `close`，最后重新调用原业务方法。 [Simple 页面与登录用例](https://github.com/muedsa/plugscape/blob/main/examples/simple/test/pages.test.ts) 普通 `openPage` 打开的子页关闭时，App 暂不把 `close.result` 交给父页。不要在测试里假设会自动触发父页事件。
+测试自定义页时，先用 `host.call<PageSpec>(source, "getPage", [pageId, args, { settings: {} }])` 取得页面，需要设置值时在第三个参数中提供字符串字典。然后将页面的 `id`、控件的 `actionId`、输入的 `values` 和 `page.state ?? {}` 交给 `onPageEvent`。
+
+登录用例先断言原业务抛出 `AUTH_REQUIRED`、错误验证码返回 `update`，再用 `.resolves.toStrictEqual({ type: "close" })` 检查成功响应。最后显式重试原业务，确认插件已经保存凭据。模拟宿主不会自动执行 App 导航。普通 `openPage` 的子页关闭时，App 也不会给父页发送事件。 [Simple 页面与登录用例](https://github.com/muedsa/plugscape/blob/main/examples/simple/test/pages.test.ts)
 
 ## 模拟输入和检查结果
 

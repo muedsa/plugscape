@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it } from "vitest";
 import type { MediaDetail, PageEvent, PageResult, PageSpec, SearchResult } from "@plugscape/sdk";
 import { createMockHost, type MockHost } from "@plugscape/testing";
 import source from "../src/index.js";
@@ -67,10 +67,8 @@ describe("示例自定义页面", () => {
     const wrong = { type: "update", page: { id: "login", status: "验证码不匹配，请重试" } };
     await expect(event("login", "verify", { code: "0000" }, captcha.state)).resolves.toMatchObject(wrong);
     await expect(event("login", "verify", { code: "2468" })).resolves.toMatchObject(wrong);
-    await expect(event("login", "verify", { code: " 2468 " }, captcha.state)).resolves.toEqual({
-      type: "close",
-      result: { authenticated: "true" },
-    });
+    expectTypeOf<Extract<PageResult, { type: "close" }>>().toEqualTypeOf<{ type: "close" }>();
+    await expect(event("login", "verify", { code: " 2468 " }, captcha.state)).resolves.toStrictEqual({ type: "close" });
 
     const result = await host.call<SearchResult>(source, "search", ["登录测试"]);
     expect(result.items).toHaveLength(1);

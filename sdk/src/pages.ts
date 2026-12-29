@@ -126,8 +126,8 @@ export type PageResult =
   | { type: "openPage"; pageId: string; args?: Record<string, string> }
   /** 打开当前插件的作品详情。 */
   | { type: "openMedia"; mediaId: string }
-  /** 关闭当前页面，可向打开方回传字符串结果。 */
-  | { type: "close"; result?: Record<string, string> }
+  /** 关闭当前页面。由 AUTH_REQUIRED 打开的验证页应先保存凭据再关闭，宿主随后重试原操作。 */
+  | { type: "close" }
   /** 短暂展示一条消息，用户可以继续在当前页面操作。 */
   | { type: "toast"; message: string }
   /** 操作完成后由宿主保持当前界面。 */

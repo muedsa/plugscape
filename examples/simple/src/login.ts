@@ -42,12 +42,13 @@ export function loginPage(signedIn = false, status?: string): PageSpec {
 export async function handleLoginEvent(event: PageEvent): Promise<PageResult> {
   switch (event.actionId) {
     case "verify":
-      // 宿主把页面 state 和用户输入一起传回。验证成功后用 secrets 跨会话保存状态。
+      // 宿主把页面 state 和用户输入一起传回，用于核对本次挑战。
       if (event.state.challenge !== CHALLENGE || event.values.code?.trim() !== ANSWER) {
         return { type: "update", page: loginPage(false, "验证码不匹配，请重试") };
       }
+      // 关闭验证页后宿主会重试搜索，此时新会话也必须能读到已保存的登录状态。
       await secrets.set(LOGIN_KEY, "verified");
-      return { type: "close", result: { authenticated: "true" } };
+      return { type: "close" };
     case "sign-out":
       await secrets.delete(LOGIN_KEY);
       return { type: "update", page: loginPage() };
