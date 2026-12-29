@@ -17,6 +17,8 @@ pnpm add -D '@plugscape/testing@npm:@muedsa/plugscape-testing@3.6.0'
 pnpm add -D esbuild
 ~~~
 
+以上命令安装 `sdk-v3.6.0` 对应的包。当前仓库后续加入的 `maxResponseBytes`、`smoothstreaming` 类型和测试工具的静态设置校验，请用[同一提交的本地构建](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_DEVELOPMENT.md#使用工作区里的-sdk)或包含这些功能的后续版本。App 也要支持对应功能。如遇 pnpm 12 的 esbuild 安装脚本提示，见[安装开发依赖](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_DEVELOPMENT.md#1-安装开发依赖)。
+
 ## 最小示例
 
 清单指定入口，开启插件内搜索即可用关键字打开示例短片。保存为 `plugin.json`。
@@ -63,7 +65,9 @@ export default defineSource({
 pnpm exec esbuild src/index.ts --bundle --platform=browser --format=esm --target=es2020 --external:@plugscape/sdk --outfile=dist/main.js
 ~~~
 
-选择「插件源 → 安装插件」，安装后在插件内搜索「示例」。两个搜索开关默认开启。只提供浏览入口的插件应显式关闭这两项。
+选择「插件源 → 安装插件 → URL → 选择 zip 文件」，安装后在插件内搜索「示例」。两个搜索开关默认开启，任意一个开启时必须实现 `search`。本例只开启插件内搜索。纯浏览插件应显式关闭这两项。
+
+启用 `home` 时实现 `home()`，启用 `catalog` 时同时实现 `catalogConfig()` 和 `catalog()`。声明非空 `channels` 或 `pages` 时分别实现 `getChannel()` 或 `getPage()`。安装器检查这些方法是否可调用，实际详情、取流和交互应在测试中另外验证。 [安装时检查哪些方法](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_DEVELOPMENT.md#安装时检查哪些方法)
 
 ## 解析 HLS 与直播数据
 

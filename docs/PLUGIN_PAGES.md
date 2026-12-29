@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | `text` | 站点地区、账号 | 普通字符串，如 `"cn"` |
 | `textarea` | 关键词列表或备注 | 多行字符串 |
-| `password` | 密码或访问令牌输入 | 字符串。遮盖输入由 UI 处理，凭据通过 `secrets` 保存 |
+| `password` | 密码或访问令牌输入 | 遮盖界面显示。清单设置由宿主加密保存，自定义页需在事件处理器中主动调用 `secrets.set` 保存凭据 |
 | `number` | 每页条数 | 字符串，如 `"20"`。转换后再检查业务允许的范围 |
 | `switch` | 启用某功能 | `"true"` 或 `"false"` |
 | `checkbox` | 同意确认 | `"true"` 或 `"false"`。必填复选框必须勾选 |
@@ -71,7 +71,7 @@
 
 ### 在打包前测试清单
 
-[JSON Schema](../sdk/schema/plugin.schema.json) 能检查字段结构、选项数量和部分默认值格式。两个不同标签的设置如果使用了同一个键，Schema 的 `uniqueItems` 无法识别。用 [测试工具](../testing/README.md#校验清单设置) 的 `validateManifestSettings` 补充检查键和选项值是否重复、默认值是否属于候选项。以下用例读取上面的清单，可保存为 `test/manifest.test.ts`。
+[JSON Schema](../sdk/schema/plugin.schema.json) 能检查字段结构、选项数量和部分默认值格式。两个不同标签的设置如果使用了同一个键，Schema 的 `uniqueItems` 无法识别。用 [测试工具](../testing/README.md#校验清单设置) 的 `validateManifestSettings` 补充检查键和选项值是否重复、默认值是否属于候选项。`validateManifestSettings` 和 `createMockHost({ manifest })` 需要[当前仓库的测试工具](PLUGIN_DEVELOPMENT.md#使用工作区里的-sdk)或含该功能的后续版本。以下用例读取上面的清单，可保存为 `test/manifest.test.ts`。
 
 ~~~ts
 import { readFileSync } from "node:fs";
@@ -115,11 +115,13 @@ it("读取清单默认值，并优先使用用户保存的清晰度", async () =
 | `{ type: "update", page }` | 更新当前自定义页。相同页面下定义不变的普通字段会保留输入，密码字段清空 |
 | `{ type: "openPage", pageId, args? }` | 打开本插件的另一页。`args` 是传给目标 `getPage` 的字符串字典 |
 | `{ type: "openMedia", mediaId }` | 打开本插件的作品详情 |
-| `{ type: "close", result? }` | 关闭当前自定义页。可向打开方带回字符串字典 |
+| `{ type: "close", result? }` | 关闭当前页面。普通 `openPage` 没有注册结果接收方，父页不会收到 `result`。认证页关闭会触发原操作重试 |
 | `{ type: "toast", message }` | 展示短时消息，保留当前页面 |
 | `{ type: "none" }` | 保持当前界面，可用于轮询等待或静默写入完成 |
 
 SDK 的页面跳转由宿主接收 `PageResult` 或 `AUTH_REQUIRED` 处理。普通自定义页的 `id`、按钮的 `id` 和 `poll.action` 需要保持稳定。`state` 可保存挑战 ID 或轮询游标，凭据和密码留在服务端或插件的加密仓库里。
+
+普通子页需要保存选择时，在关闭前声明 `storage` 权限并显式写入 `storage`，父页在下一次加载或用户主动刷新时读取。不要依赖 `close.result` 触发父页更新。认证页只在成功时返回 `close`。系统返回属于取消，不会触发认证成功回调。
 
 ### 表单、专题页与详情按钮示例
 
@@ -267,6 +269,8 @@ export default defineSource({
 
 业务方法识别到上游要求验证时抛出 `SourceError("AUTH_REQUIRED", "提示信息", { pageId, args })`。宿主显示插件给出的认证提示，文案留空时使用「需要登录或验证」。当前可交互的内容或页面收到带 `pageId` 的错误时，会尝试进入本插件的验证页。`pageId` 留空时仅显示提示。验证完成后先保存会话凭据，再返回 `close`，宿主才能用新凭据重试原调用。用户按返回取消时可回到原页面查看错误。 [认证调度](../ui/src/commonMain/kotlin/com/muedsa/plugscape/ui/navigation/PluginAuthentication.kt)
 
+播放中的弹幕验证单独处理。`getDanmaku` 或 `getDanmakuStream` 报 `AUTH_REQUIRED` 时，宿主在控制层显示「弹幕 需登录」，保留视频播放。用户主动选择验证后才打开指定页面，成功后只重试受影响的弹幕请求。
+
 以下 `src/login.ts` 使用固定挑战和二维码轮询演示宿主行为，可离线走通。验证码为 `2468`。扫码页里的二维码只是演示内容，轮询按「等待扫码、等待确认、成功」推进。对接真实服务时由 `getPage` 建立挑战或扫码票据，轮询按票据查询服务器状态，成功才保存返回的凭据。 [Simple 验证码实现](../examples/simple/src/login.ts)
 
 ~~~ts
@@ -383,3 +387,5 @@ export function passwordLogin(endpoint: string) {
 ## 验证交互
 
 用模拟宿主依次调用业务方法、`getPage` 和 `onPageEvent`，检查未登录错误、错误输入、凭据写入和成功后重试。TV 测试可验证每个表单控件的遥控器焦点和手机输入。 [页面测试示例](../testing/README.md#页面登录与详情动作)
+
+**TV 手机输入**　用手机扫描输入框旁的二维码并关闭电视上的二维码窗口。网页会跟随当前聚焦的文本框，无需先在电视上输入字符。已有密码不会发回网页。手机输入通过局域网 HTTP 传输，请仅在可信网络使用，并在用完后停止服务。

@@ -1,19 +1,19 @@
 # Plugscape 1.0.0 发布前审查与优化计划
 
-审查基线为 2026-12-27 的 `898d175`，2026-12-29 更新 11 的提交记录和 04 的常规 CI 测试结果。全文沿用这次发布前审查的 01–17 编号。
+审查基线为 2026-12-27 的 `898d175`。2026-12-29 记录 04 的常规 CI 提交、14 的源码构建验证、15 的 WebSocket 回环验证和文档审查结果。全文沿用 01–17 编号。
 
-**建议下一步处理 14，核对 README 的构建依赖说明。** 04 已补齐常规 CI 测试。确定候选提交后仍需核验签名与附件，再由维护者在 GitHub 手动创建应用 Release。原审查未发现阻止构建的 P0 问题。01、02 已修复，03 已提交防崩溃改动，本轮跳过手机与 TV 真机回归。
+**建议下一步确认 09 是否随首版提供。** 当前普通子页的返回值限制已写入开发文档。若首版沿用现有行为，可直接确定候选提交，按 04 核验依赖、签名与附件，再由维护者在 GitHub 手动创建应用 Release。原审查未发现阻止构建的 P0 问题。03 的手机与 TV 真机回归按本轮决定跳过。
 
 ## 进度总览
 
-8 项已完成，3 项部分完成，6 项待处理。成本为相对估计，03 将故障修复与可选的协议扩展分开估计。
+10 项已完成，3 项部分完成，4 项待处理。成本为相对估计，03 将故障修复与可选的协议扩展分开估计。
 
 | 编号 | 优先级 | 工作项 | 进度 | 成本 |
 | --- | --- | --- | --- | --- |
 | 01 | P1 | [同 ID 插件更换来源时提示风险](#item-01) | 已提交 `619ae65`，用户确认后保留数据 | 中 |
 | 02 | P1 | [插件没有运行时 SDK 导入时仍可调用](#item-02) | 已提交 `ef7a955` | 低至中 |
 | 03 | P1 | [播放器加载异常与协议支持](#item-03) | 已提交 `c0ba387`，本轮跳过真机回归 | 低，协议扩展另计 |
-| 04 | P2 | [常规 CI 与手动发布前核验](#item-04) | 部分完成，已补齐 CI 测试，待核验候选包 | 低 |
+| 04 | P2 | [常规 CI 与手动发布前核验](#item-04) | 常规 CI 已提交 `3b58f2a`，待核验候选包 | 低 |
 | 05 | P2 | [Android 直播正常结束后的重连](#item-05) | 已提交 `f9b956a` | 低 |
 | 06 | P2 | [桌面 HTTP 转发的正文读取超时](#item-06) | 已提交 `8bce5f9` | 中 |
 | 07 | P2 | [桌面设置损坏时仍能启动](#item-07) | 已提交 `aded5af` | 低 |
@@ -23,8 +23,8 @@
 | 11 | P2 | [插件附件与校验摘要的可信来源](#item-11) | 已提交 `a545f63` | 中 |
 | 12 | P3 | [插件列表初始化和刷新移出主线程](#item-12) | 待测量 | 中 |
 | 13 | P3 | [桌面历史日志保留上限](#item-13) | 待处理 | 低 |
-| 14 | P3 | [校正 README 的构建依赖说明](#item-14) | 待处理 | 低 |
-| 15 | P3 | [区分两类 WebSocket 缓冲策略](#item-15) | 待处理 | 低 |
+| 14 | P3 | [校正 README 的构建依赖说明](#item-14) | 已完成，干净检出验证 JVM、Android 及示例 | 低 |
+| 15 | P3 | [区分两类 WebSocket 缓冲策略](#item-15) | 已完成，普通、专用及回退连接已验证 | 低 |
 | 16 | P3 | [桌面应用层测试覆盖](#item-16) | 部分完成，07 已覆盖设置恢复 | 中 |
 | 17 | P3 | [Windows MSI 代码签名](#item-17) | 待具备签名条件 | 中 |
 
@@ -32,7 +32,7 @@
 
 1. **稳定性与插件安全**　原顺序为 02 → 03 → 07 → 08 → 01。01 采用风险提示和用户确认。03 的真机验证未执行，Android RTMP 可独立排期。
 2. **播放与数据可靠性**　05、06、10、11 已完成。候选版本仍需在目标设备上核对换机行为和代理下载交互。
-3. **发布准备**　04 的常规 CI 测试已补齐，接下来处理 14、15 的文档。确定最终候选提交后，按 04 核验签名与附件，最后由维护者手动发布。
+3. **发布准备**　04 的常规 CI 测试已补齐，14、15 已验证并更新文档。确定最终候选提交后，按 04 核验签名与附件，最后由维护者手动发布。
 4. **独立决策与后续版本**　09 若要随首版提供，先确定 SDK 契约再更新示例。12、13、16、17 可安排到 1.0.1 或后续版本。13 的测试可纳入 16。
 
 ## 第一阶段 · 稳定性与插件安全
@@ -57,7 +57,7 @@
 - [ ] 验证普通点播、直播、分离音轨及局域网授权同意和拒绝两条路径。退出播放页时取消加载，不显示误报。
 - [x] 已核对 `c0ba387` 包含协议改动、权限处理、依赖、SDK 类型和测试。
 - [ ] 若引入 Android RTMP 原生依赖，重新检查 ABI 与 16 KB 内存页兼容性。
-- [ ] 按实际平台支持范围更新插件播放文档。SRT 和 WebRTC 暂缓。
+- [x] 按实际平台支持范围更新[插件播放文档](PLUGIN_CONTENT.md#播放格式与协议)，注明 Windows Smooth Streaming 样例限制与 Android RTMP 支持现状。SRT 和 WebRTC 暂缓。
 
 代码入口见 [Android 播放器][android-player]、[桌面播放器][desktop-player]、[播放器依赖][player-build]和 [SDK 播放契约][sdk-playback]。
 
@@ -162,7 +162,7 @@
 <a id="item-04"></a>
 ### 04　常规 CI 与手动发布前核验
 
-**已确定的分工。** Actions 负责日常测试、构建和保存产物。维护者核对候选包后，在 GitHub 手动创建应用 Release。应用更新仍按 `app-vX.Y.Z` 识别正式版，创建 Release 时即可为目标提交创建标签。具体操作见[应用正式发版](DESIGN.md#应用正式发版)。
+**常规 CI 已提交 `3b58f2a`。** Actions 负责日常测试、构建和保存产物。维护者核对候选包后，在 GitHub 手动创建应用 Release。应用更新仍按 `app-vX.Y.Z` 识别正式版，创建 Release 时即可为目标提交创建标签。具体操作见[应用正式发版](DESIGN.md#应用正式发版)。
 
 **常规 CI**
 
@@ -182,21 +182,26 @@
 <a id="item-14"></a>
 ### 14　校正 README 的构建依赖说明
 
-[README](../README.md) 写的是 pnpm `12.4.2`，[根 package.json](../package.json) 指定 `12.29.0`。README 建议用于本地构建的 vibe-js 提交 `6a94e08` 缺少当前 [PluginSession][session] 使用的 `ModuleTimingCollector`。
+**原问题。** [README](../README.md#从源码运行) 记录的 pnpm 版本与[根 package.json](../package.json) 不一致。之前推荐的 vibe-js 提交 `6a94e08` 缺少当前 [PluginSession][session] 使用的 `ModuleTimingCollector`。
 
-**验收。** 统一 pnpm 版本，选取实测兼容的 vibe-js 源码提交，按文档在干净环境构建 JVM 和 Android 制品。保留默认 GitHub Packages 快照依赖，明确本地源码构建是可选路径。
+**已验证。** 构建说明统一使用 pnpm `12.29.0`。应用默认保留 GitHub Packages 的 `0.0.0-SNAPSHOT`。需要本地联调时，可使用 [vibe-js `87936bb`](https://github.com/muedsa/vibe-js/tree/87936bb2d701043a3239e481a6befef6e0097f90) 和 Android SDK Platform 36。Plugscape 的 Android 构建环境与 CI 一致，使用 Platform 37.0 与 Build Tools 36.0.0。
+
+- [x] 分别干净检出两个项目，将引擎的 Kotlin Multiplatform 元数据、JVM JAR 和 Android AAR 发布到隔离的临时 Maven 仓库。未写入用户的本地 Maven 仓库。
+- [x] 在 Plugscape `3b58f2a` 启用 `-PuseLocalVibeJs=true`。核对 Gradle 实际解析的 `core`、`host` 两个平台共四份制品，来源均为 `MavenLocal`，SHA-256 与临时仓库对应文件一致。tdanmaku 仍按项目配置限定来源。
+- [x] 更新[测试命令](../README.md#测试)与[独立插件本地联调步骤](PLUGIN_DEVELOPMENT.md#使用工作区里的-sdk)，区分 `sdk-v3.6.0` 和仓库后续变更。
 
 <a id="item-15"></a>
 ### 15　区分两类 WebSocket 缓冲策略
 
-[宿主 API 文档](PLUGIN_HOST_API.md#websocket-实时消息) 目前统一写成队列满时关闭连接。[PluginHttpClient][http-client] 实际按客户端区分策略。
+**已验证。** [宿主 API 文档](PLUGIN_HOST_API.md#websocket-实时消息) 已按 [PluginHttpClient][http-client] 区分队列容量、单条消息的 8 MiB 上限和播放界面的显示队列。未修改运行时配置。
 
 | 连接 | 接收容量 | 发送容量 | 接收队列满时 |
 | --- | ---: | ---: | --- |
 | 普通业务连接 | 16 | 4 | `CLOSE`，结束连接并报告错误 |
 | 实时弹幕专用连接 | 256 | 16 | `SUSPEND`，等待接收队列腾出空间 |
+| 实时会话缺少专用客户端工厂 | 16 | 4 | 回退到普通客户端，接收溢出时关闭 |
 
-**验收。** 文档区分普通客户端、实时弹幕专用客户端及专用客户端不可用时的回退。单条消息大小限制单独说明。用突发消息和慢处理器验证描述，无需修改当前容量。
+**回环验收。** 在 JVM 本机回环服务器上突发发送 1,024 条文本消息，接收端先暂停 500 毫秒。普通与回退连接各交付 16 条后报告 `ChannelOverflowException`，专用连接按顺序收完 1,024 条。[实时弹幕会话测试](../plugin-runtime/src/jvmTest/kotlin/com/muedsa/plugscape/plugin/runtime/content/PluginContentServiceTest.kt) 也覆盖了首条异步回调暂停、恢复后顺序交付和会话关闭。网络接收成功不保证每条弹幕都有显示轨道。
 
 ## 独立决策与后续版本
 
@@ -205,7 +210,7 @@
 
 [SDK 页面契约][sdk-pages] 允许返回 `close.result`。[应用导航][app] 的普通 `openPage` 没有注册结果接收方，父页面拿不到字典。认证页已有完成回调，主要负责重试原业务。
 
-**待决定。** 若需要回传，可由父页面在 `openPage` 声明可选回调动作，子页关闭后调用父页面的 `onPageEvent()`。先确定成功、取消、系统返回、嵌套页面的语义，再同步宿主、SDK、testing 和页面示例。若延期，应在文档注明当前限制。
+**待决定。** 若需要回传，可由父页面在 `openPage` 声明可选回调动作，子页关闭后调用父页面的 `onPageEvent()`。先确定成功、取消、系统返回、嵌套页面的语义，再同步宿主、SDK、testing 和页面示例。[页面结果说明](PLUGIN_PAGES.md#页面类型内容和导航)已注明当前限制。
 
 **验收。** 选中结果只回传到对应父页面一次，已退出的父页面不会接收结果，认证重试保持独立。
 
@@ -254,8 +259,11 @@
 | 11 发布附件来源与摘要 | Kotlin 514 项通过，Android Debug 构建和桌面端编译成功 | 使用 Ktor 模拟 GitHub、Gitee 和代理响应，验证本地安装、更新及弹窗确认状态。未使用公网代理或真机验证 |
 | 04 手动发布准备 | 核对了保留的工作流、标签格式和两端附件命名，`AppUpdateServiceTest` 8 项通过 | 使用模拟发行版数据，尚未核验最终签名包或创建正式 Release |
 | 04 常规 CI 测试 | `actionlint` 检查通过。本地重跑 JVM 343 项、Android 宿主 159 项、Android 应用 7 项和桌面应用 5 项，合计 514 项通过。Debug Lint 无错误、5 条既有警告，Debug APK 和 Windows 分发目录构建成功 | 在 Windows 本地执行，尚未在 GitHub Actions 验证 Linux 和 Windows 任务。本轮未重新打包 MSI |
+| 14 干净检出与本地引擎 | Kotlin 514 项、TypeScript 112 项通过。桌面编译、Debug APK 构建成功，Debug Lint 0 个错误、5 条既有警告 | Windows、Azul JDK 21、Node.js 24、pnpm 12.29.0。使用已有开发工具与依赖缓存，验证本地引擎路径，未锁定或替换远端快照 |
+| 15 WebSocket | 3 个额外回环用例通过，覆盖普通、专用及回退客户端 | 临时 JVM 用例，未使用外部直播站点或真机 |
+| 开发文档示例 | 63 段 TypeScript 按示例文件组织后通过类型检查，17 个示例测试通过。4 个插件 ZIP 通过清单校验、安装及宿主调用。另用 `protoc` 生成描述集，在宿主中完成 Protobuf 编解码 | 使用仓库 SDK、测试工具和 JVM 插件宿主，覆盖搜索、目录、取流、弹幕与模拟登录。未请求真实视频或执行界面回归 |
 
-本地复现记录位于 `build/review-tests/` 下的 `v1-898d175/`、`installation-01/`、`plugin-runtime-02/`、`player-03/`、`manual-release-04/`、`live-reconnect-05/`、`relay-06/`、`desktop-settings-07/`、`manifest-08/`、`backup-10/` 和 `release-11/`。这些文件未纳入 Git，清理构建目录后可能不再保留。
+本地复现记录位于 `build/review-tests/` 下的 `v1-898d175/`、`installation-01/`、`plugin-runtime-02/`、`player-03/`、`manual-release-04/`、`live-reconnect-05/`、`relay-06/`、`desktop-settings-07/`、`manifest-08/`、`backup-10/`、`release-11/` 和 `docs-14/`。这些文件未纳入 Git，清理构建目录后可能不再保留。
 
 ### 已核对的历史问题
 

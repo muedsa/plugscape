@@ -20,6 +20,8 @@ pnpm add -D '@plugscape/testing@npm:@muedsa/plugscape-testing@3.6.0' vitest
 
 把 `package.json` 中的 `scripts.test` 设为 `vitest run`。保存下面的示例后，在插件目录运行 `pnpm test`。
 
+本文的静态设置校验、`manifest` 选项和 `maxResponseBytes` 示例需要 `sdk-v3.6.0` 之后的变更。可按[本地联调步骤](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_DEVELOPMENT.md#使用工作区里的-sdk)使用同一提交构建的两个包。
+
 ## 测试插件方法
 
 把这段代码保存到 `test/source.test.ts`。接入实际项目时，直接导入插件入口默认导出的 `source`。
@@ -74,7 +76,7 @@ it("把站点的 401 响应转换成登录请求", async () => {
 ~~~
 
 - `createMockHost(options)` 安装当前 Node 环境的宿主桥接。每个用例创建自己的宿主，在 `finally` 或 `afterEach` 中调用 `restore()`。同一全局环境中的用例顺序运行。
-- `host.call<T>(source, method, args)` 原样传参，保留 `this` 并等待异步结果。它会在该宿主首次执行插件业务方法前等待 `init()`，然后对业务结果做一次 JSON 序列化和反序列化，以模拟插件结果的传输边界。
+- `host.call<T>(source, method, args)` 原样传参，保留 `this` 并等待异步结果。它会在同一模拟宿主首次调用该插件对象的业务方法前等待 `init()`，然后对业务结果做一次 JSON 序列化和反序列化，以模拟插件结果的传输边界。
 - `settings`、`storage` 和 `secrets` 可指定独立初值。`settings` 的值使用字符串。省略 `manifest` 时，模拟宿主直接读取用例传入的 `settings`，没有提供的键返回 `null`。
 
 ## 校验清单设置
@@ -167,7 +169,7 @@ it("按详情按钮提交作品上下文并处理两种结果", async () => {
 });
 ~~~
 
-测试自定义页时，先用 `host.call<PageSpec>(source, "getPage", [pageId, args, { settings: {} }])` 取得页面，需要设置值时在第三个参数中提供字符串字典。然后将页面的 `id`、控件的 `actionId`、输入的 `values` 和 `page.state ?? {}` 交给 `onPageEvent`。测试验证码时可以依次断言请求验证、错误验证码返回 `update`、正确验证码返回 `close`，最后重新调用原业务方法。 [Simple 页面与登录用例](../examples/simple/test/pages.test.ts)
+测试自定义页时，先用 `host.call<PageSpec>(source, "getPage", [pageId, args, { settings: {} }])` 取得页面，需要设置值时在第三个参数中提供字符串字典。然后将页面的 `id`、控件的 `actionId`、输入的 `values` 和 `page.state ?? {}` 交给 `onPageEvent`。测试验证码时可以依次断言请求验证、错误验证码返回 `update`、正确验证码返回 `close`，最后重新调用原业务方法。 [Simple 页面与登录用例](https://github.com/muedsa/plugscape/blob/main/examples/simple/test/pages.test.ts) 普通 `openPage` 打开的子页关闭时，App 暂不把 `close.result` 交给父页。不要在测试里假设会自动触发父页事件。
 
 ## 模拟输入和检查结果
 
@@ -185,13 +187,13 @@ it("按详情按钮提交作品上下文并处理两种结果", async () => {
 | WebSocket | `websocket(url, options)` 返回模拟连接。用 `next()` 依次交付消息和关闭事件，用 `send()` 检查插件发出的数据。 |
 | 日志 | 插件通过 SDK 的 `log.info()` 等方法记录内容，测试读取 `host.log.entries`。 |
 
-HTTP 处理器可以同步或异步返回响应，省略状态码时使用 200。用 `responseType: "json"` 读取 JSON，用 `"bytes"` 读取二进制。默认的 `"text"` 会把 JSON 响应作为文本交给插件。测试手动重定向时返回 30x 和 `Location`，测试跟随重定向时直接提供最终响应和 `finalUrl`。未提供 HTTP 处理器时会收到 `NETWORK`。 [宿主模拟用例](test/mock-host.test.ts)
+HTTP 处理器可以同步或异步返回响应，省略状态码时使用 200。用 `responseType: "json"` 读取 JSON，用 `"bytes"` 读取二进制。默认的 `"text"` 会把 JSON 响应作为文本交给插件。测试手动重定向时返回 30x 和 `Location`，测试跟随重定向时直接提供最终响应和 `finalUrl`。未提供 HTTP 处理器时会收到 `NETWORK`。 [宿主模拟用例](https://github.com/muedsa/plugscape/blob/main/testing/test/mock-host.test.ts)
 
-建议分别覆盖正常数据、空结果、错误响应和插件状态变更。按你的插件功能补充清单校验、分页游标、播放线路、登录重试或实时连接。Node.js 测试用于确认插件契约与业务逻辑，真机测试用于确认宿主权限、页面交互和播放器行为。 [插件开发指南](../docs/PLUGIN_DEVELOPMENT.md)
+建议分别覆盖正常数据、空结果、错误响应和插件状态变更。按你的插件功能补充清单校验、分页游标、播放线路、登录重试或实时连接。Node.js 测试用于确认插件契约与业务逻辑，真机测试用于确认宿主权限、页面交互和播放器行为。 [插件开发指南](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_DEVELOPMENT.md)
 
 ### 测试 Range 与响应上限
 
-模拟宿主会在 `request.maxResponseBytes` 中提供本次请求的有效上限，默认 8 MiB。可以用同一个地址分别模拟返回一个字节和忽略 Range 的情况。模拟响应无需生成完整视频，只要声明超限的 `Content-Length` 即可。HEAD 和 304 响应只读取元数据。
+以下示例需要支持 `maxResponseBytes` 的 SDK 与测试包，`sdk-v3.6.0` 尚未提供。模拟宿主会在 `request.maxResponseBytes` 中提供本次请求的有效上限，默认 8 MiB。可以用同一个地址分别模拟返回一个字节和忽略 Range 的情况。模拟响应无需生成完整视频，只要声明超限的 `Content-Length` 即可。HEAD 和 304 响应只读取元数据。
 
 ~~~ts
 import { http } from "@plugscape/sdk";
@@ -504,11 +506,11 @@ it("用固定结果验证 DOM 查询与 Protobuf 描述集调用", async () => {
 });
 ~~~
 
-示例字节由 fixture 解释。实际 DOM 查询或带描述集的 Protobuf 解析结果可以在 App 或 Kotlin 宿主测试中验证。原始字段接口无需注入处理器。Node 默认编解码器的平台差异可用 `native` 覆盖，再在目标宿主验证。 [原生实现测试](../plugin-runtime/src/jvmTest/kotlin/com/muedsa/plugscape/plugin/runtime/PluginNativeBridgeTest.kt)
+示例字节由 fixture 解释。实际 DOM 查询或带描述集的 Protobuf 解析结果可以在 App 或 Kotlin 宿主测试中验证。原始字段接口无需注入处理器。Node 默认编解码器的平台差异可用 `native` 覆盖，再在目标宿主验证。 [原生实现测试](https://github.com/muedsa/plugscape/blob/main/plugin-runtime/src/jvmTest/kotlin/com/muedsa/plugscape/plugin/runtime/PluginNativeBridgeTest.kt)
 
 ### WebSocket
 
-`websocket` 接收连接地址和选项，返回 `next`、可选的 `send` 和 `close`。每次拉取交付一个事件。让客户端读完关闭事件再还原模拟宿主。
+`websocket` 接收连接地址和选项，返回 `next`、可选的 `send` 和 `close`。每次拉取交付一个事件。让客户端读完关闭事件再还原模拟宿主。模拟连接按需返回事件，无法复现 OkHttp 接收队列溢出或 CIO 的挂起等待。验证突发消息与慢处理器时，请使用[宿主回环测试](https://github.com/muedsa/plugscape/blob/main/plugin-runtime/src/jvmTest/kotlin/com/muedsa/plugscape/plugin/runtime/content/PluginContentServiceTest.kt)。 [实际队列和消息限制](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_HOST_API.md#websocket-实时消息)
 
 ~~~ts
 import { ws } from "@plugscape/sdk";
@@ -550,11 +552,11 @@ it("测试订阅、二进制帧和服务端关闭", async () => {
 });
 ~~~
 
-实时弹幕回调还可以直接测试。手动调用 `getDanmakuStream(episode, emit)`，把 `emit` 换成 `vi.fn()` 验证批次，最后调用清理函数。若使用定时器，可用 `vi.useFakeTimers()` 推进时间。普通 `host.call` 会对结果进行 JSON 往返，实时清理函数应直接取得。 [Simple 弹幕测试](../examples/simple/test/plugin.test.ts)
+实时弹幕回调还可以直接测试。如果订阅依赖初始化状态，先在独立的模拟宿主中调用 `await source.init?.()`，再手动调用 `getDanmakuStream(episode, emit)`，把 `emit` 换成 `vi.fn()` 验证批次，最后调用清理函数。若使用定时器，可用 `vi.useFakeTimers()` 推进时间。普通 `host.call` 会对结果进行 JSON 往返，实时清理函数应直接取得。 [Simple 弹幕测试](https://github.com/muedsa/plugscape/blob/main/examples/simple/test/plugin.test.ts)
 
 ### 测试边界
 
-`createMockHost` 验证 JS 契约和调用顺序，无需启动 App。它不会执行清单权限校验、播放器、页面导航、宿主脚本预算或真实重定向网络请求。认证导航用一系列调用测试，TV 焦点、凭据持久化和实播需要在 App 中验证。 [安装到 App](../docs/PLUGIN_INSTALL.md)
+`createMockHost` 验证 JS 契约和调用顺序，无需启动 App。它不会执行清单权限校验、播放器、页面导航、宿主脚本预算或真实重定向网络请求。认证导航用一系列调用测试，TV 焦点、凭据持久化和实播需要在 App 中验证。 [安装到 App](https://github.com/muedsa/plugscape/blob/main/docs/PLUGIN_INSTALL.md)
 
 ## 运行仓库里的测试
 

@@ -1,8 +1,8 @@
 # 插件原生数据 API
 
-在 Android 手机、Android TV 和桌面端，SDK 可以把 HTML、XML、播放清单和字节数据交给宿主处理。下面的方法都返回 Promise。已有网页请求时可用 `http.fetchDom` 一次完成请求和提取。已有文本或字节时调用 `dom`、`json`、`hls`、`codec`、`bytes`、`checksum`、`compression`、`crypto` 或 `protobuf`。需要连续转换时可用 `binary.transform`。这些计算和包内资源读取无需额外权限，发起网络请求仍需 `network`。
+在 Android 手机、Android TV 和桌面端，SDK 可以把 HTML、XML、播放清单和字节数据交给宿主处理。调用宿主的异步方法时使用 `await` 读取结果。已有网页请求时可用 `http.fetchDom` 一次完成请求和提取。已有文本或字节时调用 `dom`、`json`、`hls`、`codec`、`bytes`、`checksum`、`compression`、`crypto` 或 `protobuf`。需要连续转换时可用 `binary.transform`。这些计算和包内资源读取无需额外权限，发起网络请求仍需 `network`。
 
-原生桥接受 `Uint8Array` 以及可表示为普通数值、字符串、数组与对象的数据。单次参数或结果的字节预算为 8 MiB，结构还有嵌套和项目数限制。以分页、有限选择器结果和小批次处理数据。 [SDK 导出](../sdk/src/index.ts) · [宿主桥](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/PluginNativeBridge.kt)
+原生桥接受 `Uint8Array`、普通数值、字符串、布尔值、`null`、数组和对象。一次调用的参数和结果分别计算上限。每个方向最多 100,000 个值，根值深度为 0，最大深度为 32。`Uint8Array` 按视图的字节数计，字符串按 UTF-16 代码单元计，合计上限为 8,388,608。HTTP 正文、解压结果等还受各自的字节限制。大列表请分页处理，减少跨桥返回的字段。 [SDK 导出](../sdk/src/index.ts) · [宿主桥](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/PluginNativeBridge.kt)
 
 ## DOM 解析
 
@@ -32,7 +32,7 @@ export async function cleanTitles() {
 
 ### 一次提取列表和嵌套数据
 
-`dom.extract(source, queries, options?)` 接收 HTML 或 XML 字符串或 `Uint8Array`。`queries` 的每个键对应一个结果数组。`select` 是 CSS 选择器，`limit` 限制匹配数量。`fields` 定义每行的属性，`lists` 定义行内的子查询。字段的 `select` 缺省时读当前节点，选不到或属性为空返回 `null`。
+`dom.extract(source, queries, options?)` 接收 HTML 或 XML 字符串或 `Uint8Array`。`queries` 的每个键对应一个结果数组。`select` 是 CSS 选择器，长度为 1–2048 个字符，`limit` 可取 0–4096，设为 0 时返回空数组。`fields` 定义每行的属性，`lists` 定义行内的子查询。字段的 `select` 缺省时读当前节点，找不到节点时返回 `null`。`attr` 和 `absUrl` 找不到可用的属性值时返回 `null`，空节点的文本可能是 `""`。
 
 | `read` 值 | 示例 |
 | --- | --- |
@@ -151,7 +151,9 @@ export async function inspectDocument(html: string) {
 }
 ~~~
 
-`DomDocument` 有 `baseUrl`，文档和节点可调用 `select`、`selectFirst`、`children`、`move`、`read` 和 `extract`。节点仅在所属文档和会话中有效。用完在 `finally` 调用 `close()`。同一会话最多同时持有 8 个文档，单次提取最多 4096 行。批量提取适合一次获取许多卡片字段。
+`DomDocument` 有 `baseUrl`，文档和节点可调用 `select`、`selectFirst`、`children`、`move`、`read` 和 `extract`。节点仅在所属文档和会话中有效。用完在 `finally` 调用 `close()`。同一会话最多同时持有 8 个文档，每个文档最多持有 4096 个节点，单次提取的所有查询和嵌套列表合计最多 4096 行。批量提取适合一次获取许多卡片字段。
+
+在 Node 测试中，`dom.cleanTextBatch` 可直接使用，选择器和文档句柄需提供[模拟处理器](../testing/README.md#dom-和-protobuf-fixture)。
 
 ### 读取 XML 数据
 

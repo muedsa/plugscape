@@ -9,13 +9,15 @@ Plugscape 是一款使用 Kotlin Multiplatform 和 Compose Multiplatform 构建�
 
 ## 快速开始
 
-1. 打开「插件源 → 安装插件」，选择可信插件的本地 ZIP、HTTPS 下载地址、发行版附件或 npm 包。安装弹窗会显示进度、结果和重试选项。 [插件安装与更新](docs/PLUGIN_INSTALL.md)
+1. 打开「插件源 → 安装插件」。可从「发布附件」选择 GitHub 或 Gitee 仓库，从「NPM」安装公开包。「URL」页支持粘贴 HTTPS 下载地址，也可以点击「选择 zip 文件」导入本地包。请先核对来源，同 ID 插件替换后会沿用登录状态和其他数据。 [插件安装与更新](docs/PLUGIN_INSTALL.md)
 2. 安装后点击「进入插件」，从该插件的首页、搜索或目录中打开作品。在插件内查看收藏和最近观看。
 3. 在 App 首页可排序插件快捷入口，点「管理渠道」订阅插件公开的栏目。在「插件源」卡片的「更多」里启停、更新或删除插件，并调整该插件的聚合搜索开关。
 
-**Android TV** 可在任一支持的输入框旁点击手机输入图标，用同一局域网的手机扫码，然后将电视焦点移到要编辑的输入框。手机网页会随 TV 焦点切换输入。Android 17 及以上按提示允许局域网访问。点播时用遥控器左右键调整进度，中心键播放或暂停。看直播时用中心键同步直播。
+**Android TV** 可在任一支持的输入框旁点击手机输入图标，用同一局域网的手机扫码，关闭二维码窗口后将电视焦点移到要编辑的输入框。手机网页会随 TV 焦点切换输入。仅在可信网络中使用，用完后请停止手机输入服务。Android 17 及以上按提示允许局域网访问。点播时用遥控器左右键调整进度，中心键播放或暂停。看直播时用中心键同步直播。
 
 **播放与弹幕** 在设置里可调整自动跳过片段、弹幕字号、屏占比、透明度及上下留白。弹弹play 来源可在播放控制层手动选择剧集，纠正后会记住匹配。
+
+**Android 换机** 请在新设备上重新安装插件并登录。应用已关闭 Android 系统备份并排除设备间迁移，收藏、记录和设置不会由应用自动同步。同签名覆盖升级会保留本机数据。
 
 ## 应用安装与更新
 
@@ -78,19 +80,21 @@ Anime4K_Clamp_Highlights.glsl;Anime4K_Restore_CNN_M.glsl;Anime4K_Upscale_CNN_x2_
 
 ## 试用 Simple 插件
 
-从仓库里的 TypeScript 示例构建 ZIP，在应用中打开「插件源 → 安装插件」导入。安装后可以从「插件源」进入示例首页，也可以在应用首页点击「管理渠道」订阅示例栏目。双线路作品可用来验证续播，播放页的「播放地址」可用来验证主备流切换。 [Simple 打包和安装步骤](docs/PLUGIN_INSTALL.md#打包并安装-simple)
+从仓库里的 TypeScript 示例构建 ZIP，在应用中打开「插件源 → 安装插件 → URL → 选择 zip 文件」导入。安装后可以从「插件源」进入示例首页，也可以在应用首页点击「管理渠道」订阅示例栏目。双线路作品可用来验证续播，播放页的「播放地址」可用来验证主备流切换。 [Simple 打包和安装步骤](docs/PLUGIN_INSTALL.md#打包并安装-simple)
 
 ## 日志与问题排查
 
-Windows 日志位于 `%APPDATA%\Plugscape\logs`，Linux 和 macOS 位于 `~/.plugscape/logs/`。文件名前缀包含每次启动的本地时间，后缀数字用于本次启动内的轮转。Android 可使用 Logcat 搜索 `Plugscape/Plugin`。遇到内容加载慢或失败，可核对日志中的入口、初始化、业务执行和 HTTP 耗时。 [日志与执行时限](docs/PLUGIN_HOST_API.md#错误日志与执行时限)
+桌面端可在「设置 → 应用数据 → 打开数据目录」中找到 `logs` 文件夹。Windows 日志位于 `%APPDATA%\Plugscape\logs`，Linux 和 macOS 位于 `~/.plugscape/logs/`。文件名前缀包含每次启动的本地时间，后缀数字用于本次启动内的轮转。Android 可使用 Logcat 搜索 `Plugscape/Plugin`。遇到内容加载慢或失败，可核对日志中的入口、初始化、业务执行和 HTTP 耗时。 [日志与执行时限](docs/PLUGIN_HOST_API.md#错误日志与执行时限)
+
+「设置 → 网络 → HTTP 调试日志」默认关闭。开启后，网络日志可能包含完整地址、Cookie、授权头和正文。仅在排查时开启，结束后关闭，分享日志前请移除凭据和个人信息。
 
 ## 从源码运行
 
 | 环境 | 用途 |
 | --- | --- |
 | JDK 21 | Gradle Wrapper 和 Kotlin 构建。Gradle Daemon 工具链配置为 Azul 21 |
-| Node.js 24、pnpm 12.4.2 | 构建 SDK、测试工具和示例插件 |
-| Android SDK API 37 | 构建手机与 TV 共用的 APK。应用的最低 Android API 为 24 |
+| Node.js 24、pnpm 12.29.0 | 构建 SDK、测试工具和示例插件。以[根 package.json](package.json) 的 `packageManager` 为准 |
+| Android SDK Platform 37.0、Build Tools 36.0.0 | 与 [Android CI](.github/workflows/android.yml) 一致。手机与 TV 共用 APK，最低支持 Android 7.0（API 24） |
 | libmpv | 桌面播放依赖。 [各平台安装方法](#桌面端播放依赖) |
 | libheif | 桌面端显示 HEIC 图片时使用。 [各平台安装方法](#heic-封面和背景图) |
 
@@ -101,6 +105,7 @@ Windows 日志位于 `%APPDATA%\Plugscape\logs`，Linux 和 macOS 位于 `~/.plu
 在仓库根目录执行以下命令。Gradle 将生成的 `sdk/dist/index.js` 嵌入插件运行时，JVM 安装测试使用编译后的 Simple 示例。修改 SDK 或示例后，运行相关测试前先重新构建。
 
 ~~~sh
+pnpm --version
 pnpm install --frozen-lockfile
 pnpm run build
 ~~~
@@ -114,20 +119,26 @@ Gradle 默认从 GitHub Packages 获取两个项目的依赖。
 | [muedsa/vibe-js](https://github.com/muedsa/vibe-js) | 插件运行时使用 `com.muedsa.js` 下的 `vibe-js-core` 和 `vibe-js-host`，版本为 `0.0.0-SNAPSHOT` |
 | [muedsa/tdanmaku](https://github.com/muedsa/tdanmaku/tree/min-sdk-24) | 弹幕渲染使用 `dev.nihildigit:tdanmaku:0.2.2`，该分支支持 Android API 24。Gradle 自动选择 Android 或 JVM 制品 |
 
-两个仓库共用一套凭据。在 Gradle 用户目录的 `gradle.properties` 中配置 `gpr.user` 和 `gpr.key`，或设置环境变量 `GPR_USER` 和 `GPR_KEY`。用户名对应的账号须能读取这两个仓库的包，GitHub 经典个人访问令牌须包含 `read:packages`。请勿将令牌写入项目文件。 [Gradle 仓库配置](settings.gradle.kts) · [GitHub Packages 认证](https://docs.github.com/packages/working-with-a-github-packages-registry/working-with-the-gradle-registry)
+两个仓库共用一套凭据。在 Gradle 用户目录的 `gradle.properties` 中配置 `gpr.user` 和 `gpr.key`，或设置环境变量 `GPR_USER` 和 `GPR_KEY`。两项 Gradle 属性分别优先于对应的环境变量。遇到 HTTP 401 时，先检查用户目录是否仍配置了过期的 `gpr.key`。用户名对应的账号须能读取这两个仓库的包，GitHub 经典个人访问令牌须包含 `read:packages`。请勿将令牌写入项目文件。 [Gradle 仓库配置](settings.gradle.kts) · [GitHub Packages 认证](https://docs.github.com/packages/working-with-a-github-packages-registry/working-with-the-gradle-registry)
 
 #### 本地构建 vibe-js（可选）
 
-以下命令从固定提交构建 Plugscape 所需的 Kotlin Multiplatform 元数据、JVM 和 Android 产物。在 Plugscape 之外的目录执行。 [vibe-js 源码](https://github.com/muedsa/vibe-js/tree/6a94e0826519c8d8801390f01c8ef36a468c6587)
+默认构建可跳过此节。需要联调引擎时，可使用已验证兼容 `ModuleTimingCollector` 的 [vibe-js 提交 `87936bb`](https://github.com/muedsa/vibe-js/tree/87936bb2d701043a3239e481a6befef6e0097f90)。该提交额外需要 Android SDK Platform 36。以下命令在 Plugscape 之外执行，将两个模块的 Kotlin Multiplatform 元数据、JVM JAR 和 Android AAR 发布到本机 Maven 仓库。
 
 ~~~powershell
 git clone https://github.com/muedsa/vibe-js.git
 Set-Location vibe-js
-git checkout 6a94e0826519c8d8801390f01c8ef36a468c6587
-.\gradlew.bat publishKotlinMultiplatformPublicationToMavenLocal publishJvmPublicationToMavenLocal publishAndroidPublicationToMavenLocal
+git checkout --detach 87936bb2d701043a3239e481a6befef6e0097f90
+.\gradlew.bat publishKotlinMultiplatformPublicationToMavenLocal publishJvmPublicationToMavenLocal publishAndroidPublicationToMavenLocal --no-configuration-cache
 ~~~
 
-在 macOS 或 Linux 可用 `bash ./gradlew` 执行相同的发布任务。回到 Plugscape 仓库，给下面的应用构建或测试命令加上 `-PuseLocalVibeJs=true`。此选项不改变 tdanmaku 的来源，首次构建仍需有权读取其 GitHub Packages 制品。 [弹幕依赖的来源与构建](docs/DESIGN.md#弹幕依赖的来源与构建)
+在 macOS 或 Linux 上用 `bash ./gradlew` 运行相同任务。回到 Plugscape 仓库后，给应用构建或测试命令加上 `-PuseLocalVibeJs=true`。如需隔离本机其他 SNAPSHOT，在发布和使用时都传入相同的 `"-Dmaven.repo.local=<临时仓库绝对路径>"`。
+
+~~~powershell
+.\gradlew.bat -PuseLocalVibeJs=true :plugin-runtime:jvmTest :androidApp:assembleDebug
+~~~
+
+省略 `-PuseLocalVibeJs=true` 时仍从 GitHub Packages 获取 `0.0.0-SNAPSHOT`，参考提交不会锁定远端版本。tdanmaku 及其平台模块始终从指定的 GitHub Packages 仓库获取，首次下载仍需读取权限。 [弹幕依赖的来源与构建](docs/DESIGN.md#弹幕依赖的来源与构建)
 
 ### 启动或构建应用
 
@@ -157,14 +168,18 @@ Windows 可用以下命令生成 x64 桌面分发目录。Gradle 自动从仓库
 
 ### 测试
 
+先完成上面的 SDK 与示例构建，再在仓库根目录执行常规检查。Android 宿主测试在本机 JVM 上运行，无需连接手机或 TV。
+
 ~~~powershell
-pnpm run test
 pnpm run typecheck
+pnpm run test
 .\gradlew.bat :core:jvmTest :plugin-runtime:jvmTest :player:jvmTest :ui:jvmTest
-.\gradlew.bat :androidApp:lintDebug
+.\gradlew.bat :core:testAndroidHostTest :plugin-runtime:testAndroidHostTest :player:testAndroidHostTest :ui:testAndroidHostTest
+.\gradlew.bat :androidApp:testDebugUnitTest :androidApp:lintDebug :androidApp:assembleDebug
+.\gradlew.bat :desktopApp:test :desktopApp:compileKotlin
 ~~~
 
-在 macOS 或 Linux 上用 `bash ./gradlew` 运行同一组 Gradle 任务。
+在 macOS 或 Linux 上用 `bash ./gradlew` 运行同一组 Gradle 任务。正式发布前还需核对签名、版本和附件，见[候选版本验收](docs/RELEASE_1.0.0_REVIEW.md#100-候选版本验收)。
 
 ## 仓库结构
 

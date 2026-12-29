@@ -30,7 +30,7 @@ flowchart LR
 
 ## 导航、渠道与卡片
 
-应用首页展示最近一次可续播的作品、可排序的插件快捷入口、用户订阅的频道。每个频道按清单 ID 单独请求 `getChannel`。进插件后提供首页、收藏和最近观看，插件首页通过 `home()` 加载。搜索和目录按能力显示，自定义页和设置由清单提供。
+应用首页展示最近一次可续播的作品、可排序的插件快捷入口、用户订阅的渠道。每个渠道按清单 ID 单独请求 `getChannel`。进插件后提供首页、收藏和最近观看，声明 `capabilities.home` 的插件通过 `home()` 加载栏目。搜索和目录按能力显示，自定义页和设置由清单提供。
 
 聚合搜索按插件分组。宿主根据全局偏好、清单能力和每插件开关筛选参与的插件，再带独立超时并发请求。收藏与最近观看按插件显示。 [插件浏览](../ui/src/commonMain/kotlin/com/muedsa/plugscape/ui/screens/sources/PluginBrowseScreen.kt) · [搜索调度](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/content/SearchCoordinator.kt)
 
@@ -45,12 +45,12 @@ flowchart LR
 ## 插件安装与会话
 
 1. 用户从 ZIP、HTTPS、发布附件或 npm 发起安装。Android 外部 ZIP 进入同一流程之前会让用户确认来源。
-2. 安装器在暂存区解包，检查清单、入口和内容，对应来源有摘要时会校验。共享进度弹窗展示实际步骤与最终结果。检查更新维护独立状态。
-3. 入口由 vibe-js 加载并检查 ESM 默认导出、清单声明的搜索与渠道方法。入口通过后，应用事务激活该版本并保留上一个版本。
-4. `PluginContentService` 为业务调用创建会话，注入 App 构建时生成的 `@plugscape/sdk`。实现 `init` 的插件在首次业务调用完成初始化后可复用普通会话。省略它时每次普通调用使用独立会话。实时弹幕独立创建会话。
+2. 下载发布附件时，优先直连官方接口取得大小和摘要。下载结束后校验归档，再在暂存区解包并检查清单、路径和静态设置。同 ID 插件更换来源或无法核实发布者时，先提示新插件将沿用旧数据，由用户决定是否继续安装。取消后保留原插件，不执行候选入口。
+3. 安装新包时，安装器创建临时会话，执行入口顶层代码，检查 ESM 默认导出、可选的 `init` 和[按清单必需的方法](PLUGIN_DEVELOPMENT.md#安装时检查哪些方法)。安装期间不调用业务 `init()`，也不预跑首页和搜索。校验通过后在事务中激活新版本，保留上一可用版本。已校验过的相同包仅重新绑定来源时不重复执行入口。
+4. `PluginContentService` 为业务调用创建会话，通过虚拟启动模块先加载 App 内嵌的 `@plugscape/sdk`，再加载入口。插件即使只导入类型也能调用，显式导入时复用同一份 SDK。实现 `init` 的插件会先初始化再执行业务方法，普通会话可复用。省略它时每次普通调用使用独立会话。实时弹幕独立创建会话。
 5. 设置变化、插件升级、停用和超时等场景会回收相应的旧会话。关闭会话释放 HTTP 客户端、WebSocket 和后台任务。
 
-发行版适配器统一查询仓库、发行版和用户上传的附件。GitHub 支持查询和下载代理，Gitee 通过 `attach_files` 读取实际文件。更新候选绑定插件当前安装来源，安装前校验插件 ID、目标版本和来源的一致性。 [安装说明](PLUGIN_INSTALL.md) · [版本安装器](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/install/PluginInstaller.kt) · [更新候选](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/update/ReleaseUpdateChecker.kt)
+发行版适配器统一查询仓库、发行版和用户上传的附件。GitHub 支持查询和下载代理。直连确认发行版和附件时若遇暂时网络故障，可通过代理重查。只有代理提供摘要或平台缺少摘要时，下载前单独提示风险。附件信息冲突或摘要校验失败时无法跳过检查。Gitee 直连 `attach_files` 读取实际文件。更新候选绑定插件当前安装来源，安装前校验插件 ID、目标版本和来源的一致性。 [核对发布附件的来源](PLUGIN_INSTALL.md#核对发布附件的来源) · [版本安装器](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/install/PluginInstaller.kt) · [更新候选](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/update/ReleaseUpdateChecker.kt)
 
 应用方法的参数和结果跨 JSON 边界。宿主原生 API 还支持 `Uint8Array` 和文档、描述集、连接句柄。应用可分别限制每阶段执行时限和 JS 步数，慢调用日志按排队、入口加载、初始化、执行、结果解码和 HTTP 记录耗时。 [插件会话](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/PluginSession.kt) · [原生桥](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/PluginNativeBridge.kt)
 
@@ -62,9 +62,9 @@ flowchart LR
 
 ## 网络、设置与交互页面
 
-SDK 的 HTTP 客户端使用 Ktor，插件 Cookie 按 ID、域和路径隔离并加密持久化。默认跟随重定向，可读取手动重定向首跳。宿主桥负责检查 `network`、`storage` 和 `secrets`。通过桥访问原生 DOM、加解密、压缩和 Protobuf，可减少大包解析和 JS 解释执行开销。图片加载与播放器请求使用各自的客户端和请求配置。 [宿主 API](PLUGIN_HOST_API.md) · [原生数据 API](PLUGIN_NATIVE_API.md)
+SDK 的 HTTP 客户端使用 Ktor，插件 Cookie 按 ID、域和路径隔离并加密持久化。默认跟随重定向，可读取手动重定向首跳。宿主桥负责检查 `network`、`storage` 和 `secrets`。通过桥访问原生 DOM、加解密、压缩和 Protobuf，可减少大包解析和 JS 解释执行开销。普通 WebSocket 默认由 OkHttp 处理，实时弹幕优先使用支持挂起读写的 CIO 客户端。图片与播放器使用各自的请求配置，插件需为每个地址显式提供必要的请求头。 [WebSocket 缓冲与消息上限](PLUGIN_HOST_API.md#websocket-实时消息) · [宿主 API](PLUGIN_HOST_API.md) · [原生数据 API](PLUGIN_NATIVE_API.md)
 
-`SourceGateway` 提供内容访问，`PluginPageGateway` 处理页面加载、表单事件和设置写入。清单设置的合法修改按字段自动保存。自定义页用 `PageSpec` 描述内容，`PageResult` 可更新、导航、关闭或给出消息。业务错误 `AUTH_REQUIRED` 可指定同一插件的验证页，验证页成功关闭后重试原调用。TV 的手机输入由宿主全局跟踪当前聚焦的输入框，插件按表单字段协议接收提交值。 [页面和认证](PLUGIN_PAGES.md)
+`SourceGateway` 提供内容访问，`PluginPageGateway` 处理页面加载、表单事件和设置写入。清单设置的合法修改按字段自动保存。自定义页用 `PageSpec` 描述内容，`PageResult` 可更新、导航、关闭或给出消息。普通 `openPage` 的调用方暂时收不到 `close.result`。业务错误 `AUTH_REQUIRED` 可指定同一插件的验证页，验证页成功关闭后重试原调用。播放中的弹幕验证由用户主动发起，仅重试弹幕。TV 的手机输入由宿主全局跟踪当前聚焦的输入框，插件按表单字段协议接收提交值。 [页面和认证](PLUGIN_PAGES.md)
 
 ## 播放、进度与弹幕
 
@@ -73,22 +73,27 @@ flowchart LR
     Card["作品卡片"] --> Detail["getDetail"]
     Detail --> Episode["选择线路与剧集"]
     Episode --> Resolve["resolvePlay"]
-    Resolve --> Play["加载视频和可选音轨"]
-    Play --> Progress["点播进度和续播"]
-    Play --> Danmaku["播放时钟驱动弹幕"]
+    Resolve --> Play["预缓冲视频和可选音轨"]
+    Resolve --> Static["并行获取静态弹幕"]
+    Static --> Start["视频就绪后最多等弹幕 3 秒"]
+    Play --> Start
+    Start --> Progress["点播进度和续播"]
+    Start --> Danmaku["按点播或直播时钟绘制弹幕"]
 ~~~
 
 - 剧集 ID 在线路范围内唯一。相同 `canonicalEpisodeId` 的剧集可在当前插件与作品内共用进度。时长和绝对播放位置以播放器为准，插件可以省略参考时长。
-- `alternatives` 可切换同一剧集的备用流，候选使用自己的请求头和音轨。`skipSegments` 在用户启用并满足跳转条件时自动生效。外部 `subtitles` 当前保留为契约字段。
-- 可恢复的播放错误可触发重连，点播尝试恢复当前位置。点播结束会返回详情。直播隐藏进度条，主操作用于同步直播，不写点播进度。
+- `alternatives` 可切换同一剧集的备用流，候选使用自己的请求头、音轨和可选 ClearKey 配置。主视频与独立音轨分别校验。Android 按协议选择 HTTP(S)、RTSP 或 UDP 数据源。清单格式支持 HLS、DASH 和 Smooth Streaming，具体能力见[播放格式与协议](PLUGIN_CONTENT.md#播放格式与协议)。
+- `skipSegments` 在用户启用并满足跳转条件时自动生效。外部 `subtitles` 当前保留为契约字段。
+- 点播结束后回到详情，可恢复错误重试时尽量保留位置。直播隐藏进度条，主操作用于同步直播，不写点播进度。正在播放的 Android 直播和已加载的桌面 HTTP 直播正常断流时，从直播最新位置恢复。与可恢复网络错误共用每轮两次自动重试，每次间隔 1 秒，连续稳定播放 10 秒后重置。
 - Android 手机在播放页切入横屏。TV 观看时左右键控制点播进度，中心键播放、暂停或同步直播。返回键先收起控制层，短时间内再次按返回可以离开。
-- 自定义静态弹幕在起播前加载，实时弹幕在播放期间推送。剧集声明优先，其次使用作品声明。弹弹play 支持编号、anime 或 TMDB 匹配和手动纠正。tdanmaku 用播放器时间轴绘制，支持字号、透明度、屏占比、上下留白设置。 [插件播放和弹幕契约](PLUGIN_CONTENT.md)
+- 剧集的弹幕声明优先于作品声明。静态弹幕与视频预缓冲同时开始，视频就绪后最多等 3 秒。超时后继续请求，结果按当前播放进度加入。实时弹幕由独立会话推送。弹弹play 支持指定编号、按 anime 或 TMDB 搜索、别名回退及手动纠正。
+- 点播使用播放器时间轴，直播使用独立时钟，避免播放窗口滑动影响弹幕。tdanmaku 按用户设置应用字号缩放、透明度和上下留白，在留白后的区域计算屏占比。 [插件播放和弹幕契约](PLUGIN_CONTENT.md)
 
 ### 桌面播放器
 
 桌面通过 JNA 加载 libmpv 客户端 ABI 2。渲染由 libmpv 提供，播放器线程处理原生事件，Compose 绘制视频并叠加控制层和弹幕。视频的软硬解码偏好与桌面画面渲染是不同配置。着色器随播放会话解析为本地绝对路径，在启用优先硬件解码时传给 libmpv。
 
-有附加请求头或启用调试日志的 HTTP 媒体可通过回环转发。转发保留 Range 并改写 HLS 与 DASH 清单中的资源地址，Cookie 与授权头限制在原始媒体同源。Windows 构建捆绑原生库，Linux 和 macOS 依赖系统安装。 [媒体转发](../player/src/jvmMain/kotlin/com/muedsa/plugscape/player/PlaybackHttpRelay.kt) · [桌面依赖与着色器](../README.md#桌面端播放依赖)
+有附加请求头或启用调试日志的 HTTP(S) 媒体通过本机回环服务转发。转发保留 Range 并改写 HLS、DASH 和 Smooth Streaming 清单中的资源地址，`Cookie` 与 `Authorization` 只发送给原始媒体同源地址。每次等待读取上游正文以 20 秒为限，播放器暂停消费的时间不计入。超时时，尚未发送响应头则返回 HTTP 504，否则结束本次转发。直接交给 libmpv 的请求使用其自身网络策略。Windows 构建捆绑原生库，Linux 和 macOS 依赖系统安装。 [媒体转发](../player/src/jvmMain/kotlin/com/muedsa/plugscape/player/PlaybackHttpRelay.kt) · [桌面依赖与着色器](../README.md#桌面端播放依赖)
 
 ## 本地数据
 
@@ -105,11 +110,16 @@ flowchart LR
 
 Windows 数据目录为 `%APPDATA%\Plugscape`，凭据使用当前用户的 DPAPI。Linux 和 macOS 使用 `~/.plugscape` 和本地密钥。Android 插件数据保存在应用私有且不参与备份的目录，凭据由 Keystore 保护。删除插件会移除其包、插件数据、收藏、观看记录、匹配记录和首页订阅。 [桌面数据保护](../desktopApp/src/main/kotlin/com/muedsa/plugscape/DesktopPluginData.kt) · [Android 数据保护](../androidApp/src/main/kotlin/com/muedsa/plugscape/AndroidPluginData.kt)
 
+- Android 手机与 TV 关闭系统备份，并通过[数据提取规则](../androidApp/src/main/res/xml/data_extraction_rules.xml)排除云端备份和设备间迁移。新设备按全新安装处理，厂商的换机实现可能有差异。同签名覆盖升级保留原数据。
+- 桌面设置格式损坏时，先备份文件，再用默认设置启动。读取或备份失败时保留原文件，本次会话的设置变更不写回。桌面日志按启动时间分组，每次启动最多轮转 3 个约 5 MiB 的文件，历史启动记录暂无总量限制。可从「设置 → 应用数据 → 打开数据目录」查看。
+
 开发期间数据库结构集中在 SQLDelight 的 v1 初始定义。结构更改时对新库进行验证。测试环境中的旧结构可在备份所需内容后清理并重建。 [数据库定义](../plugin-runtime/src/commonMain/sqldelight/com/muedsa/plugscape/plugin/runtime/db/Schema.sq)
 
 ## 构建与发布
 
 Gradle 将 `sdk/dist/index.js` 嵌入 App。[Android CI](../.github/workflows/android.yml) 运行共享模块的 JVM 和 Android 宿主测试、应用单元测试及 Lint，通过后上传 Debug APK。[桌面 CI](../.github/workflows/desktop.yml) 在 Linux 和 Windows 上编译并测试桌面应用，Windows 任务还会上传应用目录和 Release MSI。应用由维护者在 GitHub 手动发布。[SDK 工作流](../.github/workflows/sdk.yml) 独立运行，仍由 `sdk-vX.Y.Z` 标签触发 SDK 与同版测试工具发布到 GitHub Packages。
+
+日常构建继续使用 GitHub Packages 中的 vibe-js `0.0.0-SNAPSHOT`。本地联调用的[参考提交](../README.md#本地构建-vibe-js可选)只在显式启用本地 Maven 仓库后参与解析。候选版本请记录两端实际解析的快照标识和制品摘要，确认测试与正式打包使用同一批依赖。 [发布前核验](RELEASE_1.0.0_REVIEW.md#item-04)
 
 ### 应用正式发版
 

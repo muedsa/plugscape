@@ -15,7 +15,7 @@ Plugscape 插件是一个 JavaScript ESM bundle，根目录的 `plugin.json` 说
 
 ## 插件要实现哪些方法
 
-唯一的入口约定是清单中的有效 `entry` 和该模块默认导出的插件对象。再根据用户能进入的功能提供对应的方法。用 `defineSource` 为对象获得 TypeScript 类型提示。 [入口类型](../sdk/src/source.ts)
+在清单中用 `entry` 指向 ESM 入口。该模块须默认导出一个插件对象，按清单声明和用户可执行的动作实现方法。用 `defineSource` 为对象获得 TypeScript 类型提示。 [入口类型](../sdk/src/source.ts)
 
 | 功能 | 插件实现 | 宿主如何使用 |
 | --- | --- | --- |
@@ -28,18 +28,33 @@ Plugscape 插件是一个 JavaScript ESM bundle，根目录的 `plugin.json` 说
 | 播放 | `resolvePlay(episode, options)` | 用户选中剧集后取得播放器能访问的流地址 |
 | 自定义页面 | `getPage(pageId, args, ctx)` 和有动作时的 `onPageEvent(pageId, event)` | 根据清单入口、页面返回结果或认证请求打开页面和派发事件 |
 | 详情操作 | 在 `getDetail` 返回 `actions`，实现 `onPageEvent("detail", event)` | 宿主回传媒体 ID 和可选线路 ID |
-| 自定义静态弹幕 | `getDanmaku(episode)`，设置 `{ type: "custom", static: true }` | 开播前加载毫秒时间轴上的弹幕 |
+| 自定义静态弹幕 | `getDanmaku(episode)`，设置 `{ type: "custom", static: true }` | 视频预缓冲时并行获取，迟到的弹幕按当前进度显示 |
 | 自定义实时弹幕 | `getDanmakuStream(episode, emit)`，设置 `{ type: "custom", stream: true }` | 播放期间收集批次，结束时调用清理函数 |
 | 弹弹play | 只返回 `type: "dandanplay"` 的描述 | 宿主负责匹配、请求和绘制 |
 | 收藏、最近观看、播放进度 | 使用稳定的作品、线路与剧集 ID | 宿主保存和展示这些记录 |
 
-两个搜索开关都默认开启，任意一个开启时，安装器都会检查是否导出 `search`。仅浏览的插件显式将两项设为 `false`。`channels` 非空时安装器检查 `getChannel`。`getDetail`、`resolvePlay` 和页面方法应覆盖插件声明的所有可用入口。 [清单模型](../plugin-api/src/commonMain/kotlin/com/muedsa/plugscape/plugin/api/Manifest.kt) · [入口检查](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/DefaultPluginManager.kt)
+### 安装时检查哪些方法
+
+安装器加载入口并检查默认导出。请逐项核对清单，所有已开启的能力都要有对应的方法。
+
+| 清单或入口 | 必须可调用的方法 |
+| --- | --- |
+| `capabilities.search` 或 `capabilities.globalSearch` 为 `true` | `search`。两项默认开启，纯浏览插件须显式将两项都设为 `false` |
+| `capabilities.home: true` | `home` |
+| `capabilities.catalog: true` | `catalogConfig` 和 `catalog` |
+| `channels` 非空 | `getChannel` |
+| `pages` 非空 | `getPage`。只有静态 `settings` 时，宿主自动生成表单 |
+| 默认导出提供了 `init` | `init` 必须是函数，安装期间不会调用它 |
+
+安装通过只说明清单、入口和声明的方法通过校验。`getDetail`、`resolvePlay`、`onPageEvent`、弹幕方法以及各方法的返回值仍需用业务测试覆盖。 [清单模型](../plugin-api/src/commonMain/kotlin/com/muedsa/plugscape/plugin/api/Manifest.kt) · [入口检查](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/DefaultPluginManager.kt)
 
 ## 从零创建插件
 
 ### 1. 安装开发依赖
 
-使用 Node.js 24 和 pnpm。在新目录创建 `package.json`，再按下方命令安装依赖。这里用 `3.6.0` 对应当前仓库的 SDK 和测试工具版本，插件清单的宿主契约版本填 `"1.0"`。已安装的 App 使用它构建时嵌入的 SDK。
+使用 Node.js 24 和 pnpm。在新目录创建 `package.json`，再按下方命令安装依赖。入门示例使用 `sdk-v3.6.0` 对应的 SDK 和测试工具，插件清单的 `apiVersion` 填 `"1.0"`。App 加载构建时嵌入的 SDK，安装 npm 包不会升级宿主。
+
+**版本差异**　当前仓库的 `maxResponseBytes`、`smoothstreaming` 类型、静态设置校验和 `createMockHost({ manifest })` 晚于 `sdk-v3.6.0`。使用这些示例时，请按[本地构建](#使用工作区里的-sdk)联调同一提交的 SDK、测试工具与 App，或使用包含相应变更的后续版本。
 
 ~~~json
 {
@@ -65,6 +80,13 @@ Plugscape 插件是一个 JavaScript ESM bundle，根目录的 `plugin.json` 说
 ~~~sh
 pnpm add -D '@plugscape/sdk@npm:@muedsa/plugscape-sdk@3.6.0' '@plugscape/testing@npm:@muedsa/plugscape-testing@3.6.0'
 pnpm add -D typescript esbuild fflate vitest @types/node
+~~~
+
+若 pnpm 12 提示 `ERR_PNPM_IGNORED_BUILDS` 且只列出 `esbuild`，请先确认已安装当前平台的 `@esbuild/*` 可选依赖。此时可在独立插件项目的 `pnpm-workspace.yaml` 合入以下配置，显式禁用该安装脚本，再运行 `pnpm install` 和 `pnpm exec esbuild --version` 验证。请保留现有的其他工作区配置。
+
+~~~yaml
+allowBuilds:
+  esbuild: false
 ~~~
 
 保存以下 `tsconfig.json`，让类型检查覆盖插件和 Node 测试。
@@ -181,24 +203,31 @@ pnpm test
 pnpm run build
 ~~~
 
-选择「插件源 → 安装插件 → 选择 zip 文件」，导入 `dist/plugin.zip`。点击「进入插件」，从首页打开「演示短片」，选中「正片」验证播放。插件内搜索「演示」应返回同一张卡片。没有文件选择器的设备可以用 HTTPS ZIP 或发布附件安装。 [各端安装方式](PLUGIN_INSTALL.md)
+选择「插件源 → 安装插件 → URL → 选择 zip 文件」，导入 `dist/plugin.zip`。点击「进入插件」，从首页打开「演示短片」，选中「正片」验证播放。插件内搜索「演示」应返回同一张卡片。没有文件选择器的设备可以用 HTTPS ZIP 或发布附件安装。 [各端安装方式](PLUGIN_INSTALL.md)
 
 ### 使用工作区里的 SDK
 
-在 Plugscape 仓库内开发时可参考 Simple 的 `workspace:*` 依赖，由 pnpm 工作区解析 SDK 和测试工具。在独立仓库试用本地 SDK 时，可以先生成 npm 压缩包。
+在 Plugscape 仓库内开发时可参考 Simple 的 `workspace:*` 依赖。要在独立插件项目中同时使用本地 SDK 和测试工具，先在 Plugscape 根目录构建两者。
 
 ~~~sh
+pnpm install --frozen-lockfile
 pnpm -C sdk build
-pnpm -C sdk pack
+pnpm -C testing build
 ~~~
 
-在独立的插件项目中运行 `pnpm add -D /path/to/plugscape-sdk-3.6.0.tgz`，将路径替换为上一步打印的实际文件。测试用的 SDK 与 App 内嵌的 SDK 应使用同一份源码构建，尤其是使用新宿主接口时。 [Simple 依赖](../examples/simple/package.json)
+假设插件目录和 `plugscape/` 同级，在插件目录中执行下列命令，再安装入门示例中的构建和测试依赖。`link:` 直接使用本地包及各自已经安装的依赖。源码修改后重新构建对应包，并重新构建 App 以更新嵌入的 SDK。
+
+~~~sh
+pnpm add -D '@plugscape/sdk@link:../plugscape/sdk' '@plugscape/testing@link:../plugscape/testing'
+~~~
+
+只需要 SDK 压缩包时，可在 Plugscape 根目录执行 `pnpm -C sdk pack`，再到插件目录执行 `pnpm add -D /path/to/plugscape-sdk-3.6.0.tgz`，以打包输出的路径为准。分享项目源码前，请把本机路径依赖换回可安装的包。 [Simple 依赖](../examples/simple/package.json)
 
 ## 清单字段
 
 | 字段 | 规则和示例 |
 | --- | --- |
-| `id` | 必填。`com.example.quickstart` 使用 3–64 个小写英文字符、数字、点、下划线或连字符。发布后保持稳定 |
+| `id` | 必填。`com.example.quickstart` 使用 3–64 个小写英文字符、数字、点、下划线或连字符。避免以点结尾或使用 `con`、`nul` 等系统保留名称。发布后保持稳定 |
 | `name` | 必填。用户在插件列表看到的名称，如 `"我的片库"` |
 | `version` | 必填。使用 SemVer，例如 `"1.2.0"`。更新检测和附件匹配依赖这个值 |
 | `apiVersion` | 必填。填写 `"1.0"`，对应宿主插件契约 |
@@ -207,7 +236,7 @@ pnpm -C sdk pack
 | `icon` | 可选的图标引用字段。当前插件源卡片使用宿主提供的标识样式 |
 | `capabilities` | `home`、`catalog`、`live` 默认 `false`，`search`、`globalSearch` 默认 `true`。`danmaku` 可声明 `["custom", "dandanplay"]`，实际请求以详情或剧集的弹幕描述为准 |
 | `channels` | `{ id, title }[]`，例如 `[{ "id": "new", "title": "最近更新" }]`，ID 在同一插件内唯一 |
-| `pages` | `{ id, title }[]`，例如 `[{ "id": "login", "title": "登录" }]`，用于插件浏览页的可见入口 |
+| `pages` | `{ id, title }[]`，例如 `[{ "id": "login", "title": "登录" }]`，ID 和标题非空，ID 在 `pages` 中唯一，用于插件浏览页的可见入口 |
 | `settings` | 字段定义数组，例如 `{ "key": "quality", "type": "select", "label": "清晰度", "default": "720p", "options": [{ "label": "720p", "value": "720p" }] }` |
 | `permissions` | 按需填写 `["network", "storage", "secrets", "pages"]`。其中前三项由宿主桥检查，对应网络、普通存储和凭据。`pages` 声明页面用途，`webview` 保留在清单契约中 |
 
@@ -215,7 +244,7 @@ pnpm -C sdk pack
 
 ## 会话与初始化
 
-插件在安装检查和业务会话创建时都会运行模块顶层代码。顶层适合声明函数、常量和小型数据。把读取设置、恢复登录状态和按需拉取远程数据放进业务方法或 `init()`，避免安装时发出业务请求。安装入口检查会验证默认导出和必须存在的方法，首次业务访问时才执行 `init()`。
+插件在安装检查和业务会话创建时都会运行模块顶层代码。顶层适合声明函数、常量和小型数据。把读取设置、恢复登录状态和按需拉取远程数据放进业务方法或 `init()`，避免安装时发出业务请求。安装入口检查会验证默认导出和必须存在的方法，首次业务访问时才执行 `init()`。仅使用 `import type` 的插件也能加载，宿主会先准备业务调用所需的 SDK。
 
 实现 `init` 后，宿主会在该会话首次业务调用之前等待它，并复用正常工作的普通会话。保存插件设置、更新插件、停用插件或会话异常回收后，下次访问重新创建会话。省略 `init` 时，当前宿主为每次普通调用使用独立会话。实时弹幕使用另一个独立会话，同样会调用其 `init`。会话内变量适合作为缓存，跨会话需要的数据存进 `storage` 或 `secrets`。 [会话复用实现](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/content/PluginContentService.kt)
 

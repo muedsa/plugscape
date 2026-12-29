@@ -9,7 +9,7 @@
 | `storage` | `storage` | JSON 数据和小型缓存 |
 | `secrets` | `secrets` | 按插件加密保存的字符串凭据 |
 | `settings`、`log` | 无额外权限 | 读取清单设置，写应用日志 |
-| `dom`、`crypto`、`codec`、`compression`、`assets`、`protobuf` | 无额外权限 | 原生解析、字节处理、加解密和读取随包资源 |
+| `dom`、`json`、`hls`、`codec`、`bytes`、`binary`、`checksum`、`crypto`、`compression`、`assets`、`protobuf` | 无额外权限 | 原生解析、字节处理、加解密和读取随包资源 |
 
 可以在插件清单填写 `"permissions": ["network", "storage", "secrets"]`。缺少权限的调用会抛出 `PERMISSION_DENIED`。页面入口和 `PageResult` 的用法见[交互页面](PLUGIN_PAGES.md)，本地数据处理见[原生数据 API](PLUGIN_NATIVE_API.md)。
 
@@ -71,6 +71,8 @@ export function reportAfterCopy(items: string[]) {
 媒体文件应把地址交给播放器。执行单次 SDK 请求的超时与 App 插件执行预算独立，插件业务调用需要在两者可用的时间内完成。 [HTTP 客户端](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/PluginHttpClient.kt)
 
 ### HEAD、Range 与响应大小限制
+
+`HEAD` 和 `Range` 通过标准方法和请求头传入。单次请求上限 `maxResponseBytes` 需要 `sdk-v3.6.0` 之后的 SDK 类型、测试工具和支持该选项的 App。仅更新类型声明无法让旧宿主执行上限。 [本地联调](PLUGIN_DEVELOPMENT.md#使用工作区里的-sdk)
 
 只想获取资源大小或最终地址时，可用 `method: "HEAD"`，读取 `response.headerValues["content-length"]?.[0]` 和 `response.finalUrl`。HEAD 和 304 没有响应正文，资源总大小可以超过 `maxResponseBytes`。服务端可能不支持 HEAD，也可能省略 `Accept-Ranges`，需要确认能否分段读取时可以发送一次 GET 探测。
 
@@ -214,7 +216,7 @@ export async function getCachedText(url: string, variant: string): Promise<strin
 
 ## Cookie 仓库
 
-`http.fetch` 与 `http.fetchDom` 自动读取并写入当前插件的 Cookie 仓库。宿主按域、路径、Secure 属性和有效期匹配，接受服务端 `Set-Cookie` 时写入加密存储。多个业务会话共用当前插件的 Cookie。相同名称的匹配项更具体的路径优先。请求显式传入的 `Cookie` 中同名项覆盖自动值，其余匹配项仍可随请求携带。显式覆盖仅用于匹配的目标请求，保存 Cookie 使用 `cookies.set`。
+`http.fetch` 与 `http.fetchDom` 自动读取并写入当前插件的 Cookie 仓库。宿主按域、路径、Secure 属性和有效期匹配，接受服务端 `Set-Cookie` 时写入加密存储。多个业务会话共用当前插件的 Cookie。相同名称的匹配项更具体的路径优先。请求显式传入的 `Cookie` 中同名项覆盖自动值，其余匹配项仍可随请求携带。显式覆盖只用于与初始地址协议、主机、端口相同的请求，保存 Cookie 使用 `cookies.set`。
 
 | 方法 | 参数与返回 |
 | --- | --- |
@@ -249,7 +251,7 @@ App 的 Cookie 变更按插件持久化在 `plugin-data/cookies/`，文件名用
 
 ### 把 Cookie 交给播放器
 
-播放器有独立的网络请求。取流时按已知的可信媒体域分别构造头，Cookie 用真实播放 URL 匹配。独立音轨或备用地址也各自调用此逻辑。
+播放器有独立的网络请求。取流时按已知的可信媒体域分别构造头，Cookie 用真实播放 URL 匹配。独立音轨或备用地址也各自调用此逻辑。播放器只将 `Cookie`、`Authorization` 发往各自入口的同源地址。跳转到其他域或加载跨域分片时，不会转交这两个头。
 
 ~~~ts
 import { cookies, type PlaybackDescriptor } from "@plugscape/sdk";
@@ -262,7 +264,7 @@ export async function authenticatedPlayback(mp4Url: string, detailUrl: string): 
 }
 ~~~
 
-媒体卡片图像也由宿主单独请求。图像需要登录时，使用站点允许交给图片加载器的地址。 [音视频分轨与备用地址](PLUGIN_CONTENT.md#带请求头的音视频分轨)
+媒体卡片图像也由宿主单独请求。可通过 `Image.headers` 指定图片请求所需的 `Referer` 等信息。请勿假定图片请求会共享插件 Cookie。 [音视频分轨与备用地址](PLUGIN_CONTENT.md#带请求头的音视频分轨)
 
 ## 设置、普通存储与凭据
 
@@ -317,7 +319,9 @@ export async function signOut() {
 
 ## WebSocket 实时消息
 
-`ws.connect(url, options?)` 支持 `ws://` 和 `wss://`。`headers` 指定握手时的请求头，`protocols` 是子协议列表，`timeoutMs` 默认 20000，`ipFamily` 可用 `auto` 或 `ipv4`。连接句柄提供 `send(string | Uint8Array)`、`close(code?, reason?)`，以及注册消息、关闭和错误回调的 `onMessage`、`onClose`、`onError`。三种回调各接收一个处理器，注册会返回解除函数。`onMessage` 可以异步处理，完成后宿主才交给它下一条。关闭默认使用 1000。会话结束也会回收连接。
+`ws.connect(url, options?)` 支持 `ws://` 和 `wss://`。`headers` 指定握手时的请求头，`protocols` 是子协议列表，握手超时 `timeoutMs` 默认为 20,000 毫秒，`ipFamily` 可用 `auto` 或 `ipv4`。连接句柄提供 `send(string | Uint8Array)`、`close(code?, reason?)`，以及注册消息、关闭和错误回调的 `onMessage`、`onClose`、`onError`。
+
+三种回调各接收一个处理器，重复注册同种回调会替换原处理器，注册会返回解除函数。`onMessage` 可以异步处理，完成后宿主才交给它下一条。注册任一回调即开始读取，建议先同步注册 `onMessage`，再注册其他回调并发送订阅。关闭码默认为 1000，关闭原因的 UTF-8 编码最多 123 字节。会话结束也会回收连接。
 
 下面的函数可作为 `getDanmakuStream` 注册。剧集的 `extras` 提供 `socketUrl` 和 `roomId`，并声明 `danmaku: { type: "custom", stream: true }`。服务应按示例协议接收订阅消息并发送带 `text` 的 JSON 文本或 UTF-8 二进制帧。
 
@@ -361,7 +365,17 @@ export async function getDanmakuStream(
 }
 ~~~
 
-处理器发送精简批次即可，连接队列满或单条消息超出 8 MiB 时宿主会结束对应连接并报告错误。实时弹幕会话独立于普通业务会话。 [WebSocket 句柄](../sdk/src/websocket.ts) · [模拟连接](../testing/README.md#websocket)
+每个插件会话最多同时打开 8 条连接。宿主根据创建连接的会话选择客户端，连接队列按帧计数，与单条消息的字节上限分开计算。
+
+| 连接场景 | 接收容量 | 发送容量 | 队列满时的行为 |
+| --- | ---: | ---: | --- |
+| 普通业务会话，默认使用 OkHttp | 16 | 4 | 接收队列满时 `CLOSE`，连接结束并报告错误。发送时等待可用空间 |
+| `getDanmakuStream` 独立会话，提供专用 CIO 客户端时 | 256 | 16 | 收发均为 `SUSPEND`，对应方向等待队列腾出空间 |
+| 实时会话未提供专用客户端工厂时 | 16 | 4 | 回退到普通客户端，接收溢出仍会关闭连接 |
+
+单条文本消息按 UTF-8 字节、二进制消息按原始字节计算，上限均为 8 MiB。发送超限会拒绝本次 `send()`。接收超限或消息处理器抛错时，SDK 会结束连接并通知 `onError`。请等待 `send()` 完成，避免在处理器中堆积异步任务。网络层按序交付后，屏幕能否显示所有弹幕还取决于[实时弹幕队列与轨道](PLUGIN_CONTENT.md#自定义静态与实时弹幕)。
+
+[客户端选择与队列](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/PluginHttpClient.kt) · [消息与连接限制](../plugin-runtime/src/jvmAndroidShared/kotlin/com/muedsa/plugscape/plugin/runtime/NativeSockets.kt) · [WebSocket 句柄](../sdk/src/websocket.ts) · [模拟连接](../testing/README.md#websocket)
 
 ## 错误、日志与执行时限
 
@@ -369,7 +383,7 @@ export async function getDanmakuStream(
 
 | 错误码 | 使用方法 |
 | --- | --- |
-| `AUTH_REQUIRED` | 提供可读提示，并按需附上 `{ pageId, args }` 打开验证页 |
+| `AUTH_REQUIRED` | 提供可读提示，并按需附上 `{ pageId, args }` 打开验证页。弹幕加载只提示，由用户选择是否验证 |
 | `RATE_LIMITED` | 站点要求稍后重试时填写 `retryAfterMs`，单位毫秒 |
 | `NOT_FOUND`、`PARSE` | 分别表达内容不存在和响应不能解析 |
 | `NETWORK`、`TIMEOUT` | 表达连接错误、请求超时或宿主预算超时 |
@@ -408,4 +422,6 @@ export async function getPrivateList(endpoint: string): Promise<string> {
 - `log.info`、`log.warn`、`log.error` 向 App 写诊断日志。记录事件、错误码或计时，凭据和用户输入请留在其原始数据通道。
 - Android 可在 Logcat 按 `Plugscape/Plugin/<插件ID>` 或 `Plugscape/Plugin/Perf` 筛选。桌面日志写到 App 数据目录的 `logs/`，每次启动按启动时间命名并轮转。
 - 「设置 → 网络 → HTTP 调试日志」打开后可记录详细的 SDK 网络、图片和播放器请求信息。这些日志可能包含原始请求头和凭据，分析完成后关闭，分享前移除敏感信息。
-- 「设置 → 插件执行」默认每次 30 秒、1000 万脚本步。时间可按照 30 秒递增到 300 秒，步数可配置到 5000 万，`0` 解除对应限制。网络请求的 `timeoutMs` 独立计算。日志中的「加载入口、init、业务执行、结果解码、HTTP」有助于定位耗时。 [执行设置](../core/src/commonMain/kotlin/com/muedsa/plugscape/core/AppSettings.kt) · [桌面日志](../desktopApp/src/main/kotlin/com/muedsa/plugscape/DesktopLogging.kt)
+- 「设置 → 插件执行」默认时限 30 秒，脚本步数上限 1000 万。入口加载、`init` 和业务调用分别执行超时控制。时间可按照 30 秒递增到 300 秒，步数可配置到 5000 万，`0` 解除对应限制。网络请求的 `timeoutMs` 独立计算。实时订阅清理沿用执行时限。执行时限为 `0` 时，清理仍最多等待 30 秒。 [执行设置](../core/src/commonMain/kotlin/com/muedsa/plugscape/core/AppSettings.kt) · [桌面日志](../desktopApp/src/main/kotlin/com/muedsa/plugscape/DesktopLogging.kt)
+
+普通业务调用总耗时达到 1 秒时，`Plugscape/Plugin/Perf` 会记录排队、入口读取与加载、`init`、业务执行、结果解码和 HTTP 耗时。复用会话时通常没有加载与初始化段。HTTP 时间按已结束请求累计，并行时可能大于业务执行时间，不能再与业务执行时间相加。 [分段计时](../plugin-runtime/src/commonMain/kotlin/com/muedsa/plugscape/plugin/runtime/PluginCallTiming.kt)
