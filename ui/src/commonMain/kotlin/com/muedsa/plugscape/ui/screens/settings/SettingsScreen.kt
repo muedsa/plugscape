@@ -10,11 +10,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,8 +49,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
-/** 由宿主绑定当前使用的目录，界面只展示路径并请求打开，不自行推算平台路径。 */
-class AppDataDirectory(val path: String, val open: suspend () -> Unit)
+/** 由宿主绑定实际使用的数据目录，只有提供日志管理能力的平台才显示清理入口。 */
+class AppDataDirectory(val path: String, val logs: AppLogHistory? = null, val open: suspend () -> Unit)
+
+/** 保留上限和清理操作由同一宿主提供，界面不自行拼接路径或决定哪些文件可以删除。 */
+class AppLogHistory(val days: Int, val maxMiB: Int, val clear: suspend () -> LogCleanupResult)
+
+/** 运行中的实例不计入历史日志。仅统计本次实际删除的文件和无法处理的文件。 */
+data class LogCleanupResult(val removed: Int = 0, val bytes: Long = 0, val failures: Int = 0)
 
 /** 每次交互只修改对应字段，由宿主在最新快照上合并并持久化。 */
 @Composable
@@ -233,6 +241,89 @@ private fun DataDirectoryControl(directory: AppDataDirectory) {
         ) {
             Text("打开数据目录")
         }
+    }
+    directory.logs?.let { LogHistoryControl(it) }
+}
+
+@Composable
+private fun LogHistoryControl(history: AppLogHistory) {
+    val scope = rememberCoroutineScope()
+    var confirming by remember(history) { mutableStateOf(false) }
+    var clearing by remember(history) { mutableStateOf(false) }
+    var message by remember(history) { mutableStateOf<String?>(null) }
+    var failed by remember(history) { mutableStateOf(false) }
+
+    fun clearHistory() {
+        if (!confirming || clearing) return
+        confirming = false
+        clearing = true
+        message = null
+        scope.launch {
+            try {
+                runCatchingCancellable { history.clear() }
+                    .onSuccess { result ->
+                        failed = result.failures > 0
+                        message = result.summary()
+                    }
+                    .onFailure { failure ->
+                        logFailure("Settings", failure) { "手动清理历史日志失败" }
+                        failed = true
+                        message = "清理失败，请检查日志目录权限后重试。"
+                    }
+            } finally {
+                clearing = false
+            }
+        }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("历史日志", style = MaterialTheme.typography.titleSmall)
+            Text(
+                "每次启动时保留最近 ${history.days} 天的历史日志，最多 ${history.maxMiB} MiB。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            message?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+        OutlinedButton(enabled = !clearing, onClick = { confirming = true }) {
+            Text(if (clearing) "正在清理…" else "清理历史日志")
+        }
+    }
+
+    if (!confirming) return
+    AlertDialog(
+        onDismissRequest = { confirming = false },
+        title = { Text("清理全部历史日志？") },
+        text = { Text("将永久删除以往启动时生成的日志，包括最近 ${history.days} 天的记录。正在运行的应用日志会保留。") },
+        dismissButton = { TextButton(onClick = { confirming = false }) { Text("取消") } },
+        confirmButton = {
+            TextButton(onClick = ::clearHistory) { Text("确认清理", color = MaterialTheme.colorScheme.error) }
+        },
+    )
+}
+
+private fun LogCleanupResult.summary(): String {
+    if (removed == 0 && failures == 0) return "没有可清理的历史日志。"
+    fun amount(unit: Int) = ((bytes * 10.0 / unit).roundToInt() / 10.0).toString().removeSuffix(".0")
+    val size = when {
+        bytes >= 1024 * 1024 -> "${amount(1024 * 1024)} MiB"
+        bytes >= 1024 -> "${amount(1024)} KiB"
+        else -> "$bytes B"
+    }
+    return buildString {
+        if (removed > 0) append("已清理 $removed 个日志文件，释放 $size。")
+        if (failures > 0) append("有 $failures 个文件被占用或无法访问，请稍后重试。")
     }
 }
 

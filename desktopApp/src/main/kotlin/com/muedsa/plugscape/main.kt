@@ -46,6 +46,7 @@ import com.muedsa.plugscape.plugin.runtime.update.ReleaseUpdateChecker
 import com.muedsa.plugscape.plugin.runtime.update.SqlPluginUpdateStore
 import com.muedsa.plugscape.ui.App
 import com.muedsa.plugscape.ui.screens.settings.AppDataDirectory
+import com.muedsa.plugscape.ui.screens.settings.AppLogHistory
 import com.muedsa.plugscape.ui.screens.sources.PluginZipImport
 import java.awt.Desktop
 import java.awt.FileDialog
@@ -64,12 +65,19 @@ import org.jetbrains.compose.resources.painterResource
 /** 桌面宿主入口。初始化本机数据目录和插件服务，在 Compose 窗口中把平台能力交给共享 UI。 */
 fun main() {
     val dataDir = defaultDataDir()
-    installDesktopLogging(File(dataDir))
+    val logs = DesktopLogFiles(File(dataDir))
+    installDesktopLogging(logs)
 
     val status = runBlockingSmoke()
 
     File(dataDir).mkdirs()
-    val dataDirectory = AppDataDirectory(dataDir) { openDataDirectory(File(dataDir)) }
+    val dataDirectory = AppDataDirectory(
+        path = dataDir,
+        logs = AppLogHistory(DesktopLogFiles.RetentionDays, DesktopLogFiles.HistoryLimitMiB) {
+            logs.clean(clearAll = true)
+        },
+        open = { openDataDirectory(File(dataDir)) },
+    )
     val shaderDirectory = File(dataDir, "shaders").apply { mkdirs() }.absolutePath
     val driver = JdbcSqliteDriver("jdbc:sqlite:${File(dataDir, "plugscape.db").absolutePath}")
     val database = PluginDatabase(driver)
@@ -117,6 +125,14 @@ fun main() {
     val uninstaller = PluginUninstaller(manager, data, coordinator, dandanplay)
 
     application {
+        // 首次进入应用时在后台清理一次。目录或单个日志不可写时保留文件，不影响窗口启动。
+        LaunchedEffect(logs) {
+            runCatchingCancellable { logs.clean() }
+                .onSuccess { result ->
+                    if (result.failures > 0) logFailure("Desktop") { "有 ${result.failures} 个历史日志文件无法清理" }
+                }
+                .onFailure { failure -> logFailure("Desktop", failure) { "自动清理历史日志失败" } }
+        }
         DisposableEffect(releases, dandanplay) {
             onDispose {
                 releases.close()

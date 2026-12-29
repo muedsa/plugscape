@@ -84,7 +84,13 @@ Anime4K_Clamp_Highlights.glsl;Anime4K_Restore_CNN_M.glsl;Anime4K_Upscale_CNN_x2_
 
 ## 日志与问题排查
 
-桌面端可在「设置 → 应用数据 → 打开数据目录」中找到 `logs` 文件夹。Windows 日志位于 `%APPDATA%\Plugscape\logs`，Linux 和 macOS 位于 `~/.plugscape/logs/`。文件名前缀包含每次启动的本地时间，后缀数字用于本次启动内的轮转。Android 可使用 Logcat 搜索 `Plugscape/Plugin`。遇到内容加载慢或失败，可核对日志中的入口、初始化、业务执行和 HTTP 耗时。 [日志与执行时限](docs/PLUGIN_HOST_API.md#错误日志与执行时限)
+桌面端可在「设置 → 应用数据 → 打开数据目录」中找到 `logs` 文件夹。Windows 日志位于 `%APPDATA%\Plugscape\logs`，Linux 和 macOS 位于 `~/.plugscape/logs/`。文件名前缀包含每次启动的本地时间，后缀数字用于本次启动内的轮转。
+
+桌面端每次启动后会在后台清理历史日志。按文件最后写入时间保留最近 **3 天**的记录，合计超过 **50 MiB** 时优先删除最旧的文件。正在运行的各个实例保留自己的日志，不计入历史容量。
+
+在「设置 → 应用数据 → 清理历史日志」中确认后，可删除全部历史日志，包括最近 3 天的记录。需要留存的日志请先复制到其他目录。文件被占用或无权删除时，应用会跳过该文件。
+
+Android 可使用 Logcat 搜索 `Plugscape/Plugin`。遇到内容加载慢或失败，可核对日志中的入口、初始化、业务执行和 HTTP 耗时。 [日志与执行时限](docs/PLUGIN_HOST_API.md#错误日志与执行时限)
 
 「设置 → 网络 → HTTP 调试日志」默认关闭。开启后，网络日志可能包含完整地址、Cookie、授权头和正文。仅在排查时开启，结束后关闭，分享日志前请移除凭据和个人信息。
 

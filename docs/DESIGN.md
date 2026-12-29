@@ -111,7 +111,10 @@ flowchart LR
 Windows 数据目录为 `%APPDATA%\Plugscape`，凭据使用当前用户的 DPAPI。Linux 和 macOS 使用 `~/.plugscape` 和本地密钥。Android 插件数据保存在应用私有且不参与备份的目录，凭据由 Keystore 保护。删除插件会移除其包、插件数据、收藏、观看记录、匹配记录和首页订阅。 [桌面数据保护](../desktopApp/src/main/kotlin/com/muedsa/plugscape/DesktopPluginData.kt) · [Android 数据保护](../androidApp/src/main/kotlin/com/muedsa/plugscape/AndroidPluginData.kt)
 
 - Android 手机与 TV 关闭系统备份，并通过[数据提取规则](../androidApp/src/main/res/xml/data_extraction_rules.xml)排除云端备份和设备间迁移。新设备按全新安装处理，厂商的换机实现可能有差异。同签名覆盖升级保留原数据。
-- 桌面设置格式损坏时，先备份文件，再用默认设置启动。读取或备份失败时保留原文件，本次会话的设置变更不写回。桌面日志按启动时间分组，每次启动最多轮转 3 个约 5 MiB 的文件，历史启动记录暂无总量限制。可从「设置 → 应用数据 → 打开数据目录」查看。
+- 桌面设置格式损坏时，先备份文件，再用默认设置启动。读取或备份失败时保留原文件，本次会话的设置变更不写回。
+- [桌面日志](../desktopApp/src/main/kotlin/com/muedsa/plugscape/DesktopLogging.kt) 按启动时间分组，每次启动最多轮转 3 个约 5 MiB 的文件。从「设置 → 应用数据 → 打开数据目录」进入 `logs` 查看。
+- [历史日志清理](../desktopApp/src/main/kotlin/com/muedsa/plugscape/DesktopLogFiles.kt) 在启动后由 IO 调度器执行，先删除最后写入已超过 72 小时的文件，再从最旧的文件开始删除，直到历史日志总量降至 50 MiB 以内。「清理历史日志」经确认后删除所有可清理的历史日志。两种操作共用同一套文件筛选和锁检查。
+- 只处理 `logs` 目录下命名与本应用相符的普通文件，不递归，兼容旧版 `plugscape.0.log` 至 `plugscape.2.log`。当前实例和其他仍持有 `FileHandler` 组锁的实例均不计入历史容量。删除前重新核对文件身份、大小和写入时间。文件占用或权限不足时跳过，可能暂时超出上限，下次启动时重试。
 
 开发期间数据库结构集中在 SQLDelight 的 v1 初始定义。结构更改时对新库进行验证。测试环境中的旧结构可在备份所需内容后清理并重建。 [数据库定义](../plugin-runtime/src/commonMain/sqldelight/com/muedsa/plugscape/plugin/runtime/db/Schema.sq)
 

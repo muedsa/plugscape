@@ -46,6 +46,7 @@ class DataDirectoryControlTest {
         try {
             render()
             assertNull(find("打开数据目录"))
+            assertNull(find("清理历史日志"))
 
             // 用挂起的宿主回调模拟文件管理器启动，测试不打开真实目录。
             val firstAttempt = CompletableDeferred<Unit>()
@@ -56,6 +57,7 @@ class DataDirectoryControlTest {
             }
             render()
             assertNotNull(find(path))
+            assertNull(find("清理历史日志"))
             assertTrue(button()[SemanticsActions.OnClick].action!!.invoke())
             render()
             assertTrue(SemanticsProperties.Disabled in button())
@@ -69,6 +71,66 @@ class DataDirectoryControlTest {
             render()
             assertEquals(2, calls)
             assertNull(find(message))
+        } finally {
+            scene.close()
+        }
+    }
+
+    @Test
+    fun clearHistoryNeedsConfirmationAndReportsPartialFailureOrRetry() {
+        val pending = CompletableDeferred<LogCleanupResult>()
+        var calls = 0
+        val directory = AppDataDirectory(
+            path = "/home/demo/.plugscape",
+            logs = AppLogHistory(3, 50) {
+                when (++calls) {
+                    1 -> pending.await()
+                    2 -> error("模拟目录不可读")
+                    else -> LogCleanupResult()
+                }
+            },
+        ) { error("清理日志不应打开目录") }
+        val scene = ImageComposeScene(840, 660, coroutineContext = Dispatchers.Unconfined) {
+            Column {
+                SettingsScreen(AppSettings(), isTv = false, appUpdater = null, dataDirectory = directory) {
+                    error("清理日志不应写入设置")
+                }
+            }
+        }
+        var nanos = 0L
+        fun render() = repeat(15) {
+            nanos += 16_666_667L
+            scene.render(nanos).close()
+        }
+        fun node(text: String) = assertNotNull(
+            scene.semanticsOwners.firstNotNullOfOrNull { it.rootSemanticsNode.findText(text) },
+            text,
+        )
+        fun click(text: String) {
+            assertTrue(node(text).config[SemanticsActions.OnClick].action!!.invoke())
+            render()
+        }
+
+        try {
+            render()
+            node("每次启动时保留最近 3 天的历史日志，最多 50 MiB。")
+            click("清理历史日志")
+            click("取消")
+            assertEquals(0, calls)
+            click("清理历史日志")
+            click("确认清理")
+            assertEquals(1, calls)
+            assertTrue(SemanticsProperties.Disabled in node("正在清理…").config)
+            pending.complete(LogCleanupResult(2, 1024 * 1024, 1))
+            render()
+            node("已清理 2 个日志文件，释放 1 MiB。有 1 个文件被占用或无法访问，请稍后重试。")
+            click("清理历史日志")
+            click("确认清理")
+            node("清理失败，请检查日志目录权限后重试。")
+            click("清理历史日志")
+            click("确认清理")
+            node("没有可清理的历史日志。")
+            assertEquals(3, calls)
         } finally {
             scene.close()
         }
