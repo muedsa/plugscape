@@ -35,6 +35,8 @@ enum class AppUpdateTarget(internal val filePrefix: String?, internal val extens
 enum class AppInstallerHandoff {
     PERMISSION_REQUIRED,
     OPENED,
+    /** 系统可能在摘要校验完毕后回收临时文件，此时需要重新下载，不能只重试交接。 */
+    PACKAGE_MISSING,
 }
 
 /** 查询固定的官方仓库。下载和安装只针对本次官方 Release 返回的兼容附件。 */
@@ -164,6 +166,7 @@ class AppUpdateService(
             val next = when (openInstaller(file.toString(), update.release.version)) {
                 AppInstallerHandoff.PERMISSION_REQUIRED -> AppUpdatePhase.PERMISSION_REQUIRED
                 AppInstallerHandoff.OPENED -> AppUpdatePhase.INSTALLER_OPENED
+                AppInstallerHandoff.PACKAGE_MISSING -> throw InvalidAppPackage()
             }
             mutableState.value = ready.copy(phase = next)
         } catch (cancelled: CancellationException) {

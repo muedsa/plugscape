@@ -6,10 +6,12 @@ import com.muedsa.plugscape.core.DesktopPlaybackSettings
 import com.muedsa.plugscape.core.PluginExecutionSettings
 import com.muedsa.plugscape.plugin.api.ChannelRef
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -98,6 +100,23 @@ class DesktopSettingsStoreTest {
         assertEquals(DesktopSettingsStore.Recovery.BACKUP_FAILED, store.recovery)
         store.save(custom)
         assertContentEquals(original, Files.readAllBytes(path))
+    }
+
+    @Test
+    fun failedSettingsReplacementKeepsTheTargetAndCleansUpTheTemporaryFile() {
+        val store = DesktopSettingsStore(file)
+        assertEquals(AppSettings(), store.load())
+        // 在读取和保存之间让目标被非空目录占用。即使 CI 以高权限运行也能稳定模拟替换被拒绝。
+        assertTrue(file.mkdir())
+        val marker = file.resolve("保留内容.txt").apply { writeText("原始内容") }
+        assertFailsWith<IOException> { store.save(custom) }
+        assertEquals("原始内容", marker.readText())
+        assertEquals(listOf(file), directory.root.listFiles()!!.toList())
+
+        assertTrue(marker.delete())
+        assertTrue(file.delete())
+        store.save(custom)
+        assertEquals(custom, DesktopSettingsStore(file).load())
     }
 
     @Test

@@ -10,6 +10,7 @@ import io.ktor.http.headersOf
 import io.ktor.utils.io.ByteChannel
 import io.ktor.utils.io.writeFully
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
@@ -121,6 +122,68 @@ class AppUpdateServiceTest {
             updater.install()
             assertEquals(AppUpdatePhase.INSTALLER_OPENED, updater.state.value.phase)
             assertEquals(listOf(releasesPage(1), PROXY + downloadUrl, downloadUrl), requests)
+        }
+    }
+
+    @Test
+    fun failedWindowsInstallerLaunchRetainsTheVerifiedPackageForRetry() = runBlocking {
+        var downloads = 0
+        val paths = mutableListOf<String>()
+        val client = windowsUpdateClient { downloads++ }
+        withUpdater(client, target = AppUpdateTarget.WINDOWS_X64, handOff = { path, version ->
+            assertEquals(VERSION, version)
+            paths += path
+            if (paths.size == 1) throw IOException("模拟 Windows Installer 启动失败")
+            AppInstallerHandoff.OPENED
+        }) { updater, cache ->
+            updater.check()
+            updater.download()
+            val ready = updater.state.value
+            assertEquals(AppUpdatePhase.READY, ready.phase)
+            updater.install()
+            assertEquals(ready.copy(error = "模拟 Windows Installer 启动失败"), updater.state.value)
+            val msi = cache.resolve(WINDOWS.fileName(VERSION))
+            assertContentEquals(PACKAGE, msi.readBytes())
+
+            // 用户可直接再次点击安装，成功交接后应清除上次失败的提示。
+            updater.install()
+            assertEquals(ready.copy(phase = AppUpdatePhase.INSTALLER_OPENED), updater.state.value)
+            assertEquals(listOf(msi, msi), paths.map(::File))
+            assertEquals(1, downloads)
+        }
+    }
+
+    @Test
+    fun packageLostDuringWindowsHandoffAllowsImmediateDownload() = runBlocking {
+        var downloads = 0
+        var attempts = 0
+        val client = windowsUpdateClient { downloads++ }
+        withUpdater(client, target = AppUpdateTarget.WINDOWS_X64, handOff = { path, _ ->
+            // 此时服务已经重新校验过摘要，平台准备启动安装器时才发现缓存消失。
+            if (++attempts == 1) {
+                assertTrue(File(path).delete())
+                AppInstallerHandoff.PACKAGE_MISSING
+            } else {
+                assertContentEquals(PACKAGE, File(path).readBytes())
+                AppInstallerHandoff.OPENED
+            }
+        }) { updater, _ ->
+            updater.check()
+            val available = updater.state.value
+            assertEquals(AppUpdatePhase.AVAILABLE, available.phase)
+            updater.download()
+            updater.install()
+            assertEquals(available.copy(error = "安装包已失效，请重新下载。"), updater.state.value)
+
+            // 不必再次检查版本。原安装入口失效，新下载完成后才可交接。
+            updater.install()
+            assertEquals(1, attempts)
+            updater.download()
+            assertEquals(available.copy(phase = AppUpdatePhase.READY), updater.state.value)
+            updater.install()
+            assertEquals(available.copy(phase = AppUpdatePhase.INSTALLER_OPENED), updater.state.value)
+            assertEquals(2, attempts)
+            assertEquals(2, downloads)
         }
     }
 
@@ -303,6 +366,17 @@ class AppUpdateServiceTest {
             assertNull(updater.state.value.error)
         }
     }
+
+    private fun windowsUpdateClient(onDownload: () -> Unit) = HttpClient(MockEngine { request ->
+        when (val url = request.url.toString()) {
+            releasesPage(1) -> respond(releaseList(attachment(VERSION, WINDOWS)))
+            downloadUrl(VERSION, WINDOWS) -> {
+                onDownload()
+                respond(PACKAGE)
+            }
+            else -> error("收到非预期请求 $url")
+        }
+    })
 
     private suspend fun withUpdater(
         client: HttpClient,

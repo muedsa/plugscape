@@ -39,7 +39,6 @@ import com.muedsa.plugscape.plugin.runtime.install.ReleasePluginService
 import com.muedsa.plugscape.plugin.runtime.install.SqlPluginVersionStore
 import com.muedsa.plugscape.plugin.runtime.storage.PluginDataStores
 import com.muedsa.plugscape.plugin.runtime.update.AppUpdateService
-import com.muedsa.plugscape.plugin.runtime.update.AppUpdateTarget
 import com.muedsa.plugscape.plugin.runtime.update.CoroutineUpdateScheduler
 import com.muedsa.plugscape.plugin.runtime.update.PluginUpdateCoordinator
 import com.muedsa.plugscape.plugin.runtime.update.ReleaseUpdateChecker
@@ -48,11 +47,9 @@ import com.muedsa.plugscape.ui.App
 import com.muedsa.plugscape.ui.screens.settings.AppDataDirectory
 import com.muedsa.plugscape.ui.screens.settings.AppLogHistory
 import com.muedsa.plugscape.ui.screens.sources.PluginZipImport
-import java.awt.Desktop
 import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
-import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
@@ -146,16 +143,9 @@ fun main() {
                 currentVersion = desktopAppVersion(),
                 target = target,
                 client = installHttpClient,
-                // MSI 放在系统临时目录以便系统回收。安装前会再次校验文件，缓存失效时可重新下载。
-                cacheDir = File(System.getProperty("java.io.tmpdir"), "Plugscape/app-updates").absolutePath,
+                cacheDir = desktopUpdateCacheDir(),
                 accelerator = { settingsState.value.toAccelerator() },
-                handOff = if (target == AppUpdateTarget.WINDOWS_X64) {
-                    { path, _ ->
-                        val handoff = openWindowsAppInstaller(path)
-                        exitApplication()
-                        handoff
-                    }
-                } else null,
+                handOff = desktopInstallerHandoff(target, exitApplication = ::exitApplication),
             )
         }
         val settings by settingsState.collectAsState()
@@ -407,33 +397,5 @@ private fun choosePluginZip(owner: Frame): File? {
         dialog.file?.let { File(dialog.directory, it) }
     } finally {
         dialog.dispose()
-    }
-}
-
-/** 系统文件管理器可能需要冷启动，避免阻塞 Compose 窗口的事件线程。 */
-private suspend fun openDataDirectory(directory: File): Unit = withContext(Dispatchers.IO) {
-    check(directory.isDirectory) { "应用数据目录不可用" }
-    val desktop = if (Desktop.isDesktopSupported()) Desktop.getDesktop() else null
-    if (desktop?.isSupported(Desktop.Action.OPEN) == true) {
-        desktop.open(directory)
-        return@withContext
-    }
-
-    // 部分 Linux 桌面没有 AWT 的 GTK 集成，仍可通过 xdg-open 使用默认文件管理器。
-    check(System.getProperty("os.name").equals("Linux", ignoreCase = true)) { "系统不支持打开目录" }
-    val process = ProcessBuilder("xdg-open", directory.absolutePath).inheritIO().start()
-    // 有些文件管理器会一直占用启动进程。只检查立即返回的失败，不等待用户关闭窗口。
-    if (process.waitFor(2, TimeUnit.SECONDS)) {
-        check(process.exitValue() == 0) { "xdg-open 退出码 ${process.exitValue()}" }
-    }
-}
-
-private fun defaultDataDir(): String {
-    val isWindows = System.getProperty("os.name").orEmpty().startsWith("Windows")
-    val appData = System.getenv("APPDATA")
-    return if (isWindows && !appData.isNullOrBlank()) {
-        File(appData, "Plugscape").absolutePath
-    } else {
-        File(System.getProperty("user.home"), ".plugscape").absolutePath
     }
 }
