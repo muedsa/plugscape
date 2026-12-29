@@ -23,7 +23,10 @@ import androidx.compose.ui.window.DialogProperties
 import com.muedsa.plugscape.core.InstalledPlugin
 import com.muedsa.plugscape.core.PluginInstallProgress
 import com.muedsa.plugscape.core.PluginInstallProgressListener
+import com.muedsa.plugscape.core.PluginInstallWarning
 import com.muedsa.plugscape.core.PluginReplacement
+import com.muedsa.plugscape.core.ReleaseTrustReason
+import com.muedsa.plugscape.core.ReleaseTrustWarning
 import com.muedsa.plugscape.core.runCatchingCancellable
 import com.muedsa.plugscape.plugin.api.PluginPermission
 import com.muedsa.plugscape.ui.components.InstallProgressIndicator
@@ -46,6 +49,17 @@ class PluginZipImport(
     val requiresConfirmation: Boolean = false,
 )
 
+/** 按钮只持有眼前这次确认的决定。即使旧按钮重复触发，也不能替下一次确认或重试作答。 */
+internal class PluginInstallPrompt(val warning: PluginInstallWarning) {
+    private val decision = CompletableDeferred<Boolean>()
+
+    fun decide(accept: Boolean) {
+        decision.complete(accept)
+    }
+
+    suspend fun awaitDecision(): Boolean = decision.await()
+}
+
 /** 每次执行都有独立的进度，重试时保留原安装参数并重新开始计数。 */
 internal class PluginInstallAttempt(
     val initialProgress: PluginInstallProgress,
@@ -54,10 +68,8 @@ internal class PluginInstallAttempt(
     // 安装阶段可由 I/O 协程报告，结果在主线程更新 Compose 状态。
     private val currentProgress = MutableStateFlow(initialProgress)
     val progress = currentProgress.asStateFlow()
-    // 每次重试都创建新的安装任务和一次性决定。旧弹窗的重复点击不能确认另一份安装包。
-    private val decision = CompletableDeferred<Boolean>()
-    private val pending = MutableStateFlow<PluginReplacement?>(null)
-    val replacement = pending.asStateFlow()
+    private val pending = MutableStateFlow<PluginInstallPrompt?>(null)
+    val prompt = pending.asStateFlow()
     var job: Job? = null
     var result by mutableStateOf<Result<InstalledPlugin>?>(null)
         private set
@@ -80,17 +92,17 @@ internal class PluginInstallAttempt(
         }
     }
 
-    override val confirmReplacement: suspend (PluginReplacement) -> Boolean = { warning ->
-        pending.value = warning
-        try {
-            decision.await()
+    override val confirmReleaseTrust: suspend (ReleaseTrustWarning) -> Boolean = ::confirm
+    override val confirmReplacement: suspend (PluginReplacement) -> Boolean = ::confirm
+
+    private suspend fun confirm(warning: PluginInstallWarning): Boolean {
+        val prompt = PluginInstallPrompt(warning)
+        pending.value = prompt
+        return try {
+            prompt.awaitDecision()
         } finally {
             pending.value = null
         }
-    }
-
-    fun decideReplacement(accept: Boolean) {
-        if (pending.value != null) decision.complete(accept)
     }
 
     suspend fun run() {
@@ -115,14 +127,15 @@ internal fun PluginInstallAlertDialog(
 ) {
     val result = attempt?.result
     val progress = attempt?.progress?.collectAsState()?.value
-    val replacement = attempt?.replacement?.collectAsState()?.value
+    val prompt = attempt?.prompt?.collectAsState()?.value
+    val warning = prompt?.warning
     val installed = result?.getOrNull()
     val failure = result?.exceptionOrNull()
     val canOpen = installed?.enabled == true && onOpenPlugin != null
     val canCancelZipRead = !isDesktopPlatform && result == null && progress == PluginInstallProgress.ReadingZip
     val action = if (updating) "更新" else "安装"
     val requester = remember(attempt) { FocusRequester() }
-    var focusPrimary by remember(attempt, isTv, canCancelZipRead, replacement) { mutableStateOf(isTv) }
+    var focusPrimary by remember(attempt, isTv, canCancelZipRead, prompt) { mutableStateOf(isTv) }
     val primaryFocus = if (focusPrimary) {
         Modifier.requestFocusOnPlacement(requester) { focusPrimary = false }
     } else Modifier
@@ -130,20 +143,21 @@ internal fun PluginInstallAlertDialog(
     AlertDialog(
         onDismissRequest = {
             when {
-                replacement != null -> attempt.decideReplacement(false)
+                prompt != null -> prompt.decide(false)
                 failure != null && onEdit != null -> onEdit()
                 else -> onDismiss()
             }
         },
         properties = DialogProperties(
-            dismissOnBackPress = attempt == null || result != null || replacement != null,
+            dismissOnBackPress = attempt == null || result != null || prompt != null,
             dismissOnClickOutside = attempt == null,
         ),
         title = {
             Text(
                 when {
                     attempt == null -> formTitle
-                    replacement != null -> if (replacement.samePackage) "更换插件更新来源？" else "替换已安装的插件？"
+                    warning is ReleaseTrustWarning -> "无法核对官方摘要，继续下载？"
+                    warning is PluginReplacement -> if (warning.samePackage) "更换插件更新来源？" else "替换已安装的插件？"
                     installed != null -> "${action}成功"
                     failure != null -> "${action}失败"
                     else -> "正在${action}插件"
@@ -159,7 +173,8 @@ internal fun PluginInstallAlertDialog(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     when {
-                        replacement != null -> ReplacementNotice(replacement)
+                        warning is ReleaseTrustWarning -> ReleaseTrustNotice(warning)
+                        warning is PluginReplacement -> ReplacementNotice(warning)
                         installed != null -> {
                             Text(installed.manifest.name, style = MaterialTheme.typography.titleMedium)
                             Text("版本 ${installed.version}", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -179,11 +194,18 @@ internal fun PluginInstallAlertDialog(
         confirmButton = {
             if (attempt == null) {
                 formConfirmButton()
-            } else if (replacement != null) {
+            } else if (prompt != null) {
                 TextButton(
-                    onClick = { attempt.decideReplacement(true) },
+                    onClick = { prompt.decide(true) },
                     modifier = Modifier.rememberTvFocus(isTv),
-                ) { Text(if (replacement.samePackage) "继续绑定" else "继续安装") }
+                ) {
+                    Text(
+                        when (val change = prompt.warning) {
+                            is ReleaseTrustWarning -> "继续下载"
+                            is PluginReplacement -> if (change.samePackage) "继续绑定" else "继续安装"
+                        },
+                    )
+                }
             } else if (result != null) {
                 Button(
                     onClick = {
@@ -208,9 +230,9 @@ internal fun PluginInstallAlertDialog(
         dismissButton = {
             when {
                 attempt == null -> formDismissButton()
-                // 遥控器连续按确认键时先落到取消，不能直接接受来源变更。
-                replacement != null -> Button(
-                    onClick = { attempt.decideReplacement(false) },
+                // 每次询问都让遥控器先落到取消，避免连续按确认键就接受风险。
+                prompt != null -> Button(
+                    onClick = { prompt.decide(false) },
                     modifier = primaryFocus.rememberTvFocus(isTv),
                 ) { Text("取消") }
                 canCancelZipRead -> TextButton(
@@ -227,6 +249,32 @@ internal fun PluginInstallAlertDialog(
             }
         },
     )
+}
+
+@Composable
+private fun ReleaseTrustNotice(warning: ReleaseTrustWarning) {
+    val asset = warning.asset
+    val release = asset.release
+    Text(
+        text = when (warning.reason) {
+            ReleaseTrustReason.OFFICIAL_DIGEST_MISSING ->
+                "已核对附件信息，但发布平台未提供 SHA-256，无法校验下载文件是否与发布时一致。"
+            ReleaseTrustReason.PROXY_DIGEST ->
+                "无法直连 GitHub 核对发行版。代理提供的 SHA-256 只能检查传输是否完整，代理可以同时替换文件和摘要。"
+            ReleaseTrustReason.PROXY_DIGEST_MISSING ->
+                "无法直连 GitHub 核对发行版，代理也未提供 SHA-256，无法校验下载文件。"
+        },
+        color = MaterialTheme.colorScheme.error,
+        style = MaterialTheme.typography.titleSmall,
+    )
+    Text(release.repository.webUrl)
+    Text("发行版  ${release.tag.displayField()}\n附件  ${asset.name.displayField()}")
+    if (warning.proxyOrigin != null) {
+        Text("代理  ${warning.proxyOrigin}")
+        Text("仅在信任发布者和该代理时继续。")
+    } else {
+        Text("将从发布平台直接下载。请确认你信任该发布者。")
+    }
 }
 
 @Composable
@@ -260,7 +308,7 @@ private fun ReplacementNotice(change: PluginReplacement) {
     )
 }
 
-/** 名称、版本来自待核对的清单，不能让换行或双向控制符伪造下一行的来源和权限信息。 */
+/** 名称、版本和标签来自待核对的清单或平台，不能让换行或双向控制符伪造下一行的来源和权限信息。 */
 private fun String.displayField(): String = take(80).filterNot {
     it.isISOControl() || it in '\u2028'..'\u202e' || it in '\u2066'..'\u2069'
 }

@@ -1,24 +1,33 @@
 package com.muedsa.plugscape.plugin.runtime.install
 
+import com.muedsa.plugscape.core.PluginInstallProgress
+import com.muedsa.plugscape.core.PluginInstallProgressListener
 import com.muedsa.plugscape.core.PluginReplacement
 import com.muedsa.plugscape.core.ReleaseAssetRef
 import com.muedsa.plugscape.core.ReleaseRef
+import com.muedsa.plugscape.core.ReleaseTrustReason
+import com.muedsa.plugscape.core.ReleaseTrustWarning
 import com.muedsa.plugscape.plugin.runtime.AcceleratorSettings
 import com.muedsa.plugscape.plugin.runtime.update.PluginUpdateState
 import com.muedsa.plugscape.plugin.runtime.update.ReleaseUpdateCandidate
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import okio.ByteString.Companion.toByteString
 import okio.Path.Companion.toPath
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -36,7 +45,9 @@ class ReleasePluginServiceTest {
             when (url) {
                 "$PROXY${releaseListUrl()}" -> respond("<html>代理错误页</html>")
                 releaseListUrl() -> respond("""[{"id":11,"tag_name":"v1.0.0"}]""")
-                "$PROXY${assetListUrl(11)}" -> respond(assetJson("1.0.0", zip.toByteString().sha256().hex()))
+                // 代理将附件和摘要一起替换。必须使用直连取得的官方摘要，才能识别损坏并回退直连。
+                "$PROXY${assetListUrl(11)}" -> respond(assetJson("1.0.0", damaged.toByteString().sha256().hex()))
+                "$API/11" -> respond(releaseJson(11, "1.0.0", zip))
                 "$PROXY${downloadUrl("1.0.0")}" -> respond(damaged)
                 downloadUrl("1.0.0") -> respond(zip)
                 else -> error("收到非预期请求 $url")
@@ -81,7 +92,7 @@ class ReleasePluginServiceTest {
                     "$PROXY${releaseListUrl()}",
                     releaseListUrl(),
                     "$PROXY${assetListUrl(11)}",
-                    "$PROXY${assetListUrl(11)}",
+                    "$API/11",
                     "$PROXY${downloadUrl("1.0.0")}",
                     downloadUrl("1.0.0"),
                 ),
@@ -97,6 +108,7 @@ class ReleasePluginServiceTest {
         val client = HttpClient(MockEngine { request ->
             when (val url = request.url.toString()) {
                 assetListUrl(11) -> respond(assetJson("1.0.0", "0".repeat(64)))
+                "$API/11" -> respond(releaseJson(11, "1.0.0", zip, "0".repeat(64)))
                 downloadUrl("1.0.0") -> {
                     downloads += 1
                     respond(zip)
@@ -126,6 +138,7 @@ class ReleasePluginServiceTest {
         val client = HttpClient(MockEngine { request ->
             when (val url = request.url.toString()) {
                 assetListUrl(12) -> respond(assetJson("1.1.0", zip.toByteString().sha256().hex()))
+                "$API/12" -> respond(releaseJson(12, "1.1.0", zip))
                 downloadUrl("1.1.0") -> respond(zip)
                 else -> error("收到非预期请求 $url")
             }
@@ -182,7 +195,194 @@ class ReleasePluginServiceTest {
         }
     }
 
-    private class Fixture(client: HttpClient, settings: AcceleratorSettings = AcceleratorSettings()) : AutoCloseable {
+    @Test
+    fun neverFallsBackToProxyWhenOfficialMetadataConflictsOrIsInvalid() = runBlocking {
+        val zip = zipBytes("1.0.0")
+        val valid = releaseJson(11, "1.0.0", zip)
+        val url = downloadUrl("1.0.0")
+        val requests = mutableListOf<String>()
+        var body = valid
+        var status = HttpStatusCode.OK
+        val client = HttpClient(MockEngine { request ->
+            requests += request.url.toString()
+            respond(body, status)
+        })
+        Fixture(client, proxySettings).use { fixture ->
+            val asset = fixture.asset()
+            val noPrompt = trustDecision { error("元数据冲突不能由用户确认跳过") }
+            val invalid = listOf(
+                valid.replace("\"id\":11", "\"id\":12"),
+                valid.replace("\"tag_name\":\"v1.0.0\"", "\"tag_name\":\"v9.0.0\""),
+                valid.replace("\"draft\":false", "\"draft\":true"),
+                valid.replace("\"id\": 2", "\"id\": 3"),
+                valid.replace("\"name\": \"my-plugin", "\"name\": \"other"),
+                valid.replace("uploaded", "new"),
+                valid.replace(url, url.replace("owner/repo", "owner/other")),
+                valid.replace(url, url.replace("download/v1", "download/v2")),
+                valid.replace(url, url.replace("my-plugin", "other")),
+                valid.replace(url, url.replace("github.com", "github.com.example")),
+                valid.replace("sha256:", "sha256:not-a-digest"),
+                valid.replace("\"size\": ${zip.size}", "\"size\": ${MAX_PLUGIN_PACKAGE_BYTES + 1}"),
+                "<html>无效响应</html>",
+            )
+            for (response in invalid) {
+                body = response
+                val failure = assertIs<InstallOutcome.Failure>(fixture.service.install(asset, onProgress = noPrompt))
+                assertTrue(failure.code in setOf(InstallErrorCode.INVALID_PACKAGE, InstallErrorCode.HASH_MISMATCH,
+                    InstallErrorCode.UPDATE_TARGET_MISMATCH), failure.toString())
+            }
+            for (error in listOf(HttpStatusCode.NotFound, HttpStatusCode.Forbidden)) {
+                status = error
+                val failure = assertIs<InstallOutcome.Failure>(fixture.service.install(asset, onProgress = noPrompt))
+                assertEquals(InstallErrorCode.INVALID_PACKAGE, failure.code)
+            }
+            assertEquals(List(invalid.size + 2) { "$API/11" }, requests)
+            assertEquals(0, fixture.verifyCount)
+            assertTrue(fixture.store.all().isEmpty())
+        }
+    }
+
+    @Test
+    fun failedUpdateKeepsThePreviousPluginWhenBothDownloadRoutesFailVerification() = runBlocking {
+        val zip = zipBytes("1.1.0")
+        val requests = mutableListOf<String>()
+        val client = HttpClient(MockEngine { request ->
+            val url = request.url.toString()
+            requests += url
+            when (url) {
+                "$API/12" -> respond(releaseJson(12, "1.1.0", zip))
+                "$PROXY${downloadUrl("1.1.0")}" -> respond(zip.copyOf(zip.size - 1))
+                downloadUrl("1.1.0") -> respond(zip.copyOf().apply { this[lastIndex] = 1 })
+                else -> error("收到非预期请求 $url")
+            }
+        })
+        Fixture(client, proxySettings).use { fixture ->
+            val previous = fixture.installBoundRelease(zipBytes("1.0.0"))
+            val asset = fixture.asset("12", "1.1.0")
+            val candidate = ReleaseUpdateCandidate(assertNotNull(previous.releaseOrigin), asset.release, asset)
+            val state = PluginUpdateState(previous.pluginId, latestVersion = "1.1.0", releaseUpdate = candidate)
+            val failure = assertIs<InstallOutcome.Failure>(fixture.service.installUpdate(state, onProgress = trustDecision {
+                error("摘要不匹配时不能询问是否跳过")
+            }))
+            assertEquals(InstallErrorCode.HASH_MISMATCH, failure.code)
+            assertEquals(listOf("$API/12", "$PROXY${downloadUrl("1.1.0")}", downloadUrl("1.1.0")), requests)
+            assertEquals(listOf(previous), fixture.store.all())
+            assertTrue(File(previous.installPath, "main.js").isFile)
+            assertEquals(1, fixture.verifyCount)
+            assertTrue(fixture.cache.listFiles().orEmpty().isEmpty())
+        }
+    }
+
+    @Test
+    fun confirmsOnlyForThisAttemptWhenGitHubIsUnavailableAndStillChecksProxyDigest() = runBlocking {
+        val zip = zipBytes("1.0.0")
+        val proxy = "${PROXY}private-token/"
+        val requests = mutableListOf<String>()
+        var valid = false
+        val client = HttpClient(MockEngine { request ->
+            val url = request.url.toString()
+            requests += url
+            when (url) {
+                "$API/11" -> throw IOException("无法联网")
+                "$proxy$API/11" -> respond(releaseJson(11, "1.0.0", zip))
+                "$proxy${downloadUrl("1.0.0")}" -> respond(if (valid) zip else zip.copyOf().apply { this[lastIndex] = 1 })
+                else -> error("收到非预期请求 $url")
+            }
+        })
+        val settings = proxySettings.copy(githubPrefix = proxy, fallbackDirect = false)
+        Fixture(client, settings).use { fixture ->
+            val asset = fixture.asset()
+            val expected = ReleaseTrustWarning(asset, ReleaseTrustReason.PROXY_DIGEST, "https://proxy.example:443")
+            val warnings = mutableListOf<ReleaseTrustWarning>()
+            suspend fun attempt(accept: Boolean) = fixture.service.install(asset, onProgress = trustDecision {
+                warnings += it
+                fixture.settings = AcceleratorSettings()
+                accept
+            })
+            val silent = assertIs<InstallOutcome.Failure>(fixture.service.install(asset))
+            assertEquals(InstallErrorCode.VERIFY_FAILED, silent.code)
+            assertFailsWith<CancellationException> { attempt(false) }
+            assertEquals(listOf("$API/11", "$proxy$API/11", "$API/11", "$proxy$API/11"), requests)
+            fixture.settings = settings
+            assertEquals(InstallErrorCode.HASH_MISMATCH, assertIs<InstallOutcome.Failure>(attempt(true)).code)
+            assertEquals(0, fixture.verifyCount)
+            assertTrue(fixture.store.all().isEmpty())
+            fixture.settings = settings
+            valid = true
+            assertIs<InstallOutcome.Success>(attempt(true))
+            assertEquals(listOf(expected, expected, expected), warnings)
+            assertEquals(2, requests.count { it == "$proxy${downloadUrl("1.0.0")}" })
+            assertEquals(1, fixture.verifyCount)
+            assertTrue(fixture.cache.listFiles().orEmpty().isEmpty())
+        }
+    }
+
+    @Test
+    fun warnsWhenOnlyTheProxyCanReadTheReleaseAndItHasNoDigest() = runBlocking {
+        val zip = zipBytes("1.0.0")
+        val requests = mutableListOf<String>()
+        val client = HttpClient(MockEngine { request ->
+            val url = request.url.toString()
+            requests += url
+            when (url) {
+                "$API/11" -> respond("", HttpStatusCode.Forbidden, headersOf("X-RateLimit-Remaining", "0"))
+                "$PROXY$API/11" -> respond(releaseJson(11, "1.0.0", zip, null))
+                "$PROXY${downloadUrl("1.0.0")}" -> respond(zip)
+                else -> error("收到非预期请求 $url")
+            }
+        })
+        Fixture(client, proxySettings).use { fixture ->
+            val asset = fixture.asset()
+            val installed = fixture.service.install(asset, onProgress = trustDecision {
+                assertEquals(ReleaseTrustWarning(asset, ReleaseTrustReason.PROXY_DIGEST_MISSING, "https://proxy.example:443"), it)
+                assertEquals(listOf("$API/11", "$PROXY$API/11"), requests)
+                true
+            })
+            assertIs<InstallOutcome.Success>(installed)
+            assertEquals(3, requests.size)
+        }
+    }
+
+    @Test
+    fun requiresAnExplicitChoiceBeforeAnUnhashedDirectDownloadOnEitherPlatform() = runBlocking {
+        val zip = zipBytes("1.0.0")
+        for (platform in listOf("github", "gitee")) {
+            val details = if (platform == "github") "$API/11" else
+                "https://gitee.com/api/v5/repos/owner/repo/releases/11/attach_files?page=1&per_page=30"
+            val file = downloadUrl("1.0.0").replace("github.com", "$platform.com")
+            val requests = mutableListOf<String>()
+            val client = HttpClient(MockEngine { request ->
+                val url = request.url.toString()
+                requests += url
+                when (url) {
+                    details -> respond(if (platform == "github") releaseJson(11, "1.0.0", zip, null)
+                        else assetJson("1.0.0", null).replace("github.com", "gitee.com"))
+                    file -> respond(zip)
+                    else -> error("收到非预期请求 $url")
+                }
+            })
+            Fixture(client, if (platform == "github") AcceleratorSettings() else proxySettings).use { fixture ->
+                val repository = assertNotNull(fixture.service.parseRepository(platform, "owner/repo"))
+                val asset = fixture.asset().copy(release = ReleaseRef(repository, "11", "v1.0.0"))
+                val expected = ReleaseTrustWarning(asset, ReleaseTrustReason.OFFICIAL_DIGEST_MISSING, null)
+                assertFailsWith<CancellationException> {
+                    fixture.service.install(asset, onProgress = trustDecision { assertEquals(expected, it); false })
+                }
+                assertEquals(listOf(details), requests)
+                assertTrue(fixture.store.all().isEmpty())
+                val result = fixture.service.install(asset, onProgress = trustDecision { assertEquals(expected, it); true })
+                assertIs<InstallOutcome.Success>(result)
+                assertEquals(listOf(details, details, file), requests)
+            }
+        }
+    }
+
+    private fun trustDecision(decide: suspend (ReleaseTrustWarning) -> Boolean) = object : PluginInstallProgressListener {
+        override fun invoke(progress: PluginInstallProgress) = Unit
+        override val confirmReleaseTrust = decide
+    }
+
+    private class Fixture(client: HttpClient, var settings: AcceleratorSettings = AcceleratorSettings()) : AutoCloseable {
         private val root = Files.createTempDirectory("plugscape-release-test").toFile()
         private val dataDir = root.resolve("data")
         val cache = root.resolve("cache")
@@ -195,6 +395,9 @@ class ReleasePluginServiceTest {
         })
         val service = ReleasePluginService(installer, cache.absolutePath, { settings }, client)
         val repository = assertNotNull(service.parseRepository("github", "https://github.com/owner/repo"))
+
+        fun asset(id: String = "11", version: String = "1.0.0") =
+            ReleaseAssetRef(ReleaseRef(repository, id, "v$version"), "2", "my-plugin-v$version.zip")
 
         suspend fun installLegacy(zip: ByteArray): PluginVersionRecord =
             assertIs<InstallOutcome.Success>(
@@ -243,6 +446,7 @@ class ReleasePluginServiceTest {
     private companion object {
         const val PROXY = "https://proxy.example/"
         const val API = "https://api.github.com/repos/owner/repo/releases"
+        val proxySettings = AcceleratorSettings(githubEnabled = true, githubPrefix = PROXY)
 
         fun releaseListUrl() = "$API?page=1&per_page=30"
 
@@ -251,14 +455,19 @@ class ReleasePluginServiceTest {
         fun downloadUrl(version: String) =
             "https://github.com/owner/repo/releases/download/v$version/my-plugin-v$version.zip"
 
-        fun assetJson(version: String, sha256: String) = """
+        fun releaseJson(id: Int, version: String, zip: ByteArray, sha256: String? = zip.toByteString().sha256().hex()) = """
+            {"id":$id,"tag_name":"v$version","draft":false,"assets":${assetJson(version, sha256, zip.size)}}
+        """.trimIndent()
+
+        fun assetJson(version: String, sha256: String?, size: Int? = null) = """
             [
               {
                 "id": 2,
                 "name": "my-plugin-v$version.zip",
                 "state": "uploaded",
                 "browser_download_url": "${downloadUrl(version)}",
-                "digest": "sha256:$sha256"
+                "size": $size,
+                "digest": ${sha256?.let { "\"sha256:$it\"" } ?: "null"}
               }
             ]
         """.trimIndent()

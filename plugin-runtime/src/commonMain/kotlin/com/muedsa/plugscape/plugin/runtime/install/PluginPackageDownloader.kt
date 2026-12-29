@@ -40,15 +40,19 @@ class PluginPackageDownloader(
         onProgress: PluginInstallProgressListener = {},
     ): PackageDownloadResult = download(url, targetPath, DownloadKind.GITHUB_DOWNLOAD, onProgress, verify = null)
 
-    /** 在移动临时文件前校验 ZIP 和平台给出的原始文件摘要，校验失败仍可按代理设置直连重试。 */
+    /** 代理下载和直连重试必须使用同一份预期大小和摘要，失败的临时文件不交给解包器。 */
     internal suspend fun downloadZip(
         url: String,
         targetPath: String,
         kind: DownloadKind,
         expectedSha256: String?,
+        expectedSize: Long?,
         onProgress: PluginInstallProgressListener = {},
-    ): PackageDownloadResult = download(url, targetPath, kind, onProgress) { file, _ ->
+    ): PackageDownloadResult = download(url, targetPath, kind, onProgress) { file, bytes ->
         onProgress(PluginInstallProgress.PreparingPackage)
+        if (expectedSize != null && bytes != expectedSize) {
+            throw InstallException(InstallErrorCode.HASH_MISMATCH, "发布附件大小与平台记录不符")
+        }
         val isZip = fileSystem.read(file) { request(4) && readInt() in ZIP_SIGNATURES }
         if (!isZip) throw InstallException(InstallErrorCode.INVALID_PACKAGE, "下载内容不是 ZIP 附件")
         if (expectedSha256 != null && !fileSystem.packageSha256(file).equals(expectedSha256, ignoreCase = true)) {
@@ -68,7 +72,10 @@ class PluginPackageDownloader(
         if (first is PackageDownloadResult.Success) return first
         if (resolved.fallback != null) {
             val second = attempt(resolved.fallback, targetPath, onProgress, verify)
-            if (second is PackageDownloadResult.Success) return second
+            // 若先遇到代理网络错误，随后直连拿到了不匹配的包，应明确报告完整性校验失败。
+            if (second is PackageDownloadResult.Success ||
+                (second is PackageDownloadResult.Failure && second.code == InstallErrorCode.HASH_MISMATCH)
+            ) return second
         }
         return first
     }

@@ -3,6 +3,11 @@ package com.muedsa.plugscape.ui.screens.sources
 import com.muedsa.plugscape.core.InstalledPlugin
 import com.muedsa.plugscape.core.PluginInstallProgress
 import com.muedsa.plugscape.core.PluginReplacement
+import com.muedsa.plugscape.core.ReleaseAssetRef
+import com.muedsa.plugscape.core.ReleaseRef
+import com.muedsa.plugscape.core.ReleaseRepositoryRef
+import com.muedsa.plugscape.core.ReleaseTrustReason
+import com.muedsa.plugscape.core.ReleaseTrustWarning
 import com.muedsa.plugscape.plugin.api.PluginManifest
 import com.muedsa.plugscape.plugin.api.PluginPermission
 import kotlin.test.Test
@@ -47,26 +52,53 @@ class PluginInstallAttemptTest {
         val retry = PluginInstallAttempt(PluginInstallProgress.ReadingZip, install)
         withTimeout(5_000) {
             val cancelled = launch { first.run() }
-            first.replacement.first { it == change }
+            val initialPrompt = assertNotNull(first.prompt.first { it?.warning == change })
             assertEquals(PluginInstallProgress.PreparingPackage, first.progress.value)
-            first.decideReplacement(false)
-            first.decideReplacement(true)
+            initialPrompt.decide(false)
+            initialPrompt.decide(true)
             cancelled.join()
             assertTrue(cancelled.isCancelled)
-            assertNull(first.replacement.value)
+            assertNull(first.prompt.value)
             assertNull(first.result)
 
             val accepted = launch { retry.run() }
-            retry.replacement.first { it == change }
-            first.decideReplacement(true)
+            val retryPrompt = assertNotNull(retry.prompt.first { it?.warning == change })
+            initialPrompt.decide(true)
             assertNull(retry.result)
-            retry.decideReplacement(true)
+            retryPrompt.decide(true)
             accepted.join()
-            assertNull(retry.replacement.value)
+            assertNull(retry.prompt.value)
             assertEquals(installed, retry.result?.getOrThrow())
             assertEquals(PluginInstallProgress.ActivatingPlugin, retry.progress.value)
         }
         Unit
+    }
+
+    @Test
+    fun trustingTheDownloadCannotApproveReplacingAnInstalledSource() = runBlocking {
+        val repo = ReleaseRepositoryRef("github", "example/source", change.incomingSource)
+        val warning = ReleaseTrustWarning(
+            ReleaseAssetRef(ReleaseRef(repo, "1", "v1.1.0"), "4", "plugin.zip"),
+            ReleaseTrustReason.PROXY_DIGEST, "https://proxy.example:443",
+        )
+        val attempt = PluginInstallAttempt(PluginInstallProgress.ResolvingPackage) { progress ->
+            assertTrue(assertNotNull(progress.confirmReleaseTrust)(warning))
+            progress(PluginInstallProgress.PreparingPackage)
+            if (!assertNotNull(progress.confirmReplacement)(change)) throw CancellationException("取消替换")
+            error("仅同意下载，不能替换插件")
+        }
+        withTimeout(5_000) {
+            val task = launch { attempt.run() }
+            val download = assertNotNull(attempt.prompt.first { it?.warning == warning })
+            download.decide(true)
+            val replacement = assertNotNull(attempt.prompt.first { it?.warning == change })
+            download.decide(true)
+            replacement.decide(false)
+            task.join()
+            assertTrue(task.isCancelled)
+        }
+        assertNull(attempt.prompt.value)
+        assertNull(attempt.result)
     }
 
     @Test
@@ -77,10 +109,10 @@ class PluginInstallAttemptTest {
         }
         withTimeout(5_000) {
             val task = launch { attempt.run() }
-            attempt.replacement.first { it != null }
+            attempt.prompt.first { it?.warning == change }
             task.cancelAndJoin()
         }
-        assertNull(attempt.replacement.value)
+        assertNull(attempt.prompt.value)
         assertNull(attempt.result)
     }
 

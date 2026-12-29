@@ -9,6 +9,9 @@ import com.muedsa.plugscape.core.ReleasePage
 import com.muedsa.plugscape.core.ReleaseProviderInfo
 import com.muedsa.plugscape.core.ReleaseRef
 import com.muedsa.plugscape.core.ReleaseRepositoryRef
+import com.muedsa.plugscape.core.ReleaseTrustReason
+import com.muedsa.plugscape.core.ReleaseTrustWarning
+import com.muedsa.plugscape.core.httpOriginForLog
 import com.muedsa.plugscape.core.logFailure
 import com.muedsa.plugscape.plugin.runtime.AcceleratorSettings
 import com.muedsa.plugscape.plugin.runtime.DownloadKind
@@ -103,11 +106,17 @@ class ReleasePluginService(
         val zip = temporaryInstallPath(cacheDir, "release", ".zip")
         try {
             onProgress(PluginInstallProgress.ResolvingPackage)
-            val download = provider(asset.release.repository).listAssets(asset.release)
-                .singleOrNull { it.asset.ref == asset }
-                ?: throw InstallException(InstallErrorCode.INVALID_PACKAGE, "发布附件已变更，请重新查询后选择")
-            val downloader = PluginPackageDownloader(client, DownloadUrlResolver(settings()), fileSystem)
-            val result = downloader.downloadZip(download.url, zip.toString(), download.kind, download.sha256, onProgress)
+            // 核对和下载共用这次安装的代理配置。用户确认时即使修改设置，也不能改用另一台代理。
+            val resolver = DownloadUrlResolver(settings())
+            val download = provider(asset.release.repository).resolveAsset(asset, expectedUpdate != null, resolver)
+            val sha256 = download.expectedSha256()
+            val size = download.asset.size
+            if (size != null && size !in 1..MAX_PLUGIN_PACKAGE_BYTES) {
+                throw InstallException(InstallErrorCode.INVALID_PACKAGE, "发布附件大小无效或超过 32 MiB")
+            }
+            confirmDownloadIfNeeded(download, sha256, resolver, onProgress)
+            val downloader = PluginPackageDownloader(client, resolver, fileSystem)
+            val result = downloader.downloadZip(download.url, zip.toString(), download.kind, sha256, size, onProgress)
             when (result) {
                 is PackageDownloadResult.Failure -> InstallOutcome.Failure(result.code, result.message)
                 is PackageDownloadResult.Success -> installer.installZip(
@@ -130,6 +139,29 @@ class ReleasePluginService(
             runCatching { fileSystem.delete(zip, mustExist = false) }
                 .onFailure { logFailure("PluginRelease", it) { "清理发布附件临时文件失败" } }
         }
+    }
+
+    /** 只允许本次交互确认。缺少确认能力时不自动信任代理，也不把本次决定写入更新记录。 */
+    private suspend fun confirmDownloadIfNeeded(
+        download: ReleaseAssetDownload,
+        sha256: String?,
+        resolver: DownloadUrlResolver,
+        onProgress: PluginInstallProgressListener,
+    ) {
+        if (sha256 != null && !download.metadataFromProxy) return
+        val confirm = onProgress.confirmReleaseTrust
+            ?: throw InstallException(InstallErrorCode.VERIFY_FAILED, "无法取得官方 SHA-256，请在安装界面确认附件来源")
+        val route = resolver.resolve(download.url, download.kind)
+        val warning = ReleaseTrustWarning(
+            asset = download.asset.ref,
+            reason = when {
+                !download.metadataFromProxy -> ReleaseTrustReason.OFFICIAL_DIGEST_MISSING
+                sha256 != null -> ReleaseTrustReason.PROXY_DIGEST
+                else -> ReleaseTrustReason.PROXY_DIGEST_MISSING
+            },
+            proxyOrigin = if (route.accelerated) httpOriginForLog(route.primary) else null,
+        )
+        if (!confirm(warning)) throw CancellationException("用户取消下载发布附件")
     }
 
     private fun provider(repository: ReleaseRepositoryRef): ReleaseProvider =

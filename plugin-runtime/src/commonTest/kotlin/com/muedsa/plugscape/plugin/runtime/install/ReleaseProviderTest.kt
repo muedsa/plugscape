@@ -6,13 +6,17 @@ import com.muedsa.plugscape.core.ReleaseRef
 import com.muedsa.plugscape.core.ReleaseRepositoryRef
 import com.muedsa.plugscape.plugin.runtime.AcceleratorSettings
 import com.muedsa.plugscape.plugin.runtime.DownloadKind
+import com.muedsa.plugscape.plugin.runtime.DownloadUrlResolver
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -113,6 +117,78 @@ class ReleaseProviderTest {
             assertNull(provider.parseRepository("https://github.com/owner/repo/releases"))
             assertNull(provider.parseRepository("owner/.."))
             assertNull(provider.parseRepository("https://user@github.com/owner/repo"))
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun verifiesEscapedTagAndFileNameButOnlyAllowsManualSelectionOfAPreRelease() = runTest {
+        val url = "https://github.com/Owner/Repo/releases/download/test%2Fv1.0.0/plugin+%E6%B5%8B%E8%AF%95.zip"
+        val client = HttpClient(MockEngine { request ->
+            assertEquals("https://api.github.com/repos/owner/repo/releases/9", request.url.toString())
+            respond(
+                """
+                {
+                  "id": 9, "tag_name": "test/v1.0.0", "prerelease": true,
+                  "assets": [{
+                    "id": 5, "state": "uploaded", "name": "plugin+测试.zip",
+                    "browser_download_url": "$url", "digest": "SHA256:${"A".repeat(64)}"
+                  }]
+                }
+                """.trimIndent(),
+            )
+        })
+        try {
+            val provider = provider("github", "github.com", "https://api.github.com/repos", "assets", client)
+            val repo = assertNotNull(provider.parseRepository("owner/repo"))
+            val asset = ReleaseAssetRef(ReleaseRef(repo, "9", "test/v1.0.0"), "5", "plugin+测试.zip")
+            val resolver = DownloadUrlResolver(AcceleratorSettings(githubEnabled = true))
+            val manual = provider.resolveAsset(asset, updating = false, resolver)
+            assertEquals(url, manual.url)
+            assertEquals("A".repeat(64), manual.expectedSha256())
+            assertFalse(manual.metadataFromProxy)
+            val failure = assertFailsWith<InstallException> { provider.resolveAsset(asset, updating = true, resolver) }
+            assertEquals(InstallErrorCode.UPDATE_TARGET_MISMATCH, failure.code)
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun redirectOrCancellationCannotTurnIntoProxyAuthorization() = runTest {
+        val endpoint = "https://api.github.com/repos/owner/repo/releases/9"
+        val redirected = "https://another.example/releases/9"
+        val requests = mutableListOf<String>()
+        var cancel = false
+        val client = HttpClient(MockEngine { request ->
+            val url = request.url.toString()
+            requests += url
+            if (cancel) throw CancellationException("取消安装")
+            if (url == endpoint) {
+                respond("", HttpStatusCode.Found, headersOf("Location", redirected))
+            } else {
+                respond("""{"id":9,"tag_name":"v1.0.0","assets":[]}""")
+            }
+        })
+        try {
+            val provider = provider("github", "github.com", "https://api.github.com/repos", "assets", client)
+            val repo = assertNotNull(provider.parseRepository("owner/repo"))
+            val ref = ReleaseRef(repo, "9", "v1.0.0")
+            val asset = ReleaseAssetRef(ref, "5", "plugin.zip")
+            val resolver = DownloadUrlResolver(AcceleratorSettings(githubEnabled = true))
+            val wrongRepo = repo.copy(webUrl = "https://github.com/owner/another")
+            assertFailsWith<InstallException> {
+                provider.resolveAsset(asset.copy(release = ref.copy(repository = wrongRepo)), false, resolver)
+            }
+            assertTrue(requests.isEmpty())
+            val failure = assertFailsWith<InstallException> { provider.resolveAsset(asset, false, resolver) }
+            assertEquals(InstallErrorCode.INVALID_PACKAGE, failure.code)
+            assertTrue(failure.message.orEmpty().contains("重定向"))
+            assertEquals(listOf(endpoint, redirected), requests)
+            cancel = true
+            assertFailsWith<CancellationException> { provider.resolveAsset(asset, false, resolver) }
+            assertEquals(listOf(endpoint, redirected, endpoint), requests)
         } finally {
             client.close()
         }
