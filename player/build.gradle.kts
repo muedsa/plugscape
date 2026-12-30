@@ -26,7 +26,11 @@ kotlin {
     }
     android {
         namespace = "com.muedsa.plugscape.player"
-        compileSdk = libs.versions.android.compileSdk.get().toInt()
+        compileSdk {
+            version = release(libs.versions.android.compileSdk.get().toInt()) {
+                minorApiLevel = libs.versions.android.compileSdkMinor.get().toInt()
+            }
+        }
         minSdk = libs.versions.android.minSdk.get().toInt()
         compilerOptions {
             jvmTarget = JvmTarget.JVM_11
@@ -38,9 +42,9 @@ kotlin {
             api(project(":plugin-api"))
             implementation(project(":core"))
             implementation(libs.kotlinx.coroutines.core)
-            implementation(compose.runtime)
-            implementation(compose.ui)
-            implementation(compose.foundation)
+            implementation(libs.compose.runtime)
+            implementation(libs.compose.ui)
+            implementation(libs.compose.foundation)
         }
         androidMain.dependencies {
             implementation(libs.androidx.activity.compose)
@@ -61,7 +65,6 @@ kotlin {
                 runtimeOnly("org.jogamp.jogl:jogl-all:$jogampVersion:$openGlNatives")
                 runtimeOnly("org.jogamp.gluegen:gluegen-rt:$jogampVersion:$openGlNatives")
             }
-            implementation(compose.desktop.currentOs)
         }
         commonTest.dependencies {
             implementation(libs.kotlin.test)

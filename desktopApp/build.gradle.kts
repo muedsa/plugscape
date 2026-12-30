@@ -31,7 +31,9 @@ dependencies {
     implementation(libs.jna.platform)
     implementation(libs.kermit)
 
-    implementation(compose.desktop.currentOs)
+    // Compose 1.13 的桌面 UI 已包含各平台运行库，打包时由插件筛出当前平台的原生文件。
+    implementation(libs.compose.runtime)
+    implementation(libs.compose.ui)
     implementation(libs.kotlinx.coroutines.swing)
 
     implementation(libs.compose.components.resources)

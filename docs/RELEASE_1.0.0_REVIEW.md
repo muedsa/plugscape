@@ -186,7 +186,9 @@
 
 **原问题。** [README](../README.md#从源码运行) 记录的 pnpm 版本与[根 package.json](../package.json) 不一致。之前推荐的 vibe-js 提交 `6a94e08` 缺少当前 [PluginSession][session] 使用的 `ModuleTimingCollector`。
 
-**已验证。** 构建说明统一使用 pnpm `12.29.0`。应用默认保留 GitHub Packages 的 `0.0.0-SNAPSHOT`。需要本地联调时，可使用 [vibe-js `87936bb`](https://github.com/muedsa/vibe-js/tree/87936bb2d701043a3239e481a6befef6e0097f90) 和 Android SDK Platform 36。Plugscape 的 Android 构建环境与 CI 一致，使用 Platform 37.0 与 Build Tools 36.0.0。
+**当前构建环境。** 使用 JDK 21、Node.js 24 和[根 package.json](../package.json) 指定的 pnpm `12.31.0`。Plugscape 与 [Android CI](../.github/workflows/android.yml) 均使用 Android SDK Platform 37.2 和 Build Tools 36.0.0。Compose 1.13 和 Coil 3.7 要求编译平台至少为 37.1，升级后仍保持 `minSdk = 24` 和 `targetSdk = 37`。
+
+应用默认使用 GitHub Packages 的 `0.0.0-SNAPSHOT`。需要本地联调时，可使用 [vibe-js `87936bb`](https://github.com/muedsa/vibe-js/tree/87936bb2d701043a3239e481a6befef6e0097f90) 和 Android SDK Platform 36。
 
 - [x] 分别干净检出两个项目，将引擎的 Kotlin Multiplatform 元数据、JVM JAR 和 Android AAR 发布到隔离的临时 Maven 仓库。未写入用户的本地 Maven 仓库。
 - [x] 在 Plugscape `3b58f2a` 启用 `-PuseLocalVibeJs=true`。核对 Gradle 实际解析的 `core`、`host` 两个平台共四份制品，来源均为 `MavenLocal`，SHA-256 与临时仓库对应文件一致。tdanmaku 仍按项目配置限定来源。
@@ -268,6 +270,7 @@
 | 09 自定义页面关闭 | Kotlin 516 项、TypeScript 112 项通过，Android Debug 构建和桌面端编译成功。63 段 TypeScript 示例通过类型检查，17 个文档用例和 3 个额外的认证用例通过 | 使用本地 Simple 插件包和桌面 Compose 导航测试。验证码、扫码和账号密码登录均用模拟数据，未在 Android 真机验证返回键 |
 | 13 桌面历史日志 | Kotlin 524 项通过，包含 7 个日志文件用例和 1 个新增的设置页交互用例。Android Debug APK 和 Windows Release 分发目录构建成功 | 使用分发目录中的 JAR 和两个独立 JVM 验证并行写入、轮转和退出后清理。另验证 Windows 目录联接点、只读文件及恢复权限后的重试。全部使用临时目录，未在 Linux 或 macOS 实测 |
 | 16 桌面应用层 | Kotlin 543 项全部通过，新增 17 个桌面应用用例和 2 个共享更新服务用例。Android Debug APK 和 Windows Release 分发目录构建成功。使用分发包中的 JAR 核对版本为 `1.0.0`，验证 Windows 只读设置文件替换失败后原字节不变、无临时文件残留，解除只读后保存成功 | Windows 本地执行，使用临时目录、模拟系统环境及进程。未启动真实安装器或文件管理器，未在 Linux 或 macOS 上实测。实际 MSI 安装与升级仍列入候选版本验收 |
+| 14 构建环境升级 | Gradle 9.9.4、AGP 9.5.3、Kotlin 2.5.0、Compose 和 Material 3 1.13.0。550 项 Kotlin 测试全部通过，Debug Lint 0 个错误、4 条警告。Debug APK 及其原生库通过 16 KB 对齐检查。Windows 分发目录和 Release MSI 构建成功 | Windows 本地使用 Android SDK Platform 37.2、WiX 3.14 和独立临时目录。离屏渲染确认三类控件保留双层焦点环。未安装 MSI，未验证 Android 真机、Linux 或 macOS |
 
 本地复现记录位于 `build/review-tests/` 下的 `v1-898d175/`、`installation-01/`、`plugin-runtime-02/`、`player-03/`、`manual-release-04/`、`live-reconnect-05/`、`relay-06/`、`desktop-settings-07/`、`manifest-08/`、`page-close-09/`、`backup-10/`、`release-11/`、`desktop-logs-13/`、`docs-14/` 和 `desktop-application-16/`。这些文件未纳入 Git，清理构建目录后可能不再保留。
 

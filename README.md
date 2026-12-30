@@ -116,13 +116,13 @@ Android 可使用 Logcat 搜索 `Plugscape/Plugin`。遇到内容加载慢或失
 
 | 环境 | 用途 |
 | --- | --- |
-| JDK 21 | Gradle Wrapper 和 Kotlin 构建。Gradle Daemon 工具链配置为 Azul 21 |
-| Node.js 24、pnpm 12.29.0 | 构建 SDK、测试工具和示例插件。以[根 package.json](package.json) 的 `packageManager` 为准 |
-| Android SDK Platform 37.0、Build Tools 36.0.0 | 与 [Android CI](.github/workflows/android.yml) 一致。手机与 TV 共用 APK，最低支持 Android 7.0（API 24） |
+| JDK 21 | 使用仓库自带的 [Gradle Wrapper](gradle/wrapper/gradle-wrapper.properties) 构建。Gradle Daemon 工具链配置为 Azul 21 |
+| Node.js 24、pnpm 12.31.0 | 构建 SDK、测试工具和示例插件。以[根 package.json](package.json) 的 `packageManager` 为准 |
+| Android SDK Platform 37.2、Build Tools 36.0.0 | 与 [Android CI](.github/workflows/android.yml) 一致。手机与 TV 共用 APK，最低支持 Android 7.0（API 24） |
 | libmpv | 桌面播放依赖。 [各平台安装方法](#桌面端播放依赖) |
 | libheif | 桌面端显示 HEIC 图片时使用。 [各平台安装方法](#heic-封面和背景图) |
 
-可以通过 Android Studio 的 SDK Manager 安装 Android SDK。用 `ANDROID_HOME` 指定 SDK 目录，或在仓库根目录的本地 `local.properties` 中设置 `sdk.dir`。
+在 Android Studio 的 SDK Manager 中勾选 **Show Package Details** 并安装 Android SDK Platform 37.2。仅安装 37.0 会导致 Compose 和 Coil 的依赖检查失败。用 `ANDROID_HOME` 指定 SDK 目录，或在仓库根目录的本地 `local.properties` 中设置 `sdk.dir`。
 
 ### 构建 SDK 与示例
 
@@ -209,10 +209,11 @@ bash ./gradlew :androidApp:assembleDebug
 
 调试 APK 位于 `androidApp/build/outputs/apk/debug/`，文件名为 `plugscape-<版本号>-debug.apk`。调试密钥由 Android Gradle Plugin 管理。构建 Release 时，在仓库根目录的 `keystore.properties` 中填写 `muedsa.signingConfig.` 前缀下的 `storeFile`、`storePassword`、`keyAlias` 和 `keyPassword`。`storeFile` 的相对路径以 `androidApp/` 为基准。
 
-Windows 可用以下命令生成 x64 桌面分发目录。Gradle 自动从仓库内的原生库归档准备视频播放和 HEIC 图片解码所需的 DLL 及许可文件。首次下载 WiX 时使用该参数关闭 Gradle 配置缓存。
+在 Windows x64 上，按需生成桌面分发目录或 Release MSI。Gradle 自动从仓库内的原生库归档准备视频播放和 HEIC 图片解码所需的 DLL 及许可文件。首次下载 WiX 时用 `--no-configuration-cache` 关闭 Gradle 配置缓存。
 
 ~~~powershell
 .\gradlew.bat :desktopApp:createDistributable --no-configuration-cache
+.\gradlew.bat :desktopApp:packageReleaseMsi --no-configuration-cache
 ~~~
 
 在 Linux x64 上可以构建与 CI 相同的 Release 应用目录。打包 DEB 还需要 `dpkg` 和 `fakeroot`。产物分别位于 `desktopApp/build/compose/binaries/main-release/` 下的 `app/Plugscape/` 和 `deb/`。

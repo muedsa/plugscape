@@ -63,7 +63,7 @@ fun PlugscapeTheme(
             )
             // 焦点环使用组件内部的绘制边界和形状，避开最小交互区域扩展出的留白。
             CompositionLocalProvider(
-                LocalRippleThemeConfiguration provides RippleDefaults.InsetFocusRingRippleThemeConfiguration,
+                LocalRippleThemeConfiguration provides RippleDefaults.InsetFocusRingThemeConfiguration,
                 LocalRippleConfiguration provides focusRingConfig,
                 content = content,
             )
