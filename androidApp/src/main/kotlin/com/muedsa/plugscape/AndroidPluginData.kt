@@ -17,6 +17,8 @@ internal val androidPluginDataProtection = AesGcmPluginDataProtection { credenti
 internal fun androidPluginData(context: Context): PluginDataStores = PluginDataStores.persistent(
     dataDir = context.noBackupFilesDir.absolutePath,
     secretProtection = androidPluginDataProtection,
+    // 保持已有手动匹配记录的路径，插件凭据仍只写入 noBackupFilesDir。
+    hostDataDir = context.filesDir.absolutePath,
 )
 
 private val credentialKey: SecretKey by lazy {

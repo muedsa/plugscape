@@ -144,9 +144,9 @@ class MainActivity : ComponentActivity() {
             releaseChecker = ReleaseUpdateChecker(releases),
             npmChecker = NpmUpdateChecker(npmRegistry),
         )
-        val dandanplay = DandanplayService.persistent(filesDir.absolutePath)
         val data = androidPluginData(this)
-        val uninstaller = PluginUninstaller(manager, data, coordinator, dandanplay)
+        val dandanplay = DandanplayService.create(data)
+        val uninstaller = PluginUninstaller(manager, data, coordinator)
 
         setContent {
             DisposableEffect(releases, dandanplay) {

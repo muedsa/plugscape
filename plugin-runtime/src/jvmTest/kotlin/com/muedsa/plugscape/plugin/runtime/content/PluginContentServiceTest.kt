@@ -117,7 +117,7 @@ class PluginContentServiceTest {
             }),
             bindings = data.storage,
             baseUrl = "https://proxy.example.test",
-            proxyToken = "test-proxy-token",
+            proxyHeaders = mapOf("X-Proxy-Token" to "test-proxy-token"),
         )
         val service = PluginContentService(manager, data = data, dandanplayGateway = proxy)
         try {

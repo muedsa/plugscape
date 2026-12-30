@@ -164,6 +164,33 @@ git checkout --detach 87936bb2d701043a3239e481a6befef6e0097f90
 
 省略 `-PuseLocalVibeJs=true` 时仍从 GitHub Packages 获取 `0.0.0-SNAPSHOT`，参考提交不会锁定远端版本。tdanmaku 及其平台模块始终从指定的 GitHub Packages 仓库获取，首次下载仍需读取权限。 [弹幕依赖的来源与构建](docs/DESIGN.md#弹幕依赖的来源与构建)
 
+### 构建时配置弹弹play代理（可选）
+
+Android 手机、TV 和桌面端共用以下两个构建变量。都留空时，App 关闭弹弹play自动查询和手动匹配，插件自带的静态弹幕、实时弹幕和视频播放仍可使用。只提供其中一项时构建会报错。
+
+| 环境变量或 GitHub Actions Secret | 内容 |
+| --- | --- |
+| `PLUGSCAPE_DANDANPLAY_BASE_URL` | HTTPS 代理基础地址，例如 `https://proxy.example.com/dandanplay`。允许路径前缀，不含账号、查询参数、片段或末尾的 `/api/v2`。 |
+| `PLUGSCAPE_DANDANPLAY_HEADERS` | 请求头的 JSON 对象，例如 `{"X-Proxy-Token":"replace-me","X-Client":"Plugscape"}`。值使用可打印的 ASCII 字符，无需请求头时填 `{}`。 |
+
+本地构建可在同一个 PowerShell 会话中设置变量。以下示例通过隐藏输入读取令牌，避免将它写入命令历史。请先替换示例地址，再运行所需的 Gradle 任务。
+
+~~~powershell
+$env:PLUGSCAPE_DANDANPLAY_BASE_URL = 'https://proxy.example.com/dandanplay'
+$token = Read-Host 'X-Proxy-Token' -AsSecureString
+$env:PLUGSCAPE_DANDANPLAY_HEADERS = @{
+    'X-Proxy-Token' = [System.Net.NetworkCredential]::new('', $token).Password
+    'X-Client' = 'Plugscape'
+} | ConvertTo-Json -Compress
+.\gradlew.bat --no-build-cache :androidApp:assembleDebug
+~~~
+
+GitHub 仓库在 **Settings → Secrets and variables → Actions → New repository secret** 中分别添加两个同名 Secret。请求头直接填 JSON 对象，外层不用加引号。[Android CI](.github/workflows/android.yml) 和[桌面 CI](.github/workflows/desktop.yml) 仅在 `main` 分支的 Gradle 构建步骤注入，包括 Android Debug APK 和桌面安装包。其他分支默认关闭，SDK 发布工作流不读取这两项。
+
+Gradle 在 `plugin-runtime/build/generated/dandanplay/` 生成宿主配置。App 运行时无需环境变量，配置的请求头仅发给代理首跳，下载重定向不会转发。更改变量后须重新构建和分发应用。本地可关闭当前 PowerShell 会话以清除临时变量。
+
+**凭据安全**　生成的源码和安装包中都可以读取配置。请仅使用可撤销、有限额的客户端令牌，将上游私钥留在服务端。曾提交到 Git 的旧令牌应在代理端轮换，删除当前代码中的值无法清除 Git 历史。
+
 ### 启动或构建应用
 
 #### Windows PowerShell

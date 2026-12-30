@@ -21,6 +21,25 @@ import kotlin.test.assertNull
 
 class DandanplayServiceTest {
     private val proxyToken = "test-proxy-token"
+    private val proxyHeaders = mapOf("X-Proxy-Token" to proxyToken, "Authorization" to "Bearer test-only")
+
+    @Test
+    fun withoutProxyConfigurationTheServiceIsDisabled() {
+        // 测试显式传入空配置，避免依赖构建机是否提供了真实凭据。
+        assertNull(DandanplayService.create(MemoryPluginDataStore(), "", emptyMap()))
+    }
+
+    @Test
+    fun proxyWithoutHeadersDoesNotSendDefaultCredentials() = runTest {
+        val engine = MockEngine { request ->
+            assertNull(request.headers["X-Proxy-Token"])
+            assertNull(request.headers[HttpHeaders.Authorization])
+            respond("""{"animes":[]}""")
+        }
+        service(engine, headers = emptyMap()).use { service ->
+            assertEquals(emptyList(), service.search(DanmakuMatch("测试")).works)
+        }
+    }
 
     @Test
     fun searchesAnimeByDefaultAndLoadsTmdbSeasonsSeparately() = runTest {
@@ -28,6 +47,7 @@ class DandanplayServiceTest {
         val engine = MockEngine { request ->
             assertEquals("proxy.example.test", request.url.host)
             assertEquals(proxyToken, request.headers["X-Proxy-Token"])
+            assertEquals("Bearer test-only", request.headers[HttpHeaders.Authorization])
             paths += request.url.encodedPath
             when (request.url.encodedPath) {
                 "/api/v2/search/episodes" -> {
@@ -184,6 +204,7 @@ class DandanplayServiceTest {
             assertNull(request.headers["X-Signature"])
             if (request.url.host == "proxy.example.test") {
                 assertEquals(proxyToken, request.headers["X-Proxy-Token"])
+                assertEquals("Bearer test-only", request.headers[HttpHeaders.Authorization])
                 assertEquals("/dandanplay/api/v2/comment/123", request.url.encodedPath)
                 assertEquals("true", request.url.parameters["withRelated"])
                 assertEquals("1", request.url.parameters["chConvert"])
@@ -191,6 +212,7 @@ class DandanplayServiceTest {
             } else {
                 assertEquals("cdn.example.test", request.url.host)
                 assertNull(request.headers["X-Proxy-Token"])
+                assertNull(request.headers[HttpHeaders.Authorization])
                 assertEquals("/123", request.url.encodedPath)
                 respond("""{"count":2,"comments":[{"cid":42,"p":"12.345,4,255,1","m":"测试弹幕"},{"cid":43,"p":"NaN,1,255,1","m":"无效时间"}]}""")
             }
@@ -204,6 +226,27 @@ class DandanplayServiceTest {
             assertEquals("测试弹幕", comment.text)
             assertEquals(listOf(comment), service.comments(123))
             assertEquals(2, requests)
+        }
+    }
+
+    @Test
+    fun repeatedRedirectsNeverReuseConfiguredHeadersEvenOnTheSameOrigin() = runTest {
+        var requests = 0
+        val engine = MockEngine { request ->
+            val hop = requests++
+            for ((name, value) in proxyHeaders) {
+                assertEquals(if (hop == 0) value else null, request.headers[name])
+            }
+            when (hop) {
+                0 -> respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "https://proxy.example.test/link"))
+                1 -> respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "https://cdn.example.test/file"))
+                2 -> respond("""{"count":0,"comments":[]}""")
+                else -> error("意外的重定向请求")
+            }
+        }
+        service(engine).use { service ->
+            assertEquals(emptyList(), service.comments(42))
+            assertEquals(3, requests)
         }
     }
 
@@ -234,11 +277,15 @@ class DandanplayServiceTest {
         }
     }
 
-    private fun service(engine: MockEngine, baseUrl: String = "https://proxy.example.test"): DandanplayService = DandanplayService(
+    private fun service(
+        engine: MockEngine,
+        baseUrl: String = "https://proxy.example.test",
+        headers: Map<String, String> = proxyHeaders,
+    ): DandanplayService = DandanplayService(
         http = HttpClient(engine) { followRedirects = false },
         bindings = MemoryPluginDataStore(),
         baseUrl = baseUrl,
-        proxyToken = proxyToken,
+        proxyHeaders = headers,
         nowSeconds = { 1_735_689_600L },
     )
 }

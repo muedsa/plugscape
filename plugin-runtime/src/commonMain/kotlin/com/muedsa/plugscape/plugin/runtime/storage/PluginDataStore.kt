@@ -21,28 +21,36 @@ interface PluginDataStore {
     suspend fun clear(pluginId: String) = update(pluginId) { emptyMap() }
 }
 
-/** 普通键值、表单设置、凭据和 HTTP Cookie 各用独立命名空间。 */
+/** 插件状态和宿主的手动弹幕匹配记录各用独立命名空间，绑定记录不向插件开放。 */
 class PluginDataStores(
     val storage: PluginDataStore = MemoryPluginDataStore(),
     val settings: PluginDataStore = MemoryPluginDataStore(),
     val secrets: PluginDataStore = MemoryPluginDataStore(),
     internal val cookies: PluginDataStore = MemoryPluginDataStore(),
+    internal val dandanplayBindings: PluginDataStore = MemoryPluginDataStore(),
 ) {
     internal suspend fun clear(pluginId: String) {
         storage.clear(pluginId)
         settings.clear(pluginId)
         secrets.clear(pluginId)
         cookies.clear(pluginId)
+        // 当前构建可能没有配置代理，也要清理此前版本持久化的手动匹配。
+        dandanplayBindings.clear(pluginId)
     }
 
     companion object {
-        fun persistent(dataDir: String, secretProtection: PluginDataProtection): PluginDataStores {
+        fun persistent(
+            dataDir: String,
+            secretProtection: PluginDataProtection,
+            hostDataDir: String = dataDir,
+        ): PluginDataStores {
             val directory = dataDir.toPath() / "plugin-data"
             return PluginDataStores(
                 storage = FilePluginDataStore(directory / "storage"),
                 settings = FilePluginDataStore(directory / "settings", protection = secretProtection),
                 secrets = FilePluginDataStore(directory / "secrets", protection = secretProtection),
                 cookies = FilePluginDataStore(directory / "cookies", protection = secretProtection),
+                dandanplayBindings = FilePluginDataStore(hostDataDir.toPath() / "host-data" / "dandanplay" / "bindings"),
             )
         }
     }

@@ -63,11 +63,15 @@ jobs:
 
       - name: 测试 Linux 桌面应用并构建 Release 分发目录
         if: runner.os == 'Linux'
-        env:
+        # 每次调用 Gradle 都要使用同一份配置，避免二次打包时变成未配置的版本。
+        # 只在主分支的宿主构建步骤注入，且不把编译产物存入 Gradle 构建缓存。
+        env: &desktop-gradle-env
           GPR_USER: ${{ github.actor }}
           GPR_KEY: ${{ secrets.GITHUB_TOKEN }}
+          PLUGSCAPE_DANDANPLAY_BASE_URL: ${{ github.ref == 'refs/heads/main' && secrets.PLUGSCAPE_DANDANPLAY_BASE_URL || '' }}
+          PLUGSCAPE_DANDANPLAY_HEADERS: ${{ github.ref == 'refs/heads/main' && secrets.PLUGSCAPE_DANDANPLAY_HEADERS || '' }}
         run: |
-          bash ./gradlew --console=plain --no-configuration-cache \
+          bash ./gradlew --console=plain --no-configuration-cache --no-build-cache \
             :desktopApp:compileKotlin :desktopApp:test :desktopApp:createReleaseDistributable
 
       - name: 归档 Linux 应用和内置运行时
@@ -99,11 +103,9 @@ jobs:
 
       - name: 构建并检查 Linux Release DEB
         if: runner.os == 'Linux'
-        env:
-          GPR_USER: ${{ github.actor }}
-          GPR_KEY: ${{ secrets.GITHUB_TOKEN }}
+        env: *desktop-gradle-env
         run: |
-          bash ./gradlew --console=plain --no-configuration-cache :desktopApp:packageReleaseDeb
+          bash ./gradlew --console=plain --no-configuration-cache --no-build-cache :desktopApp:packageReleaseDeb
           # 只解包核对安装路径与启动权限，无需在构建机安装应用。
           dpkg-deb --extract desktopApp/build/compose/binaries/main-release/deb/*.deb "$RUNNER_TEMP/plugscape-deb"
           test -x "$RUNNER_TEMP/plugscape-deb/opt/plugscape/bin/Plugscape"
@@ -119,12 +121,10 @@ jobs:
 
       - name: 测试 Windows 桌面应用并构建分发目录
         if: runner.os == 'Windows'
-        env:
-          GPR_USER: ${{ github.actor }}
-          GPR_KEY: ${{ secrets.GITHUB_TOKEN }}
+        env: *desktop-gradle-env
         shell: pwsh
         # 首次下载 WiX 时，Compose Desktop 的下载任务需要关闭 Gradle 配置缓存。
-        run: .\gradlew.bat --console=plain --no-configuration-cache :desktopApp:test :desktopApp:createDistributable
+        run: .\gradlew.bat --console=plain --no-configuration-cache --no-build-cache :desktopApp:test :desktopApp:createDistributable
 
       - name: 上传 Windows 桌面应用
         if: runner.os == 'Windows'
@@ -139,11 +139,9 @@ jobs:
 
       - name: 构建 Windows Release MSI
         if: runner.os == 'Windows'
-        env:
-          GPR_USER: ${{ github.actor }}
-          GPR_KEY: ${{ secrets.GITHUB_TOKEN }}
+        env: *desktop-gradle-env
         shell: pwsh
-        run: .\gradlew.bat --console=plain --no-configuration-cache :desktopApp:packageReleaseMsi
+        run: .\gradlew.bat --console=plain --no-configuration-cache --no-build-cache :desktopApp:packageReleaseMsi
 
       - name: 上传 Windows MSI
         if: runner.os == 'Windows'

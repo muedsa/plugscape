@@ -21,6 +21,7 @@ import com.muedsa.plugscape.plugin.runtime.install.InstallOutcome
 import com.muedsa.plugscape.plugin.runtime.install.PluginUpdateTarget
 import com.muedsa.plugscape.plugin.runtime.install.SqlPluginVersionStore
 import com.muedsa.plugscape.plugin.runtime.storage.AesGcmPluginDataProtection
+import com.muedsa.plugscape.plugin.runtime.storage.FilePluginDataStore
 import com.muedsa.plugscape.plugin.runtime.storage.PluginDataStores
 import com.muedsa.plugscape.plugin.runtime.update.PluginUpdateCoordinator
 import com.muedsa.plugscape.plugin.runtime.update.PluginUpdateState
@@ -34,6 +35,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okio.Path.Companion.toPath
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -107,7 +109,7 @@ class PluginUninstallerTest {
                 assertEquals(2, versions.all().count { it.pluginId == id })
                 assertEquals("list", data.settings.read(id)["mode"])
                 val coordinator = PluginUpdateCoordinator(manager, SqlPluginUpdateStore(database))
-                PluginUninstaller(manager, data, coordinator, null).uninstall(id, content) {}
+                PluginUninstaller(manager, data, coordinator).uninstall(id, content) {}
                 assertEquals(listOf(other), manager.inventory().entries)
                 assertTrue(versions.all().none { it.pluginId == id })
                 assertFalse(dataDir.resolve("plugins/$id").exists())
@@ -188,19 +190,46 @@ class PluginUninstallerTest {
     }
 
     @Test
+    fun unconfiguredBuildClearsExistingBindingsInTheAndroidHostDirectory() = runBlocking {
+        val root = Files.createTempDirectory("plugscape-host-bindings").toFile()
+        try {
+            // 模拟有代理的旧版在 filesDir 保存绑定，新版的插件数据则在 noBackupFilesDir。
+            val files = root.resolve("files").absolutePath
+            val existing = FilePluginDataStore(files.toPath() / "host-data" / "dandanplay" / "bindings")
+            val binding = mapOf("key" to "103")
+            existing.update("removed") { binding }
+            existing.update("kept") { binding }
+            val data = PluginDataStores.persistent(
+                dataDir = root.resolve("no_backup").absolutePath,
+                secretProtection = AesGcmPluginDataProtection { error("清理时无需解密") },
+                hostDataDir = files,
+            )
+            assertEquals(binding, data.dandanplayBindings.read("removed"))
+            // 不创建代理服务，直接走卸载器使用的清理路径。
+            data.clear("removed")
+            assertTrue(existing.read("removed").isEmpty())
+            assertEquals(binding, existing.read("kept"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun deletesOwnedFilesAndRecordsAfterClosingTheActiveStream() = runBlocking {
         val root = Files.createTempDirectory("plugscape-plugin-removal").toFile()
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         val dataDir = root.resolve("data")
-        val dandanplay = requireNotNull(DandanplayService.persistent(dataDir.absolutePath))
+        val protection = AesGcmPluginDataProtection { SecretKeySpec(ByteArray(32), "AES") }
+        val data = PluginDataStores.persistent(dataDir.absolutePath, protection)
+        val dandanplay = requireNotNull(DandanplayService.create(
+            data.dandanplayBindings, "https://proxy.example.test", emptyMap(),
+        ))
         try {
             PluginDatabase.Schema.create(driver).value
             val database = PluginDatabase(driver)
             val versions = SqlPluginVersionStore(database)
             val updateStore = SqlPluginUpdateStore(database)
             val manager = DefaultPluginManager(dataDir.absolutePath, store = versions)
-            val protection = AesGcmPluginDataProtection { SecretKeySpec(ByteArray(32), "AES") }
-            val data = PluginDataStores.persistent(dataDir.absolutePath, protection)
             val content = PluginContentService(manager, data = data)
             try {
                 val removeId = "com.example.removed"
@@ -236,7 +265,7 @@ class PluginUninstallerTest {
                     homePluginOrder = listOf(removeId, keepId),
                     homeChannelSubscriptions = listOf(ChannelRef(removeId, "home"), ChannelRef(keepId, "home")),
                 )
-                val uninstaller = PluginUninstaller(manager, data, PluginUpdateCoordinator(manager, updateStore), dandanplay)
+                val uninstaller = PluginUninstaller(manager, data, PluginUpdateCoordinator(manager, updateStore))
 
                 withTimeout(5_000) {
                     uninstaller.uninstall(removeId, content) {

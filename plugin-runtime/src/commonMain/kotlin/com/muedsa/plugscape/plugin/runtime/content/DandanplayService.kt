@@ -11,8 +11,8 @@ import com.muedsa.plugscape.plugin.api.DanmakuMatch
 import com.muedsa.plugscape.plugin.api.DanmakuMatchDb
 import com.muedsa.plugscape.plugin.runtime.createPlatformHttpClient
 import com.muedsa.plugscape.plugin.runtime.readBoundedBody
-import com.muedsa.plugscape.plugin.runtime.storage.FilePluginDataStore
 import com.muedsa.plugscape.plugin.runtime.storage.PluginDataStore
+import com.muedsa.plugscape.plugin.runtime.storage.PluginDataStores
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.header
@@ -29,7 +29,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import okio.Path.Companion.toPath
 import kotlin.time.Clock
 
 /** 由宿主调用兼容官方响应的弹弹play代理，上游的鉴权由代理完成。 */
@@ -37,7 +36,7 @@ class DandanplayService internal constructor(
     private val http: HttpClient,
     private val bindings: PluginDataStore,
     baseUrl: String,
-    private val proxyToken: String,
+    private val proxyHeaders: Map<String, String>,
     private val nowSeconds: () -> Long = { Clock.System.now().epochSeconds },
 ) : DandanplayGateway, AutoCloseable {
     private val apiBaseUrl = baseUrl.trim().trimEnd('/')
@@ -53,9 +52,6 @@ class DandanplayService internal constructor(
         require(episodeId > 0)
         bindings.update(key.sourceId) { it + (key.storedKey() to episodeId.toString()) }
     }
-
-    /** 手动匹配按插件保存。删除插件时移除对应绑定，弹幕缓存由作品和剧集共用。 */
-    internal suspend fun clearBindings(pluginId: String) = bindings.clear(pluginId)
 
     // 序列化组合键，避免插件自定义作品 ID 中的分隔符造成碰撞。
     private fun DandanplayBindingKey.storedKey(): String = json.encodeToString(listOf(mediaId, episode.value))
@@ -174,8 +170,8 @@ class DandanplayService internal constructor(
         repeat(3) { hop ->
             var location: String? = null
             val body = http.prepareGet(target) {
-                // 代理令牌只用于首跳，弹幕下载地址可能属于其他域名。
-                if (hop == 0) header("X-Proxy-Token", proxyToken)
+                // 配置的所有头只用于代理首跳。后续即使跳转到同一域名，也不转发凭据。
+                if (hop == 0) proxyHeaders.forEach { (name, value) -> header(name, value) }
             }.execute { response ->
                 when {
                     response.status.isSuccess() -> {
@@ -216,22 +212,28 @@ class DandanplayService internal constructor(
     }
 
     companion object {
-        /** Android 和桌面共用的弹弹play代理基础地址。 */
-        private const val PROXY_BASE_URL = "https://ddp.muedsa.com"
-        private const val PROXY_TOKEN = "HTaqghY9cQ9IoGbE"
+        /** 只读取构建时生成的宿主配置。未配置的客户端不创建网络服务，也不显示手动匹配入口。 */
+        fun create(data: PluginDataStores): DandanplayService? = create(
+            bindings = data.dandanplayBindings,
+            baseUrl = DandanplayBuildConfig.baseUrl,
+            headers = DandanplayBuildConfig.headers,
+        )
 
-        /** 基础地址留空时暂停弹弹play请求。地址可含代理前缀，API 路径由服务追加。 */
-        fun persistent(dataDir: String): DandanplayService? {
-            if (PROXY_BASE_URL.isBlank()) return null
+        internal fun create(
+            bindings: PluginDataStore,
+            baseUrl: String,
+            headers: Map<String, String>,
+        ): DandanplayService? {
+            if (baseUrl.isBlank()) return null
             return DandanplayService(
                 http = createPlatformHttpClient {
                     followRedirects = false
                     expectSuccess = false
                     install(HttpTimeout) { requestTimeoutMillis = 8_000 }
                 },
-                bindings = FilePluginDataStore(dataDir.toPath() / "host-data" / "dandanplay" / "bindings"),
-                baseUrl = PROXY_BASE_URL,
-                proxyToken = PROXY_TOKEN,
+                bindings = bindings,
+                baseUrl = baseUrl,
+                proxyHeaders = headers,
             )
         }
     }

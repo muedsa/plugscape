@@ -68,8 +68,12 @@ jobs:
           # settings.gradle.kts 使用同一套凭据读取 vibe-js 和 tdanmaku 的 GitHub Packages。
           GPR_USER: ${{ github.actor }}
           GPR_KEY: ${{ secrets.GITHUB_TOKEN }}
+          # 仅主分支的宿主构建可读代理配置。两个 Secret 均为空时不启用弹弹play。
+          PLUGSCAPE_DANDANPLAY_BASE_URL: ${{ github.ref == 'refs/heads/main' && secrets.PLUGSCAPE_DANDANPLAY_BASE_URL || '' }}
+          PLUGSCAPE_DANDANPLAY_HEADERS: ${{ github.ref == 'refs/heads/main' && secrets.PLUGSCAPE_DANDANPLAY_HEADERS || '' }}
+        # 包含配置的编译产物不写入可跨工作流恢复的 Gradle 构建缓存。
         run: |
-          bash ./gradlew --console=plain \
+          bash ./gradlew --console=plain --no-build-cache \
             :core:jvmTest :plugin-runtime:jvmTest :player:jvmTest :ui:jvmTest \
             :core:testAndroidHostTest :plugin-runtime:testAndroidHostTest \
             :player:testAndroidHostTest :ui:testAndroidHostTest \

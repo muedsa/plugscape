@@ -117,9 +117,9 @@ fun main() {
         releaseChecker = ReleaseUpdateChecker(releases),
         npmChecker = NpmUpdateChecker(npmRegistry),
     )
-    val dandanplay = DandanplayService.persistent(dataDir)
     val data = PluginDataStores.persistent(dataDir, protection)
-    val uninstaller = PluginUninstaller(manager, data, coordinator, dandanplay)
+    val dandanplay = DandanplayService.create(data)
+    val uninstaller = PluginUninstaller(manager, data, coordinator)
 
     application {
         // 首次进入应用时在后台清理一次。目录或单个日志不可写时保留文件，不影响窗口启动。
