@@ -1,7 +1,9 @@
 package com.muedsa.plugscape.ui.theme
 
+import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.LocalRippleThemeConfiguration
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RippleConfiguration
 import androidx.compose.material3.RippleDefaults
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
@@ -53,9 +55,16 @@ fun PlugscapeTheme(
 ) {
     MaterialTheme(colorScheme = darkColorScheme) {
         if (isTv) {
+            val focusRingConfig = RippleConfiguration(
+                focus = RippleConfiguration.Focus.InsetRing(
+                    outerStrokeColor = MaterialTheme.colorScheme.primary,
+                    innerStrokeColor = MaterialTheme.colorScheme.onPrimary
+                )
+            )
             // 焦点环使用组件内部的绘制边界和形状，避开最小交互区域扩展出的留白。
             CompositionLocalProvider(
                 LocalRippleThemeConfiguration provides RippleDefaults.InsetFocusRingRippleThemeConfiguration,
+                LocalRippleConfiguration provides focusRingConfig,
                 content = content,
             )
         } else {
