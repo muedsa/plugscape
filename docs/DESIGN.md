@@ -146,7 +146,9 @@ Linux x64 先检查启动器和内置 Java 运行时，再将 Release 应用目�
 
 `:ui` 在 `commonMain` 中声明 `implementation(libs.tdanmaku)`。Gradle 读取 `dev.nihildigit:tdanmaku:0.2.2` 的 Kotlin Multiplatform 元数据，为 Android 手机和 TV 选择 `tdanmaku-android`，为桌面端选择 `tdanmaku-jvm`。 [版本目录](../gradle/libs.versions.toml) · [依赖声明](../ui/build.gradle.kts)
 
-[muedsa/tdanmaku 的 min-sdk-24 分支](https://github.com/muedsa/tdanmaku/tree/e88a6e765a447e9fa39e2e0ad49ae8a94b24b3e0) 基于 [上游 0.2.2](https://github.com/NihilDigit/tdanmaku/tree/1041e9c7579b56568568463e4d427d032169e5b9)，将 Android 的 `minSdk` 从 29 调整到 24。两者的 Maven 坐标相同。为避免混用制品，[仓库配置](../settings.gradle.kts) 通过 `exclusiveContent` 指定主模块和平台模块都只能从 `https://maven.pkg.github.com/muedsa/tdanmaku` 解析。即使启用了本地 Maven 仓库，这条规则仍然生效。 [凭据配置](../README.md#配置-github-packages-依赖) · [GPLv3 许可证](../ui/libs/tdanmaku-LICENSE)
+[muedsa/tdanmaku 的 min-sdk-24 分支](https://github.com/muedsa/tdanmaku/tree/e88a6e765a447e9fa39e2e0ad49ae8a94b24b3e0) 基于 [上游 0.2.2](https://github.com/NihilDigit/tdanmaku/tree/1041e9c7579b56568568463e4d427d032169e5b9)，将 Android 的 `minSdk` 从 29 调整到 24。tdanmaku 采用 [GPLv3 许可证](../LICENSE)。
+
+分支和上游使用相同的 Maven 坐标。为避免混用制品，[仓库配置](../settings.gradle.kts) 通过 `exclusiveContent` 指定主模块和平台模块都只能从 `https://maven.pkg.github.com/muedsa/tdanmaku` 解析。即使启用了本地 Maven 仓库，这条规则仍然生效。 [凭据配置](../README.md#配置-github-packages-依赖)
 
 正常构建 Plugscape 时，Gradle 自动下载依赖。若需从对应源码重建制品，准备 Android SDK 37，在 Plugscape 仓库之外执行以下命令。
 
@@ -157,4 +159,4 @@ git checkout e88a6e765a447e9fa39e2e0ad49ae8a94b24b3e0
 .\gradlew.bat bundleAndroidMainAar jvmJar
 ~~~
 
-在 macOS 或 Linux 上使用 `bash ./gradlew bundleAndroidMainAar jvmJar`。产物位于 tdanmaku 仓库的 `build/outputs/aar/tdanmaku.aar` 和 `build/libs/tdanmaku-jvm-0.2.2.jar`，无需复制到 Plugscape 的 `ui/libs/`。
+在 macOS 或 Linux 上使用 `bash ./gradlew bundleAndroidMainAar jvmJar`。产物位于 tdanmaku 仓库的 `build/outputs/aar/tdanmaku.aar` 和 `build/libs/tdanmaku-jvm-0.2.2.jar`，无需复制到 Plugscape 项目中。

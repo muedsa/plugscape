@@ -35,7 +35,6 @@ dependencies {
     implementation(libs.kotlinx.coroutines.swing)
 
     implementation(libs.compose.components.resources)
-    implementation(libs.compose.uiToolingPreview)
 
     implementation(libs.okio)
     implementation(libs.ktor.client.core)

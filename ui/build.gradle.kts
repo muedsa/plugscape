@@ -34,8 +34,6 @@ kotlin {
         jvmTest { kotlin.srcDir("src/jvmAndroidSharedTest/kotlin") }
 
         androidMain.dependencies {
-            implementation(libs.compose.uiToolingPreview)
-            implementation(libs.compose.uiTooling)
             implementation(libs.androidx.activity.compose)
             implementation(libs.coil.networkOkhttp)
             implementation(libs.zxing.core)
@@ -59,8 +57,6 @@ kotlin {
             implementation(libs.compose.material3)
             implementation(libs.compose.ui)
             implementation(libs.compose.components.resources)
-            implementation(libs.compose.uiToolingPreview)
-            implementation(libs.androidx.lifecycle.viewmodelCompose)
             implementation(libs.androidx.lifecycle.runtimeCompose)
         }
         commonTest.dependencies {

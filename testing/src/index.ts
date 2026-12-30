@@ -1,6 +1,6 @@
 import { SourceError, type DomOptions, type HttpRequestInit, type SourceDefinition } from "@plugscape/sdk";
 import {
-  builtinNative, decodeText, MAX_BYTES, missing, MockCookies, MockSockets, toHeader,
+  builtinNative, decodeText, MAX_BYTES, MockCookies, MockSockets, toHeader,
   type MockNativeHandlers, type MockWebSocketFactory,
 } from "./native.js";
 import { parseJson } from "./processing.js";

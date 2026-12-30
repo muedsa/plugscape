@@ -2,6 +2,8 @@ package com.muedsa.plugscape.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
+// PlugscapeTheme 当前使用深色中等对比度。其余配色按组保留，后续支持主题切换时可单独启用。
+/* 浅色，标准对比度
 val primaryLight = Color(0xFF415F91)
 val onPrimaryLight = Color(0xFFFFFFFF)
 val primaryContainerLight = Color(0xFFD6E3FF)
@@ -37,7 +39,9 @@ val surfaceContainerLowLight = Color(0xFFF3F3FA)
 val surfaceContainerLight = Color(0xFFEDEDF4)
 val surfaceContainerHighLight = Color(0xFFE7E8EE)
 val surfaceContainerHighestLight = Color(0xFFE2E2E9)
+*/
 
+/* 浅色，中等对比度
 val primaryLightMediumContrast = Color(0xFF133665)
 val onPrimaryLightMediumContrast = Color(0xFFFFFFFF)
 val primaryContainerLightMediumContrast = Color(0xFF506DA0)
@@ -73,7 +77,9 @@ val surfaceContainerLowLightMediumContrast = Color(0xFFF3F3FA)
 val surfaceContainerLightMediumContrast = Color(0xFFE7E8EE)
 val surfaceContainerHighLightMediumContrast = Color(0xFFDCDCE3)
 val surfaceContainerHighestLightMediumContrast = Color(0xFFD1D1D8)
+*/
 
+/* 浅色，高对比度
 val primaryLightHighContrast = Color(0xFF032B5B)
 val onPrimaryLightHighContrast = Color(0xFFFFFFFF)
 val primaryContainerLightHighContrast = Color(0xFF2A497A)
@@ -109,7 +115,9 @@ val surfaceContainerLowLightHighContrast = Color(0xFFF0F0F7)
 val surfaceContainerLightHighContrast = Color(0xFFE2E2E9)
 val surfaceContainerHighLightHighContrast = Color(0xFFD3D4DB)
 val surfaceContainerHighestLightHighContrast = Color(0xFFC5C6CD)
+*/
 
+/* 深色，标准对比度
 val primaryDark = Color(0xFFAAC7FF)
 val onPrimaryDark = Color(0xFF0A305F)
 val primaryContainerDark = Color(0xFF284777)
@@ -145,6 +153,7 @@ val surfaceContainerLowDark = Color(0xFF191C20)
 val surfaceContainerDark = Color(0xFF1D2024)
 val surfaceContainerHighDark = Color(0xFF282A2F)
 val surfaceContainerHighestDark = Color(0xFF33353A)
+*/
 
 val primaryDarkMediumContrast = Color(0xFFCDDDFF)
 val onPrimaryDarkMediumContrast = Color(0xFF002551)
@@ -182,6 +191,7 @@ val surfaceContainerDarkMediumContrast = Color(0xFF26282D)
 val surfaceContainerHighDarkMediumContrast = Color(0xFF313238)
 val surfaceContainerHighestDarkMediumContrast = Color(0xFF3C3E43)
 
+/* 深色，高对比度
 val primaryDarkHighContrast = Color(0xFFEBF0FF)
 val onPrimaryDarkHighContrast = Color(0xFF000000)
 val primaryContainerDarkHighContrast = Color(0xFFA6C3FC)
@@ -217,6 +227,7 @@ val surfaceContainerLowDarkHighContrast = Color(0xFF1D2024)
 val surfaceContainerDarkHighContrast = Color(0xFF2E3036)
 val surfaceContainerHighDarkHighContrast = Color(0xFF393B41)
 val surfaceContainerHighestDarkHighContrast = Color(0xFF45474C)
+*/
 
 
 

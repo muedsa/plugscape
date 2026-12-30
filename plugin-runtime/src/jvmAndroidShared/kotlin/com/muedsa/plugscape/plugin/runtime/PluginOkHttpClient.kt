@@ -11,7 +11,7 @@ import okhttp3.Dns
 import java.net.Inet4Address
 
 /** Android 和桌面使用相同的插件传输，IPv4 只改变此客户端的 DNS 候选地址。 */
-internal fun createPluginOkHttpClient(configure: HttpClientConfig<*>.() -> Unit): HttpClient {
+internal actual fun createPlatformHttpClient(configure: HttpClientConfig<*>.() -> Unit): HttpClient {
     val ipv4Dns = Dns { host -> Dns.SYSTEM.lookup(host).filterIsInstance<Inet4Address>() }
     fun client(ipv4: Boolean): HttpClient = HttpClient(OkHttp) {
         // 安装和更新直接使用基础客户端。请求上的 timeout 只声明时限，由此插件执行总超时。
